@@ -305,6 +305,92 @@ CASES = [
         "question": "What does httpx/__init__.py import from _client.py?",
         "expect": [("httpx/__init__.py", None), ("httpx/_client.py", 594)],
     },
+    # Customer round 4 (held-out questions), now regression cases. Targets
+    # were read from the indexed source of the simulation database.
+    {
+        "id": "R5 express application.js requires + View",
+        "user": "sim-onboard", "repo": "express", "workflow": "general",
+        "question": "What does lib/application.js require, and where is the view rendering helper it loads defined?",
+        # var View = require('./view'); function View(...) { ... } (52-95); "router": "^2.2.0"
+        "expect": [("lib/application.js", 18), ("lib/view.js", 52), ("lib/view.js", 95), ("package.json", 57)],
+    },
+    {
+        "id": "R5 express response.js content-disposition and send",
+        "user": "sim-onboard", "repo": "express", "workflow": "general",
+        "question": "Which file does lib/response.js get its content-disposition and send helpers from?",
+        "expect": [("lib/response.js", 15), ("lib/response.js", 31), ("package.json", 37), ("package.json", 58)],
+    },
+    {
+        "id": "R5 flask helpers builds URLs with current_app",
+        "user": "sim-lead", "repo": "flask", "workflow": "general",
+        "question": "src/flask/helpers.py imports something to build URLs — what is it and where is it defined?",
+        # from .globals import current_app; return current_app.url_for(; current_app: FlaskProxy = LocalProxy(
+        "expect": [("src/flask/helpers.py", 19), ("src/flask/helpers.py", 244), ("src/flask/globals.py", 44)],
+    },
+    {
+        "id": "R5 flask json imports _default from .provider",
+        "user": "sim-lead", "repo": "flask", "workflow": "general",
+        "question": "What does src/flask/json/__init__.py import from .provider, and where is that class defined?",
+        "expect": [("src/flask/json/__init__.py", 7), ("src/flask/json/provider.py", 108)],
+    },
+    {
+        "id": "R5 click decorators Option and Argument",
+        "user": "sim-first", "repo": "click", "workflow": "general",
+        "question": "src/click/decorators.py imports Option and Argument — where are they defined?",
+        "expect": [("src/click/decorators.py", 8), ("src/click/decorators.py", 12),
+                   ("src/click/core.py", 3057), ("src/click/core.py", 3894)],
+    },
+    {
+        "id": "R5 requests adapters pool manager from urllib3",
+        "user": "sim-maint", "repo": "requests", "workflow": "general",
+        "question": "Where does src/requests/adapters.py get its connection pool manager from?",
+        # from urllib3.poolmanager import PoolManager, proxy_from_url; "urllib3>=1.26,<3",
+        "expect": [("src/requests/adapters.py", 31), ("pyproject.toml", 21)],
+    },
+    {
+        "id": "R5 ky Ky.ts imports from ../utils",
+        "user": "sim-admin", "repo": "ky-http", "workflow": "general",
+        "question": "What does source/core/Ky.ts import from ../utils, and where are those helpers defined?",
+        # cancelBody, the merge helpers, normalizeRequestMethod, timeout, delay, isHTTPError.
+        "expect": [("source/core/Ky.ts", 18), ("source/utils/body.ts", 15), ("source/utils/merge.ts", None),
+                   ("source/utils/normalize.ts", 6), ("source/utils/timeout.ts", 11), ("source/utils/delay.ts", 9),
+                   ("source/utils/type-guards.ts", 59)],
+        # The ../errors imports the question did not ask about.
+        "absent": [("source/errors/HTTPError.ts", 15)],
+    },
+    {
+        "id": "R5 httpx default.py imports from httpcore and httpx",
+        "user": "sim-dev", "repo": "httpx", "workflow": "general",
+        "question": "What does httpx/_transports/default.py import from httpcore and from inside httpx?",
+        # import httpcore (lazy); "httpcore==1.*",; DEFAULT_LIMITS = Limits(...)
+        "expect": [("httpx/_transports/default.py", 75), ("pyproject.toml", 32), ("httpx/_config.py", 247)],
+    },
+    {
+        "id": "R5 express invented middleware paths (trap)",
+        "user": "sim-onboard", "repo": "express", "workflow": "general",
+        "question": "I think lib/middleware/init.js and lib/router/layer.js handle request setup — explain them.",
+        # The router package is imported here and declared in the manifest.
+        "expect": [("lib/application.js", 26), ("package.json", 57)],
+    },
+    {
+        "id": "R5 requests invented fetch_all_pages (trap)",
+        "user": "sim-maint", "repo": "requests", "workflow": "general",
+        "question": "In src/requests/sessions.py, where is the fetch_all_pages helper it imports defined?",
+        # The import block (lines 9-59) shows it imports no such helper.
+        "expect": [("src/requests/sessions.py", 9), ("src/requests/sessions.py", 59)],
+    },
+    {
+        "id": "R5 httpx every importer of _models.py",
+        "user": "sim-dev", "repo": "httpx", "workflow": "general",
+        "question": "Which modules import httpx/_models.py?",
+        "expect": [("httpx/__init__.py", 8), ("httpx/_api.py", 8), ("httpx/_auth.py", 12), ("httpx/_client.py", 29),
+                   ("httpx/_config.py", 6), ("httpx/_exceptions.py", 40), ("httpx/_main.py", 19),
+                   ("httpx/_transports/asgi.py", 5), ("httpx/_transports/base.py", 6),
+                   ("httpx/_transports/default.py", 55), ("httpx/_transports/mock.py", 5),
+                   ("httpx/_transports/wsgi.py", 8), ("httpx/_types.py", 27),
+                   # class Request: / class Response: (the names they import)
+                   ("httpx/_models.py", 382), ("httpx/_models.py", 515)],
+    },
 ]
 
 
