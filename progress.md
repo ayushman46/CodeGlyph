@@ -105,3 +105,7 @@ Next priorities: answers that follow an import one hop (index.js → lib/express
 
 ## Next step
 Work is complete for this session. To resume: `git log --oneline -40` on `ux-polish-and-pr-flow`; simulation scripts in the session scratchpad `sim/` (backend.sh, frontend.sh; DB backups sim-before-r2.db, sim-before-r3.db); start with the "Next priorities" list above, one agent at a time.
+
+## Overnight run (started 2026-11-03)
+Owner's request: run through the night with single agents (one at a time), research the project and the market, choose a feature that can be this product's USP, implement it end to end and verify it until it passes. If a usage limit is hit, wait for the session limit to reset and continue from the checkpoint below.
+Checkpoint: research agent running (codebase + market survey → recommended feature with spec and acceptance scenarios). Next: one implementation agent, then a simulated-customer verification agent, then fix loops.
