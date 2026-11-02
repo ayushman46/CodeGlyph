@@ -106,6 +106,9 @@ IMPACT_EVIDENCE_TEST_FILES = 15
 IMPACT_EVIDENCE_TEST_FUNCTIONS = 12
 # Test functions shown as citable windows (the rest are only listed).
 IMPACT_EVIDENCE_TEST_WINDOWS = 6
+# Import lines of the direct importers that name the symbol, and of the test
+# files that import the target directly (a rename breaks them first).
+IMPACT_EVIDENCE_IMPORT_WINDOWS = 6
 IMPACT_GRAPH_WAIT_SECONDS = 5.0
 # A question that names a file follows its imports through the stored graph,
 # so a graph written by an older resolver is rebuilt first (bounded wait).
@@ -194,13 +197,20 @@ def _impact_summary_text(report: dict, symbol: str | None) -> str:
     tests = report.get("affected_tests") or {}
     files = tests.get("files") or []
     if files:
-        shown = ", ".join(
-            f"{item['file_path']}" + (f" (via {item['via']})" if item.get("depth", 1) > 1 else f":{item['line_number']}")
-            for item in files[:IMPACT_EVIDENCE_TEST_FILES]
+        direct_tests = [item for item in files if int(item.get("depth") or 1) == 1]
+        indirect_tests = [item for item in files if int(item.get("depth") or 1) > 1]
+        count = int(tests.get("count") or len(files))
+        lines.append(
+            f"Affected test files ({count} within {IMPACT_EVIDENCE_DEPTH} levels): {len(direct_tests)} import {target} "
+            f"directly and {count - len(direct_tests)} import it indirectly, through another module."
         )
-        more = int(tests.get("count") or len(files)) - min(len(files), IMPACT_EVIDENCE_TEST_FILES)
-        lines.append(f"Affected test files ({tests.get('count', len(files))}, they import {target} within "
-                     f"{IMPACT_EVIDENCE_DEPTH} levels): {shown}" + (f", and {more} more" if more > 0 else ""))
+        if direct_tests:
+            lines.append("Test files that import it directly (path:line of the import): " + ", ".join(
+                f"{item['file_path']}:{item['line_number']}" for item in direct_tests[:IMPACT_EVIDENCE_TEST_FILES]))
+        if indirect_tests:
+            shown = ", ".join(f"{item['file_path']} (via {item['via']})" for item in indirect_tests[:IMPACT_EVIDENCE_TEST_FILES])
+            more = count - len(direct_tests) - min(len(indirect_tests), IMPACT_EVIDENCE_TEST_FILES)
+            lines.append("Test files that import it indirectly: " + shown + (f", and {more} more" if more > 0 else ""))
     else:
         lines.append(f"Affected test files: none of the test files imports {target} within {IMPACT_EVIDENCE_DEPTH} levels "
                      f"({tests.get('indirect_count', 0)} more reach it further away).")
@@ -223,6 +233,47 @@ def _impact_summary_text(report: dict, symbol: str | None) -> str:
                 f"{item['file_path']}:{item['line']} {item['name']}" for item in named[:IMPACT_EVIDENCE_TEST_FUNCTIONS]
             ))
     return "\n".join(lines)
+
+
+def _impact_import_windows(report: dict, files: dict[str, dict[int, str]], symbol: str | None,
+                           evidence_plan: dict) -> list[dict]:
+    """Citable import statements of the direct importers a change breaks
+    first: test files that import the target directly, and any importer
+    whose import names the symbol (``from flask.sessions import X``)."""
+    candidates: list[tuple[dict, bool]] = []
+    tests = {str(item.get("file_path")) for item in (report.get("affected_tests") or {}).get("files") or []
+             if int(item.get("depth") or 1) == 1}
+    for node in report.get("dependents") or []:
+        if int(node.get("depth") or 0) != 1 or not node.get("line_number"):
+            continue
+        candidates.append((node, str(node.get("file_path")) in tests))
+    windows: list[dict] = []
+    # Tests first: a test module that imports the name fails to import.
+    for node, is_test in sorted(candidates, key=lambda item: (not item[1], str(item[0].get("file_path")))):
+        if len(windows) >= IMPACT_EVIDENCE_IMPORT_WINDOWS:
+            break
+        path, line = str(node["file_path"]), int(node["line_number"])
+        lines = files.get(path) or {}
+        statement = next((item for item in provenance.import_statements(path, sorted(lines.items()))
+                          if item["first_line"] <= line <= item["last_line"]), None)
+        first, last = (statement["first_line"], statement["last_line"]) if statement else (line, line)
+        last = min(last, first + 11)
+        if not lines or any(number not in lines for number in range(first, last + 1)):
+            continue
+        text = "\n".join(lines[number] for number in range(first, last + 1))
+        names_symbol = bool(symbol) and re.search(rf"(?<![\w$]){re.escape(symbol)}(?![\w$])", text) is not None
+        if not (is_test or names_symbol):
+            continue
+        reason = (f"{'Test file' if is_test else 'Direct importer'} that imports "
+                  + (f"`{symbol}` by name" if names_symbol else report["target_file"]) + " (Change impact)")
+        windows.append({
+            "id": f"impact_import:{path}#L{first}-L{last}",
+            "file_path": path, "start_line": first, "end_line": last, "language": "",
+            "symbols": [symbol] if names_symbol else [], "content": text,
+            "_retrieval_methods": ["change_impact"], "_retrieval_reasons": [reason],
+            "_evidence_plan": evidence_plan, "_relevance_score": 1.0,
+        })
+    return windows
 
 
 async def change_impact_evidence(store, repo: dict, question: str, evidence_plan: dict, *,
@@ -257,9 +308,11 @@ async def change_impact_evidence(store, repo: dict, question: str, evidence_plan
                                              limit=IMPACT_EVIDENCE_LIMIT)
     tests = report.get("affected_tests") or {}
     functions = list(tests.get("functions") or []) if symbol else []
+    direct_tests = sum(1 for item in tests.get("files") or [] if int(item.get("depth") or 1) == 1)
     evidence_plan["change_impact"] = {
         "target": target, "symbol": symbol, "depth": IMPACT_EVIDENCE_DEPTH,
         "direct_importers": report.get("dependent_count", 0), "affected_test_files": tests.get("count", 0),
+        "direct_test_files": direct_tests, "indirect_test_files": max(0, int(tests.get("count") or 0) - direct_tests),
         "test_functions": sum(1 for item in functions if item.get("kind") == "reference"),
         "graph_rebuilding": bool(graph.get("rebuilding")),
     }
@@ -267,11 +320,19 @@ async def change_impact_evidence(store, repo: dict, question: str, evidence_plan
         "_synthetic": "change_impact_summary", "file_path": target, "content": _impact_summary_text(report, symbol),
         "start_line": 1, "end_line": 1,
     }]
+    shown = functions[:IMPACT_EVIDENCE_TEST_WINDOWS]
+    importers = [str(node.get("file_path")) for node in report.get("dependents") or [] if int(node.get("depth") or 0) == 1]
+    wanted = list(dict.fromkeys([*(item["file_path"] for item in shown), *importers[:IMPACT_EVIDENCE_LIMIT]]))
+    files = await indexed_file_lines(store, repo["id"], wanted, staging_prefix=repo.get("staging_prefix")) if wanted else {}
+    windows = _impact_import_windows(report, files, symbol, evidence_plan)
     if functions:
-        shown = functions[:IMPACT_EVIDENCE_TEST_WINDOWS]
-        files = await indexed_file_lines(store, repo["id"], [item["file_path"] for item in shown],
-                                         staging_prefix=repo.get("staging_prefix"))
-        evidence.extend(_impact_test_windows(shown, files, symbol, evidence_plan))
+        windows.extend(_impact_test_windows(shown, files, symbol, evidence_plan))
+    # One window per place: an import line a test function window covers is not repeated.
+    for window in windows:
+        if not any(other is not window and other["file_path"] == window["file_path"]
+                   and other["start_line"] <= window["start_line"] and window["end_line"] <= other["end_line"]
+                   for other in evidence[1:]):
+            evidence.append(window)
     return evidence
 
 

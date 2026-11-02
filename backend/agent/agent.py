@@ -127,13 +127,24 @@ def exact_search_notes(plan: dict) -> list[str]:
     impact = plan.get("change_impact") or {}
     if impact.get("target"):
         symbol = f" and `{impact['symbol']}`" if impact.get("symbol") else ""
+        tests_note = ""
+        if impact.get("affected_test_files"):
+            tests_note = (
+                f" It counts {impact['affected_test_files']} affected test files within {impact.get('depth', 2)} import "
+                f"levels: {impact.get('direct_test_files', 0)} import {impact['target']} directly and "
+                f"{impact.get('indirect_test_files', 0)} only indirectly; give both numbers and the depth, never one "
+                "total as if every file imported it directly."
+            )
         notes.append(
             f"The evidence starts with a generated static change impact summary for {impact['target']}{symbol} "
             "(importers, affected test files and the test functions that use the name). Use it for the tests and "
             "coverage part of the answer: name the affected test files and test functions it lists, and say it is "
-            "static import analysis, not measured coverage. Its path:line entries are not evidence lines: write a line "
-            "number or range only for lines shown in an evidence window (the test functions shown as windows, for "
-            "example); name every other file, importer or test function without a line number."
+            "static import analysis, not measured coverage." + tests_note + " The import statements of the direct "
+            "importers that name the symbol, and of the test files that import the file directly, are shown as "
+            "windows (retrieval reason \"Change impact\"): cite each one; a renamed name breaks those imports first. "
+            "The summary's own path:line entries are not evidence lines: write a line number or range only for lines "
+            "shown in an evidence window; name every other file, importer or test function without a line number. "
+            "In the answer call it the change impact analysis, never the generated summary."
         )
     return notes
 
