@@ -156,3 +156,22 @@ export const withoutInterruptionNote = (markdown) => String(markdown || '').repl
 export const unbackedPaths = (answerReferences) => [...new Set((Array.isArray(answerReferences) ? answerReferences : [])
   .filter((item) => item?.reason === 'not_in_index' && item.text)
   .map((item) => String(item.text).replace(/:L?\d+(?:[-–]L?\d+)?$/, '')))];
+
+/**
+ * Of unbackedPaths(), those the answer itself says are missing ("is not in
+ * this repository"): every reference to the path carries `stated_absent`.
+ * The warning then says the answer agrees with the index instead of calling
+ * what it says about them unbacked.
+ *
+ * @param {Array<{text?: string, reason?: string, stated_absent?: boolean}>} answerReferences
+ * @returns {Set<string>}
+ */
+export const pathsStatedAbsent = (answerReferences) => {
+  const byPath = new Map();
+  for (const item of Array.isArray(answerReferences) ? answerReferences : []) {
+    if (item?.reason !== 'not_in_index' || !item.text) continue;
+    const path = String(item.text).replace(/:L?\d+(?:[-–]L?\d+)?$/, '');
+    byPath.set(path, (byPath.get(path) ?? true) && item.stated_absent === true);
+  }
+  return new Set([...byPath].filter(([, absent]) => absent).map(([path]) => path));
+};

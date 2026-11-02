@@ -219,3 +219,18 @@ test('citationsToSources lists cited sections first and opens them in the app', 
   assert.deepEqual(citationsToSources([{ file_path: 'a.ts' }]).map((source) => [source.domain, source.onSelect]), [['cited', undefined]]);
   assert.deepEqual(citationsToSources(undefined), []);
 });
+
+test('the sources under an answer carry the same badge and reason as the Sources panel (round 4)', () => {
+  const [definition, manifest, plain] = citationsToSources([
+    { file_path: 'lib/view.js', start_line: 52, end_line: 95, cited_in_answer: true, retrieval_methods: ['imported_definition'],
+      retrieval_reasons: ['Imported definition: default export `View`, loaded by lib/application.js:18 (`./view`)'] },
+    { file_path: 'package.json', start_line: 41, end_line: 57, cited_in_answer: true, retrieval_methods: ['external_package'],
+      retrieval_reasons: ['External package declared in the manifest: router ^2.2.0 (package.json:57)'] },
+    { file_path: 'a.ts', cited_in_answer: true },
+  ]);
+  assert.equal(definition.badge, 'Imported definition');
+  assert.match(definition.detail, /loaded by lib\/application\.js:18/);
+  assert.equal(manifest.badge, 'External package');
+  assert.equal(plain.badge, undefined);
+  assert.equal(plain.detail, undefined);
+});

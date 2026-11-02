@@ -4,7 +4,7 @@
  * under `node --test`.
  */
 
-import { formatLines, partitionCitations } from '../citations.js';
+import { formatLines, partitionCitations, retrievalMethodLabel } from '../citations.js';
 
 /** Default reveal rate of `useSmoothStream`, in characters per second. */
 export const DEFAULT_CHARACTERS_PER_SECOND = 110;
@@ -239,10 +239,16 @@ export function citationsToSources(citations, { onSelect, hrefFor } = {}) {
   const toSource = (citation, domain) => {
     const range = formatLines(citation.start_line, citation.end_line);
     const href = hrefFor ? hrefFor(citation) || undefined : undefined;
+    const method = (citation.retrieval_methods || [])[0];
+    const reason = (citation.retrieval_reasons || [])[0];
     return {
       id: `${citation.file_path}:${citation.start_line || 0}-${citation.end_line || 0}:${citation.index}`,
       title: range ? `${citation.file_path}:${range}` : String(citation.file_path || ''),
       domain,
+      // The same badge and reason as the Sources panel ("Imported
+      // definition: `View`, loaded by lib/application.js:18").
+      badge: method ? retrievalMethodLabel(method) : undefined,
+      detail: reason ? String(reason) : undefined,
       href,
       onSelect: onSelect ? (event) => onSelect(citation, event) : undefined,
     };

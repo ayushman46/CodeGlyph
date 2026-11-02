@@ -8,7 +8,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { errorMessage, searchRepository } from '../../api/client';
 import { citationsToSources, shouldPaceReply } from '../../lib/ai/streamingText';
-import { absenceTerms, markdownSection, searchName, splitSearchMatches, unbackedPaths, withoutInterruptionNote } from '../../lib/answerText';
+import { absenceTerms, markdownSection, pathsStatedAbsent, searchName, splitSearchMatches, unbackedPaths, withoutInterruptionNote } from '../../lib/answerText';
 import {
   answerLinkTarget, basename, citationExcerpt, compactPath, formatLines, groupByDirectory, markdownWithPermalinks,
   identifierIssueLabel, manifestReference, matchCitation, normaliseCitationMarkdown, referenceReasonLabel, resolveReference, summariseReferences,
@@ -888,6 +888,9 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
   // Files the answer names that do not exist in the index: its prose states
   // them as fact, so say so before the answer, not only in the footer.
   const invented = showCheck && modelAnswers ? unbackedPaths(message.answer_references) : [];
+  // Of those, the ones the answer itself says are not in the repository.
+  const statedAbsent = pathsStatedAbsent(message.answer_references);
+  const presentedMissing = invented.filter((path) => !statedAbsent.has(path));
 
   return (
     <div data-slot="message" data-from="assistant" className={`flex gap-3 ${entering ? 'animate-rise' : ''}`}>
@@ -918,13 +921,27 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
 
         {invented.length > 0 && (
           <Notice
-            tone="warning"
+            tone={presentedMissing.length ? 'warning' : 'neutral'}
+            icon={presentedMissing.length ? undefined : Info}
             title={invented.length === 1 ? 'This answer names a file that is not in the indexed code' : `This answer names ${invented.length} files that are not in the indexed code`}
           >
             {invented.slice(0, 4).map((path, index) => (
               <span key={path}>{index ? ', ' : ''}<code className="font-mono text-[12px]">{path}</code></span>
             ))}
-            {invented.length > 4 ? ` and ${invented.length - 4} more` : ''}. What it says about {invented.length === 1 ? 'that file' : 'them'} is not backed by the repository; check those parts in the code before relying on them.
+            {invented.length > 4 ? ` and ${invented.length - 4} more` : ''}.{' '}
+            {!presentedMissing.length ? (
+              <>The answer itself says {invented.length === 1 ? 'that file is' : 'they are'} not in this repository, and the index agrees.</>
+            ) : presentedMissing.length === invented.length ? (
+              <>What it says about {invented.length === 1 ? 'that file' : 'them'} is not backed by the repository; check those parts in the code before relying on them.</>
+            ) : (
+              <>
+                The answer says {invented.length - presentedMissing.length === 1 ? 'one of them is' : 'some of them are'} not in this repository, but what it says about{' '}
+                {presentedMissing.slice(0, 4).map((path, index) => (
+                  <span key={path}>{index ? ', ' : ''}<code className="font-mono text-[12px]">{path}</code></span>
+                ))}{' '}
+                is not backed by the repository; check those parts in the code before relying on them.
+              </>
+            )}
           </Notice>
         )}
 

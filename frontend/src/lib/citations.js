@@ -95,6 +95,49 @@ export const REFERENCE_REASONS = {
   lookup_failed: 'could not be checked: the index lookup failed',
 };
 
+/** How a source was retrieved, as its badge says (the server's `retrieval_methods`). */
+export const RETRIEVAL_METHOD_LABELS = {
+  semantic: 'Semantic',
+  keyword: 'Keyword',
+  workflow_target: 'Path match',
+  requested_file: 'Named file',
+  dependency: 'Import graph',
+  imported_definition: 'Imported definition',
+  external_package: 'External package',
+  editing_target_file: 'Edit target',
+  issue_support: 'Issue match',
+  conversation: 'Follow-up',
+  overview: 'Overview',
+  paired_test: 'Paired test',
+  symbol_usage: 'Call site',
+  symbol_definition: 'Definition',
+  called_definition: 'Called function',
+  followed_call: 'Followed call',
+  change_impact: 'Change impact',
+  exact_search: 'Exact match',
+  subclass: 'Subclass',
+  override: 'Override',
+  doc_mention: 'Docs mention',
+  tooling_manifest: 'Project config',
+};
+
+/** The badge label of one retrieval method (the raw name when unknown). */
+export const retrievalMethodLabel = (method) => RETRIEVAL_METHOD_LABELS[method] || String(method || '');
+
+/**
+ * What the file viewer calls the highlighted lines: "Cited lines" for a
+ * citation, "Package manifest" for a manifest line opened from a package
+ * reference (the answer did not cite it), "Line 245" for a search match,
+ * symbol, tree or link.
+ *
+ * @param {{from?: string, start?: number|null, end?: number|null} | null | undefined} file
+ */
+export const viewerTargetLabel = (file) => {
+  if (file?.from === 'manifest') return 'Package manifest';
+  if (file?.from && file.start) return file.end && file.end !== file.start ? `Lines ${file.start}–${file.end}` : `Line ${file.start}`;
+  return 'Cited lines';
+};
+
 /** `router ^2.2.0 (package.json:57)` for an external package the server named, or ''. */
 export const externalPackageLabel = (item) => {
   if (!item?.package) return '';
@@ -137,7 +180,7 @@ export const identifierIssueLabel = (item) => (
 /** Where to open an external package's declaration: its manifest line, or null. */
 export const manifestReference = (item) => (
   item?.manifest_path && Number(item.manifest_line)
-    ? { path: String(item.manifest_path), start: Number(item.manifest_line), end: Number(item.manifest_line) }
+    ? { path: String(item.manifest_path), start: Number(item.manifest_line), end: Number(item.manifest_line), from: 'manifest' }
     : null
 );
 

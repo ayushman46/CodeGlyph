@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { absenceTerms, markdownSection, searchName, splitSearchMatches, unbackedPaths, withoutInterruptionNote } from './answerText.js';
+import { absenceTerms, markdownSection, pathsStatedAbsent, searchName, splitSearchMatches, unbackedPaths, withoutInterruptionNote } from './answerText.js';
 
 const ANSWER = [
   '## Direct answer',
@@ -120,4 +120,18 @@ test('unbackedPaths lists each file the answer names that is not in the index (r
   assert.deepEqual(unbackedPaths([{ text: 'src/lib/stripe.ts', reason: 'not_in_index', package: 'stripe', package_hint: 'name' }]),
     ['src/lib/stripe.ts']);
   assert.deepEqual(unbackedPaths(undefined), []);
+});
+
+test('pathsStatedAbsent keeps the paths the answer itself says are missing (round 4)', () => {
+  const references = [
+    { text: 'lib/middleware/init.js', reason: 'not_in_index', stated_absent: true },
+    { text: 'lib/router/layer.js:L3', reason: 'not_in_index', stated_absent: true },
+    { text: 'lib/router/layer.js', reason: 'not_in_index', stated_absent: true },
+    // Said to be missing once, but described as existing elsewhere.
+    { text: 'lib/static.js', reason: 'not_in_index', stated_absent: true },
+    { text: 'lib/static.js:L9', reason: 'not_in_index' },
+    { text: 'lib/response.js:L1-L9', valid: true, reason: null, stated_absent: true },
+  ];
+  assert.deepEqual([...pathsStatedAbsent(references)], ['lib/middleware/init.js', 'lib/router/layer.js']);
+  assert.deepEqual([...pathsStatedAbsent(undefined)], []);
 });

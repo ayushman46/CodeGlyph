@@ -1,6 +1,6 @@
 import { ArrowLeft, FileCode2, Folder } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { basename, formatLines, groupByDirectory, partitionCitations } from '../../lib/citations';
+import { basename, formatLines, groupByDirectory, partitionCitations, retrievalMethodLabel, viewerTargetLabel } from '../../lib/citations';
 import useStore from '../../store/useStore';
 import { ArtifactPanel } from '../ai/ArtifactPanel';
 import Badge from '../ui/Badge';
@@ -8,30 +8,6 @@ import Button from '../ui/Button';
 import { mergeRefs } from '../ui/Popover';
 import FileViewer from './FileViewer';
 
-const METHOD_LABELS = {
-  semantic: 'Semantic',
-  keyword: 'Keyword',
-  workflow_target: 'Path match',
-  requested_file: 'Named file',
-  dependency: 'Import graph',
-  imported_definition: 'Imported definition',
-  external_package: 'External package',
-  editing_target_file: 'Edit target',
-  issue_support: 'Issue match',
-  conversation: 'Follow-up',
-  overview: 'Overview',
-  paired_test: 'Paired test',
-  symbol_usage: 'Call site',
-  symbol_definition: 'Definition',
-  called_definition: 'Called function',
-  followed_call: 'Followed call',
-  change_impact: 'Change impact',
-  exact_search: 'Exact match',
-  subclass: 'Subclass',
-  override: 'Override',
-  doc_mention: 'Docs mention',
-  tooling_manifest: 'Project config',
-};
 
 /** A retrieval reason with its `code` spans (names, specifiers) set in monospace. */
 const ReasonText = ({ text }) => String(text).split(/`([^`\n]+)`/).map((part, index) => (
@@ -61,7 +37,7 @@ const CitationRow = ({ citation, onOpen, active, muted }) => {
         {(citation.retrieval_methods || []).length > 0 && (
           <div className="mt-1 flex flex-wrap gap-1">
             {(citation.retrieval_methods || []).slice(0, 3).map((method) => (
-              <Badge key={method} tone="neutral">{METHOD_LABELS[method] || method}</Badge>
+              <Badge key={method} tone="neutral">{retrievalMethodLabel(method)}</Badge>
             ))}
           </div>
         )}
@@ -166,9 +142,9 @@ const SourcesPanel = ({ repo, onClose, autoFocus = false, panelRef }) => {
   const open = (citation) => openFile({ path: citation.file_path, start: citation.start_line || null, end: citation.end_line || null });
 
   // A file opened from a citation shows "Cited lines"; one opened from code
-  // search, a symbol, the file tree or a link names its line instead.
-  let targetLabel = 'Cited lines';
-  if (file?.from && file.start) targetLabel = file.end && file.end !== file.start ? `Lines ${file.start}–${file.end}` : `Line ${file.start}`;
+  // search, a symbol, the file tree or a link names its line instead, and a
+  // manifest line opened from a package reference says so.
+  const targetLabel = viewerTargetLabel(file);
   const openLinkedFile = useCallback((target) => openFile({ path: target, from: 'link' }), [openFile]);
 
   const announcement = file

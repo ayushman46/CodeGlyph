@@ -385,3 +385,61 @@ test('an imported definition is labelled with what loaded it, and a package path
   await expect(viewer.getByRole('button', { name: 'Cited lines' })).toHaveAttribute('title', /36/);
   expect(opened).toContain('lib/express.js');
 });
+
+test('the sources under an answer show badges, a correct absence is worded as such, and a manifest opened from a package is labelled (round 4)', async ({ page }) => {
+  await mockApi(page);
+  const source = (file_path, start_line, end_line, method, reason) => ({
+    file_path, start_line, end_line, language: 'javascript', content: '', symbols: [], cited_in_answer: true,
+    retrieval_methods: [method], retrieval_reasons: [reason],
+    github_url: `https://github.com/calcom/cal.com/blob/${SHA}/${file_path}#L${start_line}-L${end_line}`,
+  });
+  const answer = [
+    '## Direct answer',
+    'Both files are absent from this repository: `lib/middleware/init.js` is not in this repository, and',
+    '`lib/router/layer.js` is not in this repository either.',
+    'Routing comes from the external `router` package, required at `lib/application.js:L26`.',
+  ].join('\n');
+  await routeStream(page, () => [['done', done({
+    answer,
+    citations: [
+      source('lib/application.js', 26, 26, 'external_package', 'Imports the external package router ^2.2.0 (package.json:57)'),
+      source('lib/view.js', 52, 95, 'imported_definition',
+        'Imported definition: default export `View`, loaded by lib/application.js:18 (`./view`); exported at lib/view.js:36'),
+    ],
+    answer_references: [
+      { text: 'lib/middleware/init.js', file_path: null, start_line: null, end_line: null, valid: false, reason: 'not_in_index', stated_absent: true },
+      {
+        text: 'lib/router/layer.js', file_path: null, start_line: null, end_line: null, valid: false, reason: 'not_in_index',
+        stated_absent: true, package_hint: 'name', package: 'router', version: '^2.2.0', ecosystem: 'npm',
+        manifest_path: 'package.json', manifest_line: 57,
+      },
+      { text: 'lib/application.js:L26', file_path: 'lib/application.js', start_line: 26, end_line: 26, valid: true },
+    ],
+  })]]);
+  await page.goto('/app/r/cal.com');
+  await ask(page, 'I think lib/middleware/init.js and lib/router/layer.js handle request setup — explain them.');
+
+  // The paths are still listed, but the answer is not called unbacked: it says they are absent.
+  const notice = page.getByText('This answer names 2 files that are not in the indexed code');
+  await expect(notice).toBeVisible();
+  const box = notice.locator('xpath=../..');
+  await expect(box).toContainText('lib/middleware/init.js');
+  await expect(box).toContainText('The answer itself says they are not in this repository, and the index agrees.');
+  await expect(box).not.toContainText('not backed by the repository');
+
+  // The sources under the answer carry the same badge and reason as the panel.
+  await page.locator('[data-slot="streaming-text-sources-trigger"]').last().click();
+  const list = page.locator('[data-slot="streaming-text-sources"]').last();
+  const view = list.locator('li', { hasText: 'lib/view.js' });
+  await expect(view.locator('[data-slot="source-badge"]')).toHaveText('Imported definition');
+  await expect(view.locator('[data-slot="source-detail"]')).toContainText('loaded by lib/application.js:18');
+  await expect(list.locator('li', { hasText: 'lib/application.js:L26' }).locator('[data-slot="source-badge"]')).toHaveText('External package');
+
+  // A manifest line opened from a package hint is the manifest, not "Cited lines".
+  const check = page.locator('[data-slot="answer-check"]').last();
+  await check.getByRole('button', { name: 'Open package.json:57' }).first().click();
+  const viewer = page.getByRole('complementary', { name: 'File package.json' }).first();
+  await expect(viewer).toBeVisible();
+  await expect(viewer.getByRole('button', { name: 'Package manifest' })).toBeVisible();
+  await expect(viewer.getByRole('button', { name: 'Cited lines' })).toHaveCount(0);
+});

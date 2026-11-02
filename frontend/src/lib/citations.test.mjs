@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   answerLinkTarget, commitFromCitations, compactPath, githubBlobUrl, groupByDirectory, looksLikePath, markdownWithPermalinks,
-  externalPackageLabel, identifierIssueLabel, manifestReference, matchCitation, normaliseCitationMarkdown, parseReference,
+  externalPackageLabel, identifierIssueLabel, manifestReference, retrievalMethodLabel, viewerTargetLabel, matchCitation, normaliseCitationMarkdown, parseReference,
   parseRepository, referenceReasonLabel, resolveReference,
   summariseReferences,
 } from './citations.js';
@@ -183,9 +183,11 @@ test('a path that names an external package is labelled with the package, not as
   assert.deepEqual(resolveReference('lib/router/index.js', { answerReferences: [external, imported] }), {
     status: 'external', reference: { path: 'lib/router/index.js', start: null, end: null }, reason: 'external_dependency',
     label: 'not in this repository: external package router ^2.2.0 (package.json:57)',
-    manifest: { path: 'package.json', start: 57, end: 57 },
+    // Opened from a package reference, so the viewer labels it "Package manifest".
+    manifest: { path: 'package.json', start: 57, end: 57, from: 'manifest' },
   });
-  assert.deepEqual(manifestReference({ manifest_path: 'pyproject.toml', manifest_line: '29' }), { path: 'pyproject.toml', start: 29, end: 29 });
+  assert.deepEqual(manifestReference({ manifest_path: 'pyproject.toml', manifest_line: '29' }),
+    { path: 'pyproject.toml', start: 29, end: 29, from: 'manifest' });
   assert.equal(manifestReference({ package: 'x' }), null);
   // Not counted as a path in the index.
   assert.deepEqual(summariseReferences([external]).byReason, { external_dependency: 1 });
@@ -266,4 +268,15 @@ test('a server-resolved path matches only its own citation (round 3: index.js op
   assert.equal(matchCitation(citations, { path: 'index.js', start: null }), 0);
   assert.equal(matchCitation(citations, { path: 'index.js', start: null }, { exact: true }), -1);
   assert.equal(matchCitation(citations, { path: 'lib/express.js', start: 3 }, { exact: true }), 1);
+});
+
+test('a manifest line opened from a package reference is labelled as the manifest, not as cited lines (round 4)', () => {
+  assert.equal(viewerTargetLabel(manifestReference({ manifest_path: 'package.json', manifest_line: 57 })), 'Package manifest');
+  assert.equal(viewerTargetLabel({ path: 'lib/view.js', start: 52, end: 95 }), 'Cited lines');
+  assert.equal(viewerTargetLabel({ path: 'lib/view.js', start: 52, end: 52, from: 'search' }), 'Line 52');
+  assert.equal(viewerTargetLabel({ path: 'lib/view.js', start: 52, end: 60, from: 'link' }), 'Lines 52–60');
+  assert.equal(viewerTargetLabel(null), 'Cited lines');
+  assert.equal(retrievalMethodLabel('imported_definition'), 'Imported definition');
+  assert.equal(retrievalMethodLabel('external_package'), 'External package');
+  assert.equal(retrievalMethodLabel('something_new'), 'something_new');
 });

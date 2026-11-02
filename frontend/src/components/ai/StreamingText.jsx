@@ -26,6 +26,8 @@ import { buttonVariants } from '../ui/Button';
  *   title: string,
  *   href?: string,
  *   domain?: string,
+ *   badge?: string,
+ *   detail?: string,
  *   id?: string,
  *   onSelect?: (event: import('react').MouseEvent) => void,
  *   target?: string,
@@ -115,9 +117,23 @@ function SourceLink({ source }) {
   const className = cn('flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-ink no-underline!', 'motion-safe:transition-interactive hover:bg-surface-3');
   const content = (
     <>
-      <span className="min-w-0 truncate underline decoration-line-strong underline-offset-2">{source.title}</span>
+      {source.detail ? (
+        <span className="flex min-w-0 flex-col">
+          <span className="min-w-0 truncate underline decoration-line-strong underline-offset-2">{source.title}</span>
+          <span data-slot="source-detail" className="min-w-0 truncate text-[11px] leading-4 text-ink-3" title={source.detail}>
+            {source.detail.replace(/`/g, '')}
+          </span>
+        </span>
+      ) : (
+        <span className="min-w-0 truncate underline decoration-line-strong underline-offset-2">{source.title}</span>
+      )}
+      {source.badge && (
+        <span data-slot="source-badge" className="ms-auto shrink-0 rounded-md border border-line bg-surface px-1.5 text-[10.5px] leading-4 text-ink-2">
+          {source.badge}
+        </span>
+      )}
       {source.domain && (
-        <span className="ms-auto shrink-0 font-mono text-[11px] leading-4 text-ink-2">{source.domain}</span>
+        <span className={cn(source.badge ? '' : 'ms-auto', 'shrink-0 font-mono text-[11px] leading-4 text-ink-2')}>{source.domain}</span>
       )}
     </>
   );
