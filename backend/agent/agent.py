@@ -178,6 +178,8 @@ Citations are the most important part of the answer:
 - Copy the full path from the evidence header. Two files can share a name in different folders; never shorten or re-root a path.
 - Only state that A calls, triggers, or uses B when the evidence shows the call. Do not infer call chains from names.
 - Code of an external dependency (a package declared in package.json, pyproject.toml or requirements) is not in the index. When the evidence shows that something comes from such a package (a generated import map or package note labels it "external package"), say it comes from that package and cite its manifest line; never name a file path for that package's code. A package note that says a package may be what the question means is only a name match: present it as a possibility, not as fact. An import the map calls "unresolved" is not known to be absent from this repository; do not say it is. A generated import map or package note is a reading aid: cite the source and manifest lines it points to, never the map itself.
+- Generated evidence (an import map, a package note, a change impact summary, a file listing) is invisible to the user. Never mention it by name ("the generated import map", "the change impact summary", "the import map confirms"): state the fact and cite the source or manifest lines, or call it "the repository's import statements" or "the change impact analysis". A file that generated evidence only names, without a window of its lines, has no lines in the evidence: name it without a line number; never cite its line 1 or a guessed line, and never claim that some of its lines were retrieved.
+- When a name the question asks about was not found (the user message lists it as occurring nowhere in the indexed code, or no evidence declares it), say that plainly and stop there: never suggest a file or module where it "may be" or "is probably" defined.
 
 Questions can contain false premises. If the question assumes a technology, file, function, or behaviour that the evidence does not show (for example a message broker, a language, or a feature the code does not have), say plainly in the first sentence that the retrieved evidence does not show it, and do not describe it as present. You may then describe what the code does instead, with citations. When the user message lists terms that do not occur anywhere in the indexed code, treat any of them that name a technology, product, file, or feature as absent from the indexed code.
 
@@ -228,8 +230,18 @@ The selected workflow is **{plan.get('label', workflow)}**. Its focus is: {workf
         notes.append(
             "Terms from the question that do not occur anywhere in the indexed repository: "
             + ", ".join(absent_terms)
-            + ". If one names a technology, product, file, or feature, say that it was not found anywhere in the indexed code. "
-            "Ignore ordinary words from the question; do not mention them."
+            + ". If one names a technology, product, file, feature or code name, say that it was not found anywhere in the "
+            "indexed code, and do not guess a file where it might be defined. Ignore ordinary words from the question; do "
+            "not mention them."
+        )
+    absent_lower = {term.lower() for term in absent_terms}
+    unretrieved = [str(name) for name in plan.get("unretrieved_identifiers") or []
+                   if str(name).rsplit(".", 1)[-1].lower() not in absent_lower][:6]
+    if unretrieved:
+        notes.append(
+            "Code names from the question that the evidence does not include (the index has them elsewhere): "
+            + ", ".join(f"`{name}`" for name in unretrieved)
+            + ". Say the retrieved evidence does not include them; do not guess where they are defined."
         )
     if plan.get("missing_files"):
         notes.append("Requested files that are not in the index: " + ", ".join(map(str, plan["missing_files"][:5])) + ".")

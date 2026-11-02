@@ -20,6 +20,7 @@ chunker (see test_import_following.py). No network.
 
 import unittest
 
+from agent.agent import build_answer_messages
 from api.query_router import build_context_with_coverage, validate_answer_references
 from retrieval import retriever
 from test_import_following import ImportFollowingStoreCase, _covering, _line_of, _methods
@@ -322,6 +323,26 @@ class PackageChoiceTests(ImportFollowingStoreCase):
         self.assertIn("parse", _question_tokens("Where does lib/request.js get the parse() it uses to parse URLs?"))
         self.assertIn("get", _question_tokens("Where is requests.get defined?"))
         self.assertIn("request", _question_tokens("In src/requests/api.py, what does request() call?"))
+
+
+class AnswerRuleTests(ImportFollowingStoreCase):
+    def test_the_prompt_hides_generated_evidence_and_forbids_guessed_lines_and_locations(self):
+        system = build_answer_messages("Q", "evidence")[0]["content"]
+        self.assertIn('Never mention it by name ("the generated import map", "the change impact summary"', system)
+        self.assertIn("never cite its line 1 or a guessed line", system)
+        self.assertIn('never suggest a file or module where it "may be" or "is probably" defined', system)
+
+    async def test_a_name_in_no_file_is_reported_absent_for_a_named_file_question(self):
+        repo_id = await self.add_repo(HTTPX_LIKE)
+        chunks = await self.retrieve(repo_id, "In hx/_client.py, where is the JsonSessionManager it imports defined?")
+        plan = chunks[0]["_evidence_plan"]
+        self.assertIn("JsonSessionManager", plan.get("absent_terms") or [])
+        user = build_answer_messages("Q", "evidence", evidence_plan=plan)[-1]["content"]
+        self.assertIn("do not occur anywhere in the indexed repository: JsonSessionManager", user)
+        self.assertIn("do not guess a file where it might be defined", user)
+        # A name the index has elsewhere is "not retrieved", never absent.
+        user = build_answer_messages("Q", "evidence", evidence_plan={"unretrieved_identifiers": ["Limits"]})[-1]["content"]
+        self.assertIn("the evidence does not include (the index has them elsewhere): `Limits`", user)
 
 
 if __name__ == "__main__":

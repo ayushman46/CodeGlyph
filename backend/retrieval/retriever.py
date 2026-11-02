@@ -2807,6 +2807,15 @@ async def _named_file_evidence(
         section["_relevance_score"] = 2.0
     evidence = [*leading, *imported, *companions, *rest]
     _note_unretrieved_names(evidence_plan, focus, evidence)
+    unretrieved = [str(name).rsplit(".", 1)[-1] for name in evidence_plan.get("unretrieved_identifiers") or []]
+    if unretrieved:
+        # A name in no evidence may be in no file at all ("the
+        # JsonSessionManager it imports"): say so, so the answer does not
+        # guess a module that might define it.
+        absent = await absent_question_terms(store, repo_id, unretrieved)
+        if absent:
+            evidence_plan["absent_terms"] = list(dict.fromkeys([*(evidence_plan.get("absent_terms") or []), *(
+                name for name in unretrieved if name.lower() in absent)]))
     return evidence
 
 
