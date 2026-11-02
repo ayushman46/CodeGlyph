@@ -2646,11 +2646,14 @@ async def _named_file_evidence(
     if follows_imports(query, rows, actual_paths, unresolved):
         # The sections of the named files that will be shown (as selected
         # below, before related evidence takes its share of the budget).
-        shown_leading, shown_rest = select_named_sections(
+        shown_leading, _ = select_named_sections(
             ranked, max(2, section_limit // max(1, len(actual_paths))), NAMED_FILE_LEADING_SECTIONS,
         )
+        # Only the leading sections are certain to be shown (the related
+        # evidence below shrinks the rest, and the context budget cuts it
+        # first), so an import line outside them gets its own small window.
         jobs["imports"] = import_following_evidence(
-            store, repo_id, query, actual_paths, evidence_plan, covered=[*shown_leading, *shown_rest],
+            store, repo_id, query, actual_paths, evidence_plan, covered=list(shown_leading),
             unresolved_paths=unresolved, staging_prefix=staging_prefix,
         )
     missing_folders = [path for path in unresolved if "/" in path]
@@ -2775,6 +2778,11 @@ CONCEPT_LOCATION_PATTERN = re.compile(
 # and import lines of a package elsewhere in the repository.
 IMPORTED_DEFINITION_SECTIONS = 3
 IMPORTED_DEFINITION_LINES = 40
+# A declaration that ends this few lines past the window is shown whole.
+DECLARATION_END_GRACE_LINES = 20
+# "What does X import from ../utils?": one shorter definition per module.
+NAMED_MODULE_DEFINITION_SECTIONS = 9
+NAMED_MODULE_DEFINITION_LINES = 16
 MANIFEST_WINDOWS = 2
 MANIFEST_WINDOW_SPAN = 30
 PACKAGE_IMPORT_WINDOWS = 2
@@ -2822,6 +2830,107 @@ def _question_tokens(query: str) -> set[str]:
     }
 
 
+# "Where does X get its connection pool manager from?", "X imports something
+# to build URLs", "where does X's session come from?": what the named file
+# takes from elsewhere, asked about by concept rather than by name.
+PROVENANCE_QUESTION_PATTERN = re.compile(
+    r"\b(?:get|gets|getting|got|obtains?|takes?|pulls?|brings?|sources?|receives?)\b[^?!\n.]{0,80}?\bfrom\b|"
+    r"\bcomes?\s+from\b|"
+    r"\b(?:imports?|requires?|loads?|uses?|pulls?\s+in|brings?\s+in)\s+(?:something|anything|some\s+\w+|"
+    r"an?\s+(?:helper|function|class|module|library|package|utility|util|object|type))\b",
+    re.IGNORECASE,
+)
+# Question words that say what kind of thing is asked about, never which.
+_CONCEPT_FILLER = frozenset({
+    "file", "files", "module", "modules", "import", "imports", "imported", "importing", "helper", "helpers",
+    "function", "functions", "class", "classes", "method", "methods", "defined", "define", "definition",
+    "declared", "something", "anything", "get", "gets", "getting", "got", "take", "takes", "come", "comes",
+    "use", "using", "for", "from", "its", "their", "where", "what", "which", "is", "are", "it", "they",
+    "load", "loads", "require", "requires", "name", "names", "thing", "things", "one", "some",
+})
+# Words of an identifier too generic to say what it is (``get_type``, ``isBase``).
+_IDENTIFIER_FILLER = frozenset({
+    "get", "set", "is", "has", "for", "to", "from", "of", "the", "a", "an", "and", "or", "by", "with",
+    "new", "make", "create", "base", "default", "init", "util", "utils", "helper", "helpers", "type", "types",
+    "do", "on", "in", "at", "as", "it", "self", "cls", "all", "any",
+})
+
+
+def _concept_stem(word: str) -> str:
+    text = word.lower()
+    for suffix in ("ings", "ing", "ers", "er", "es", "s"):
+        if text.endswith(suffix) and len(text) - len(suffix) >= 3:
+            return text[: -len(suffix)]
+    return text
+
+
+def _name_concept_words(name: str) -> list[str]:
+    """``PoolManager`` -> pool, manager; ``url_for`` -> url (filler words dropped)."""
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", str(name or "")))
+    return [word for word in re.split(r"[^A-Za-z0-9]+", spaced.lower())
+            if len(word) >= 3 and word not in _IDENTIFIER_FILLER]
+
+
+def question_concepts(query: str) -> set[str]:
+    """Stems of a question's content words, plus adjacent pairs joined
+    (``pool manager`` also gives ``poolmanag``), file paths removed."""
+    text = _without_file_paths(strip_answer_instructions(query))
+    words = [word for word in re.findall(r"[A-Za-z][A-Za-z0-9]*", text)
+             if word.lower() not in QUERY_STOPWORDS and word.lower() not in _CONCEPT_FILLER]
+    stems = {_concept_stem(word) for word in words if len(word) >= 3}
+    for first, second in zip(words, words[1:]):
+        stems.add(_concept_stem(first.lower() + second.lower()))
+    return stems
+
+
+def name_matches_concepts(name: str, concepts: set[str], *, single_word: bool) -> bool:
+    """Whether every meaningful word of an identifier is a concept of the
+    question (``PoolManager`` for "connection pool manager"). A one-word
+    name counts only when ``single_word`` (the question asks where the
+    file gets something from), since one word matches by accident."""
+    words = _name_concept_words(name)
+    if not words or not concepts:
+        return False
+    if len(words) == 1 and not single_word:
+        return False
+    return all(_concept_stem(word) in concepts for word in words)
+
+
+_QUESTION_SPECIFIER = re.compile(r"(?<![\w./@$-])((?:\.{1,2}/|\.|@)?[A-Za-z_][\w.@/-]*)")
+
+
+def specifier_named_in_question(query: str, specifier: str, *, language: str | None) -> bool:
+    """Whether a question names this import's module: ``../utils`` for
+    ``../utils/body.js``, ``.provider``, ``urllib3`` for
+    ``urllib3.poolmanager``, ``content-disposition``. A plain word counts
+    only after "from"/"import"/"require" or before "package"/"library"/
+    "module", or when it has a ``-``, ``/``, ``.`` or ``@`` in it, so an
+    ordinary word that is also a package name ("send", "debug") is not one."""
+    wanted = str(specifier or "").strip()
+    if not wanted:
+        return False
+    lowered = wanted.lower()
+    bare = re.sub(r"\.(?:[cm]?[jt]sx?|py|pyi|json|vue|svelte)$", "", lowered)
+    for match in _QUESTION_SPECIFIER.finditer(query):
+        token = match.group(1).rstrip(".,;:!?)'\"`").lower()
+        if len(token.lstrip("./@")) < 3 or FILE_PATH_PATTERN.fullmatch(token):
+            continue
+        token_bare = re.sub(r"\.(?:[cm]?[jt]sx?|py|pyi)$", "", token)
+        same = token_bare in {lowered, bare} or bare.startswith(token_bare + "/") or (
+            language == "python" and not token_bare.startswith(".") and lowered.startswith(token_bare + ".")
+        ) or (language == "python" and token_bare.startswith(".") and lowered.startswith(token_bare + "."))
+        if not same:
+            continue
+        if re.search(r"[-/.@]", token):
+            return True
+        before = query[: match.start()].rstrip().lower()
+        after = query[match.end():].lstrip().lower()
+        if re.search(r"\b(?:from|import|imports|require|requires|package)$", before) or re.match(
+                r"(?:package|library|module|dependency)\b", after):
+            return True
+    return False
+
+
 def _numbered(lines: dict[int, str]) -> list[tuple[int, str]]:
     return [(number, lines[number]) for number in sorted(lines)]
 
@@ -2867,6 +2976,9 @@ def _declaration_end(lines: dict[int, str], line: int, limit: int) -> int:
 
     ordered = _file_list(lines)
     end = _block_end(ordered, line - 1, _indent(ordered[line - 1]))
+    if end - line + 1 <= limit + DECLARATION_END_GRACE_LINES:
+        # Cheap to show whole: ``function View() {`` through its closing brace.
+        return max(line, end)
     return max(line, min(end, line + limit - 1))
 
 
@@ -2922,6 +3034,8 @@ class _ImportFollowing:
         self.store, self.repo_id, self.query = store, repo_id, query
         self.evidence_plan, self.staging_prefix = evidence_plan, staging_prefix
         self.tokens = _question_tokens(query)
+        self.concepts = question_concepts(query)
+        self.provenance_shape = bool(PROVENANCE_QUESTION_PATTERN.search(query))
 
     async def edges(self, paths: list[str]) -> dict[str, list[Dict]]:
         placeholders = ",".join("?" for _ in paths)
@@ -3011,11 +3125,13 @@ def follows_imports(query: str, rows: list[Dict], actual_paths: list[str], unres
     """
     from retrieval import provenance
 
-    if is_outgoing_import_question(query) or unresolved:
+    if is_outgoing_import_question(query) or unresolved or PROVENANCE_QUESTION_PATTERN.search(query):
         return True
     tokens = _question_tokens(query)
+    concepts = question_concepts(query)
     for path in actual_paths:
-        if not provenance.language_of(path):
+        language = provenance.language_of(path)
+        if not language:
             continue
         lines: dict[int, str] = {}
         for row in rows:
@@ -3024,6 +3140,13 @@ def follows_imports(query: str, rows: list[Dict], actual_paths: list[str], unres
                     lines.setdefault(int(row.get("start_line") or 1) + offset, text)
         statements = provenance.import_statements(path, _numbered(lines))
         if any(local in tokens for statement in statements for local, _ in statement["bindings"]):
+            return True
+        # "... the connection pool manager ..." for ``PoolManager``, or the
+        # question naming the module (``../utils``, ``content-disposition``).
+        if any(specifier_named_in_question(query, statement["specifier"], language=language)
+               or any(name_matches_concepts(name, concepts, single_word=False)
+                      for binding in statement["bindings"] for name in binding if name not in {"default", "*", ""})
+               for statement in statements):
             return True
         if lines and min(lines) == 1 and _is_thin_entry(lines, statements):
             return True
@@ -3118,11 +3241,14 @@ async def import_following_evidence(
                     resolved_requests[request] = statement["targets"][0] if statement["targets"] else statement["specifier"]
                     unresolved.remove(request)
                     statement["requested"] = True
-            if statement.get("requested") or any(target in actual_paths for target in statement["targets"]):
+            if statement.get("requested") or any(target in actual_paths for target in statement["targets"]) or \
+                    specifier_named_in_question(query, statement["specifier"], language=provenance.language_of(path)):
                 statement["requested"] = True
-                named_module = True
+                # A named package ("from httpcore") has no definition here to
+                # show, so it does not stand in for the file's other imports.
+                named_module = named_module or statement["kind"] != "package"
 
-        def want(priority: int, statement: Dict, imported: str, member: str | None = None) -> None:
+        def want(priority: int, statement: Dict, imported: str, member: str | None = None, rank: int = 0) -> None:
             if statement["kind"] == "local":
                 target, how = _binding_targets(statement, imported, statement["targets"])
                 name = member if how == "module" and member else (None if how in {"default", "module"} else imported)
@@ -3131,7 +3257,7 @@ async def import_following_evidence(
                 if how == "module" and not member and imported == "*":
                     how = "star"
                 if target and (name or how in {"default", "star"}):
-                    plan.append({"priority": priority, "order": len(plan), "statement": statement,
+                    plan.append({"priority": priority, "rank": rank, "order": len(plan), "statement": statement,
                                  "target": target, "name": name, "how": how})
             elif statement.get("dependency"):
                 entry = externals.setdefault(statement["dependency"]["name"], {
@@ -3142,18 +3268,31 @@ async def import_following_evidence(
                     entry["sites"].append((path, statement))
 
         # 1. Names the question uses that this file imports ("Flask", "Command",
-        # "requests.get"), and the imports whose module the question names.
+        # "requests.get"), and the imports whose module the question names
+        # (the first name of each such module first, so a question about
+        # ``../utils`` sees one helper of every utils module). Then names the
+        # question describes ("connection pool manager": ``PoolManager``).
         for statement in statements:
-            for local, imported in statement["bindings"]:
+            for position, (local, imported) in enumerate(statement["bindings"]):
                 if local in helper.tokens or statement.get("requested"):
-                    want(0, statement, imported)
+                    want(0, statement, imported, rank=position if statement.get("requested") else 0)
+                elif any(name_matches_concepts(name, helper.concepts, single_word=helper.provenance_shape)
+                         for name in {local, imported} if name not in {"default", "*", ""}):
+                    want(1, statement, imported)
             if statement.get("requested") and not statement["bindings"]:
                 want(0, statement, "default")
         # 2. Imports used inside a declaration the question names ("what does
-        # request() call?": ``sessions.Session()``), calls first.
+        # request() call?": ``sessions.Session()``) or describes ("imports
+        # something to build URLs": ``url_for``), calls first.
         from retrieval.code_search import file_outline
 
         declared = [entry for entry in file_outline("\n".join(_file_list(lines)), path) if entry["name"] in helper.tokens]
+        described = any(item["priority"] == 1 and item["statement"]["path"] == path for item in plan) or any(
+            entry["priority"] == 1 and any(site == path for site, _ in entry["sites"]) for entry in externals.values())
+        if not declared and helper.provenance_shape and not described:
+            # Only when no import is itself what the question describes.
+            declared = [entry for entry in file_outline("\n".join(_file_list(lines)), path)
+                        if name_matches_concepts(entry["name"], helper.concepts, single_word=True)]
         calls_only = bool(CALL_QUESTION_PATTERN.search(query))
         for entry in declared[:2]:
             for local, member, called in _uses_in_lines(lines, entry["line"] + 1, entry["end_line"], bindings):
@@ -3181,12 +3320,18 @@ async def import_following_evidence(
 
     chosen: list[dict] = []
     seen_keys: set[tuple] = set()
-    for item in sorted(plan, key=lambda entry: (entry["priority"], entry["order"])):
+    for item in sorted(plan, key=lambda entry: (entry["priority"], entry.get("rank", 0), entry["order"])):
         key = (item["target"], item["name"], item["how"])
         if key not in seen_keys:
             seen_keys.add(key)
             chosen.append(item)
-    chosen = chosen[: IMPORTED_DEFINITION_SECTIONS * 2]
+    # A question naming a module that several imports share (``../utils``)
+    # gets one short definition of each, up to a bound.
+    named_modules = len({id(item["statement"]) for item in chosen if item["priority"] == 0 and item.get("rank", 0) == 0
+                         and item["statement"].get("requested")})
+    section_cap = min(max(IMPORTED_DEFINITION_SECTIONS, named_modules), NAMED_MODULE_DEFINITION_SECTIONS)
+    window_lines = IMPORTED_DEFINITION_LINES if section_cap <= IMPORTED_DEFINITION_SECTIONS else NAMED_MODULE_DEFINITION_LINES
+    chosen = chosen[: section_cap * 2]
     manifests = list(dict.fromkeys(entry["dependency"]["manifest_path"] for entry in externals.values()))
     files = await helper.read([*(item["target"] for item in chosen), *manifests]) if (chosen or manifests) else {}
     chosen = _expand_star_imports(chosen, files, helper.tokens)
@@ -3195,13 +3340,13 @@ async def import_following_evidence(
     reached: dict[int, list[str]] = {}
     shown: set[tuple[str, int]] = set()
     for item in chosen:
-        if len(windows) >= IMPORTED_DEFINITION_SECTIONS:
+        if len(windows) >= section_cap:
             break
         statement, target, name = item["statement"], item["target"], item["name"]
         target_lines = files.get(target) or (await helper.read([target])).get(target) or {}
         if not target_lines:
             continue
-        found = await _imported_definition(helper, target, target_lines, name, item["how"])
+        found = await _imported_definition(helper, target, target_lines, name, item["how"], limit=window_lines)
         if not found:
             continue
         defined_in, line, last, label, detail = found
@@ -3297,7 +3442,7 @@ def _covers_line(chunk: Dict, path: str, line: int) -> bool:
 
 
 async def _imported_definition(helper: _ImportFollowing, target: str, lines: dict[int, str], name: str | None,
-                               how: str) -> tuple[str, int, int, str, str] | None:
+                               how: str, *, limit: int = 0) -> tuple[str, int, int, str, str] | None:
     """``(file, first line, last line, label, detail)`` of what an import loads.
 
     A default export shows the declaration of the exported name (or the
@@ -3305,6 +3450,7 @@ async def _imported_definition(helper: _ImportFollowing, target: str, lines: dic
     a member shows its declaration. A member the target only re-exports is
     followed once more to the file that declares it.
     """
+    limit = limit or IMPORTED_DEFINITION_LINES
     if how == "default":
         export = _default_export(lines)
         if not export:
@@ -3313,20 +3459,20 @@ async def _imported_definition(helper: _ImportFollowing, target: str, lines: dic
         if exported:
             declared = _declaration_line(lines, exported)
             if declared and declared != line:
-                return (target, declared, _declaration_end(lines, declared, IMPORTED_DEFINITION_LINES),
+                return (target, declared, _declaration_end(lines, declared, limit),
                         f"default export `{exported}`", f"; exported at {target}:{line}")
             # ``var app = exports = module.exports = {}`` and the members
             # assigned to it after: the export plus the first member.
             member = next((number for number in sorted(lines) if number > line
                            and re.match(rf"^{re.escape(exported)}\.[A-Za-z_$][\w$]*\s*=", lines[number])), None)
-            last = _declaration_end(lines, member, IMPORTED_DEFINITION_LINES) if member else line
-            return target, line, min(last, line + IMPORTED_DEFINITION_LINES + 5), f"default export `{exported}`", ""
-        return target, line, _declaration_end(lines, line, IMPORTED_DEFINITION_LINES), "default export", ""
+            last = _declaration_end(lines, member, limit) if member else line
+            return target, line, min(last, line + limit + 5), f"default export `{exported}`", ""
+        return target, line, _declaration_end(lines, line, limit), "default export", ""
     if not name:
         return None
     declared = _declaration_line(lines, name)
     if declared:
-        return target, declared, _declaration_end(lines, declared, IMPORTED_DEFINITION_LINES), f"`{name}`", ""
+        return target, declared, _declaration_end(lines, declared, limit), f"`{name}`", ""
     # ``from .app import Flask`` reached a package ``__init__`` that imports
     # it from the module that defines it: one more hop.
     from retrieval import provenance
@@ -3344,7 +3490,7 @@ async def _imported_definition(helper: _ImportFollowing, target: str, lines: dic
     declared = _declaration_line(next_lines, name)
     if not declared:
         return None
-    return (next_target, declared, _declaration_end(next_lines, declared, IMPORTED_DEFINITION_LINES), f"`{name}`",
+    return (next_target, declared, _declaration_end(next_lines, declared, limit), f"`{name}`",
             f", re-exported by {target}:{holder['first_line']}")
 
 
