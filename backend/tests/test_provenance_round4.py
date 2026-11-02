@@ -341,6 +341,10 @@ class AnswerCheckWordingTests(ImportFollowingStoreCase):
         self.assertTrue(stated_absent("`lib/a.js` is not in this repository.", "lib/a.js"))
         self.assertTrue(stated_absent("Routing does not live in `lib/a.js`.", "lib/a.js"))
         self.assertFalse(stated_absent("`lib/a.js` handles routing.", "lib/a.js"))
+        # Round 4 live answer: a hypothetical about a missing path.
+        self.assertTrue(stated_absent(
+            "- `lib/application.js:L26` — imports the external `router` package, which is where `lib/a.js` would "
+            "originate if it existed.\n3. Provenance states that `lib/a.js` is not in this repository.", "lib/a.js"))
         self.assertFalse(stated_absent("Nothing here.", "lib/a.js"))
         # ``lib/a.js`` is not ``lib/a.json``.
         self.assertFalse(stated_absent("`lib/a.json` is not in this repository. `lib/a.js` routes.", "lib/a.js"))

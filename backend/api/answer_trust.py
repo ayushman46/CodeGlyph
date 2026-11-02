@@ -168,7 +168,9 @@ _ABSENCE = re.compile(
     r"(?:repository|repo|index|indexed\s+(?:code|snapshot|files?)|codebase|project|retrieved\s+evidence)\b"
     r"|\b(?:does|do|did)\s+not\s+(?:live|exist|appear|reside)\s+(?:in|at|under|anywhere)\b"
     r"|\b(?:doesn't|don't|didn't)\s+(?:live|exist|appear|reside)\b"
-    r"|\babsent\s+from\b|\bno\s+such\s+(?:file|folder|module|path)\b|\bnot\s+present\s+in\b",
+    r"|\babsent\s+from\b|\bno\s+such\s+(?:file|folder|module|path)\b|\bnot\s+present\s+in\b"
+    # A hypothetical: "where `lib/router/layer.js` would come from if it existed".
+    r"|\bif\s+(?:it|they|that|this|those|these|either|both)(?:\s+files?)?\s+(?:existed|exist|were\s+(?:there|present|real))\b",
     re.IGNORECASE,
 )
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-Z`*_(])")
