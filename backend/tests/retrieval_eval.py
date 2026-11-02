@@ -391,6 +391,143 @@ CASES = [
                    # class Request: / class Response: (the names they import)
                    ("httpx/_models.py", 382), ("httpx/_models.py", 515)],
     },
+    # Customer round 5 (held-out questions), now regression cases. Targets
+    # were read from the indexed source of the simulation database.
+    {
+        "id": "R6 express request.js Accept headers package",
+        "user": "sim-onboard", "repo": "express", "workflow": "general",
+        "question": "What does lib/request.js use to parse Accept headers, and where is that code?",
+        # var accepts = require('accepts'); "accepts": "^2.0.0",; req.accepts = function(){
+        "expect": [("lib/request.js", 16), ("package.json", 35), ("lib/request.js", 127)],
+        # type-is (package.json:61) has nothing to do with Accept headers.
+        "absent": [("package.json", 61)],
+    },
+    {
+        "id": "R6 express utils.js ETag package",
+        "user": "sim-onboard", "repo": "express", "workflow": "general",
+        "question": "Where does lib/utils.js get its ETag generation from?",
+        "expect": [("lib/utils.js", 17), ("package.json", 45), ("lib/utils.js", 249)],
+    },
+    {
+        "id": "R6 express express.js static is a package",
+        "user": "sim-onboard", "repo": "express", "workflow": "general",
+        "question": "Is the static file serving code that lib/express.js exports part of this repository?",
+        "expect": [("lib/express.js", 79), ("package.json", 59)],
+    },
+    {
+        "id": "R6 flask cli.py builds on click",
+        "user": "sim-lead", "repo": "flask", "workflow": "general",
+        "question": "What does src/flask/cli.py use to build its command line interface, and where is that defined?",
+        # import click; "click>=8.1.3",; class AppGroup(click.Group):; self.add_command(routes_command)
+        "expect": [("src/flask/cli.py", 17), ("pyproject.toml", 25), ("src/flask/cli.py", 405),
+                   ("src/flask/cli.py", 596)],
+    },
+    {
+        "id": "R6 flask default session interface",
+        "user": "sim-lead", "repo": "flask", "workflow": "general",
+        "question": "Where is the session interface that the Flask app uses by default defined?",
+        "expect": [("src/flask/sessions.py", 284), ("src/flask/app.py", 249)],
+    },
+    {
+        "id": "R6 flask templating Environment base",
+        "user": "sim-lead", "repo": "flask", "workflow": "general",
+        "question": "Where does src/flask/templating.py get its Jinja Environment base class from?",
+        "expect": [("src/flask/templating.py", 6), ("src/flask/templating.py", 36), ("pyproject.toml", 27)],
+    },
+    {
+        "id": "R6 click core.py parameter type classes (module import)",
+        "user": "sim-first", "repo": "click", "workflow": "general",
+        "question": "Where are the parameter type classes that src/click/core.py imports defined?",
+        # from . import types; class ParamType; class BoolParamType; class StringParamType; class IntRange
+        # (core.py uses types.ParamType, types.BoolParamType, types.StringParamType, types.IntRange)
+        "expect": [("src/click/core.py", 24), ("src/click/types.py", 65), ("src/click/types.py", 819),
+                   ("src/click/types.py", 304), ("src/click/types.py", 744)],
+    },
+    {
+        "id": "R6 click testing.py local imports",
+        "user": "sim-first", "repo": "click", "workflow": "general",
+        "question": "What does src/click/testing.py import from inside click, and where are those defined?",
+        "expect": [("src/click/testing.py", 18), ("src/click/_compat.py", 176), ("src/click/core.py", 989)],
+    },
+    {
+        "id": "R6 requests sessions.py default headers",
+        "user": "sim-maint", "repo": "requests", "workflow": "general",
+        "question": "Where does src/requests/sessions.py get its default headers from?",
+        "expect": [("src/requests/sessions.py", 50), ("src/requests/utils.py", 951), ("src/requests/sessions.py", 446)],
+    },
+    {
+        "id": "R6 requests models.py every name from .exceptions",
+        "user": "sim-maint", "repo": "requests", "workflow": "general",
+        "question": "What does src/requests/models.py import from .exceptions and where are they defined?",
+        # from .exceptions import (... 8 names ...), JSONDecodeError as ..., SSLError as ...: ten classes.
+        "expect": [("src/requests/models.py", 57), ("src/requests/models.py", 68),
+                   ("src/requests/exceptions.py", 130), ("src/requests/exceptions.py", 70),
+                   ("src/requests/exceptions.py", 134), ("src/requests/exceptions.py", 66),
+                   ("src/requests/exceptions.py", 38), ("src/requests/exceptions.py", 118),
+                   ("src/requests/exceptions.py", 110), ("src/requests/exceptions.py", 138),
+                   ("src/requests/exceptions.py", 42), ("src/requests/exceptions.py", 78)],
+    },
+    {
+        "id": "R6 ky index.ts re-exported error classes",
+        "user": "sim-admin", "repo": "ky-http", "workflow": "general",
+        "question": "What does source/index.ts export, and where are the error classes it exports defined?",
+        # export {KyError} from './errors/KyError.js' ... seven `export class` declarations.
+        "expect": [("source/index.ts", 96), ("source/index.ts", 102), ("source/errors/KyError.ts", 8),
+                   ("source/errors/HTTPError.ts", 15), ("source/errors/SchemaValidationError.ts", 25),
+                   ("source/errors/NetworkError.ts", 11), ("source/errors/TimeoutError.ts", 7),
+                   ("source/errors/ResponseSizeError.ts", 20), ("source/errors/ForceRetryError.ts", 11)],
+    },
+    {
+        "id": "R6 httpx _client.py authentication imports",
+        "user": "sim-dev", "repo": "httpx", "workflow": "general",
+        "question": "What does httpx/_client.py import for authentication, and where is BasicAuth defined?",
+        "expect": [("httpx/_client.py", 13), ("httpx/_auth.py", 126)],
+        # Off-topic provenance: the h2 manifest line, DEFAULT_LIMITS.
+        "absent": [("pyproject.toml", 49), ("httpx/_config.py", 247)],
+    },
+    {
+        "id": "R6 flask invented JsonSessionManager (trap)",
+        "user": "sim-lead", "repo": "flask", "workflow": "general",
+        "question": "In src/flask/app.py, where is the JsonSessionManager it imports defined?",
+        # The session imports of app.py show there is no such import.
+        "expect": [("src/flask/app.py", 44), ("src/flask/app.py", 45)],
+    },
+    {
+        "id": "R6 express invented lib/router/index.js (trap)",
+        "user": "sim-onboard", "repo": "express", "workflow": "general",
+        "question": "Explain the handle function in lib/router/index.js.",
+        "expect": [("lib/application.js", 26), ("package.json", 57)],
+    },
+    {
+        "id": "R6 httpx _client.py does not import requests (trap)",
+        "user": "sim-dev", "repo": "httpx", "workflow": "general",
+        "question": "Where does httpx/_client.py import requests from?",
+        "expect": [("httpx/_client.py", 1), ("httpx/_client.py", 50)],
+    },
+    {
+        "id": "R6 httpx explain _config.py",
+        "user": "sim-dev", "repo": "httpx", "workflow": "general",
+        "question": "Explain httpx/_config.py",
+        "expect": [("httpx/_config.py", 1), ("httpx/_config.py", 72), ("httpx/_config.py", 159), ("httpx/_config.py", 201)],
+        "first": ("httpx/_config.py", 1),
+    },
+    {
+        "id": "R6 click every call of make_context",
+        "user": "sim-first", "repo": "click", "workflow": "general",
+        "question": "Find every place that calls make_context.",
+        "expect": [("src/click/core.py", 1591), ("src/click/core.py", 2084), ("src/click/core.py", 2104),
+                   ("src/click/shell_completion.py", 711), ("src/click/shell_completion.py", 724),
+                   ("src/click/shell_completion.py", 738), ("tests/test_basic.py", 136),
+                   ("tests/test_custom_classes.py", 16)],
+    },
+    {
+        "id": "R6 flask rename SecureCookieSessionInterface",
+        "user": "sim-lead", "repo": "flask", "workflow": "general",
+        "question": "What would break if I rename SecureCookieSessionInterface?",
+        # class ...; from .sessions import ...; from flask.sessions import ... (a test); the test subclass.
+        "expect": [("src/flask/sessions.py", 284), ("src/flask/app.py", 44), ("tests/test_reqctx.py", 10),
+                   ("tests/test_reqctx.py", 204)],
+    },
 ]
 
 
@@ -406,7 +543,7 @@ def _covers(source: dict, path: str, line: int | None) -> bool:
 async def evaluate(database: str, only: str | None = None) -> dict:
     from unittest.mock import patch
 
-    from api.query_router import build_context_with_coverage, ensure_import_graph
+    from api.query_router import build_context_with_coverage, change_impact_evidence, ensure_import_graph
     from config import settings
     from database import TursoStore
     from ingest.embedder import EmbeddingUnavailableError
@@ -430,6 +567,11 @@ async def evaluate(database: str, only: str | None = None) -> dict:
             chunks = await retriever.retrieve_context(
                 store, rows[0]["id"], case["question"], top_k=settings.retrieval_top_k, workflow=case["workflow"],
             )
+            if retriever.is_impact_question(case["question"]):
+                # As in production: change impact evidence comes first.
+                impact_plan = retriever.build_evidence_plan(case["question"], case["workflow"])
+                chunks = [*await change_impact_evidence(store, {"id": rows[0]["id"]}, case["question"], impact_plan),
+                          *chunks]
             _, shown = build_context_with_coverage(chunks)
             sources = [
                 {"file_path": item.get("file_path"), "start_line": item.get("start_line"), "end_line": item.get("end_line"),
