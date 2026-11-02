@@ -3956,8 +3956,15 @@ def _import_counts(path: str, statements: list[Dict]) -> list[str]:
     if reexports:
         names = [local for statement in reexports for local, _ in statement["bindings"] if local not in {"*"}]
         stars = sum(1 for statement in reexports for local, _ in statement["bindings"] if local == "*")
+        # ``export type {A} from`` re-exports types only; the values are what callers can use at run time.
+        type_only = {id(statement) for statement in reexports if re.match(r"export\s+type\b", statement["text"])}
+        values = [local for statement in reexports if id(statement) not in type_only
+                  for local, _ in statement["bindings"] if local != "*"]
+        split = (f": {len(names) - len(values)} type-only names (`export type ... from`) and {len(values)} values ("
+                 + ", ".join(f"`{name}`" for name in values[:24]) + (" ..." if len(values) > 24 else "") + ")"
+                 ) if type_only else ""
         counts.append(f"Count: {path} re-exports {len(names)} names from {len(reexports)} `export ... from` statements"
-                      + (f" plus everything of {stars} `export * from` statements" if stars else "") + ".")
+                      + split + (f", plus everything of {stars} `export * from` statements" if stars else "") + ".")
     return counts[:8]
 
 

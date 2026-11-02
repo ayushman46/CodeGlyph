@@ -219,7 +219,8 @@ class ReexportTests(ImportFollowingStoreCase):
         self.assertFalse([chunk for chunk in chunks if chunk.get("file_path") in {"source/types/hooks.ts",
                                                                                   "source/utils/type-guards.ts"}])
         import_map = next(chunk for chunk in chunks if chunk.get("_synthetic") == "import_map")
-        self.assertIn("re-exports", import_map["content"])
+        self.assertIn("re-exports 7 names from 6 `export ... from` statements: 3 type-only names (`export type ... from`) "
+                      "and 4 values (`KyError`, `HTTPError`, `TimeoutError`, `isHTTPError`)", import_map["content"])
         # A file the map did not follow is marked so, never left to look citable at line 1.
         self.assertIn("source/core/Ky.ts in this repository (not followed)", import_map["content"])
         self.assertIn("never with line 1", import_map["content"])
@@ -377,6 +378,7 @@ class AnswerRuleTests(ImportFollowingStoreCase):
         system = build_answer_messages("Q", "evidence")[0]["content"]
         self.assertIn('Never mention it by name ("the generated import map", "the change impact summary"', system)
         self.assertIn("never cite its line 1 or a guessed line", system)
+        self.assertIn('When an import map has "Count:" lines', system)
         self.assertIn('never suggest a file or module where it "may be" or "is probably" defined', system)
 
     async def test_a_name_in_no_file_is_reported_absent_for_a_named_file_question(self):
