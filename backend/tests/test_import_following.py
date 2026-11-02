@@ -383,6 +383,18 @@ class ExternalDependencyReferenceTests(ImportFollowingStoreCase):
         self.assertEqual(by_text["lib/widgets.js"]["reason"], "not_in_index")
         self.assertTrue(by_text["lib/express.js:L3"]["valid"])
 
+    async def test_a_quoted_import_specifier_resolves_to_the_file_it_imports(self):
+        repo_id = await self.add_repo(TYPESCRIPT)
+        chunks = await self.retrieve(repo_id, "What does source/index.ts import from ./core/Ky.js, and where is it defined?")
+        _, shown = build_context_with_coverage(chunks)
+        answer = "It imports `Ky` from `./core/Ky.js`, defined in `source/core/Ky.ts:L3`; `./core/Gone.js` is not."
+        _, references = await validate_answer_references(self.store, repo_id, answer, shown)
+        by_text = {item["text"]: item for item in references}
+        self.assertTrue(by_text["./core/Ky.js"]["valid"])
+        self.assertEqual(by_text["./core/Ky.js"]["file_path"], "source/core/Ky.ts")
+        self.assertTrue(by_text["source/core/Ky.ts:L3"]["valid"])
+        self.assertEqual(by_text["./core/Gone.js"]["reason"], "not_in_index")
+
     async def test_code_names_called_through_a_declared_package_are_not_flagged(self):
         repo_id = await self.add_repo(PYTHON)
         answer = "It raises `werkzeug.exceptions.NotARealName` and calls `demo_helper_invented()`."

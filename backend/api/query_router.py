@@ -866,6 +866,10 @@ async def validate_answer_references(
     references = extract_answer_references(answer)
     if not references:
         return answer, []
+    # Import specifiers the evidence resolved (`./core/Ky.js` -> source/core/Ky.ts).
+    specifiers: dict[str, str] = {}
+    for chunk in evidence_chunks:
+        specifiers.update(chunk.get("_import_specifiers") or {})
     intervals = _merged_intervals(evidence_chunks)
     evidence_paths = list(intervals)
     extra = [path for path in (extra_valid_paths or []) if path]
@@ -875,7 +879,8 @@ async def validate_answer_references(
         reference["_evidence_matches"] = list(dict.fromkeys(matches))
         several = len(reference["_evidence_matches"]) > 1 and not any(
             item.lower() == reference["path"].lower() for item in reference["_evidence_matches"])
-        if not reference["_evidence_matches"] or several:
+        if (not reference["_evidence_matches"] and not (reference["path"] in specifiers and reference["start"] is None)) \
+                or several:
             # Several evidence files share a bare name (examples/*/index.js):
             # the index may hold the file it names exactly (the root index.js).
             unresolved.append(reference["path"])
@@ -904,6 +909,9 @@ async def validate_answer_references(
                 resolved = exact_in_index[0]
             else:
                 reason, ambiguous_files = "ambiguous", list(dict.fromkeys([*candidates, *in_index]))
+        elif path in specifiers and start is None:
+            # An import specifier, not a file path: the file it resolves to.
+            resolved = specifiers[path]
         else:
             in_index = (indexed or {}).get(path) if indexed is not None else None
             # `index.js` is the root index.js even when examples/*/index.js exist.

@@ -3404,7 +3404,15 @@ def _import_map(paths: list[str], statements_by_path: dict[str, list[Dict]], rea
             shown += 1
     if not lines:
         return None
+    # An answer may quote a specifier (`./core/Ky.js`): the reference check
+    # resolves it to the file it imports instead of calling it invented.
+    specifiers = {
+        re.sub(r"^\./", "", statement["specifier"]): statement["targets"][0]
+        for statements in statements_by_path.values() for statement in statements
+        if statement.get("kind") == "local" and statement.get("targets")
+    }
     return {
+        "_import_specifiers": specifiers,
         "id": f"import-map:{','.join(paths)}",
         "file_path": paths[0],
         "start_line": 1,
