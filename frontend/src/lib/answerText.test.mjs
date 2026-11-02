@@ -112,6 +112,8 @@ test('unbackedPaths lists each file the answer names that is not in the index (r
     { text: 'lib/static.js:12', reason: 'not_in_index' },
     { text: 'index.js', reason: 'ambiguous' },
     { text: 'lib/response.js:L1-L9', valid: true, reason: null },
+    // A path that names an external package is not presented as invented.
+    { text: 'lib/router/index.js', reason: 'external_dependency', package: 'router' },
   ];
   assert.deepEqual(unbackedPaths(references), ['lib/router.js', 'lib/static.js']);
   assert.deepEqual(unbackedPaths(undefined), []);

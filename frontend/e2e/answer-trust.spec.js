@@ -306,3 +306,70 @@ test('Copy reply and Copy section put commit-pinned GitHub links on the clipboar
   const section = await page.evaluate(() => navigator.clipboard.readText());
   expect(section).toBe(`## Draft GitHub comment\nThanks for the report. The handler at [\`${CITED_PATH}:L50-L60\`](${link(50, 60)}) sends the email.`);
 });
+
+test('an imported definition is labelled with what loaded it, and a package path opens its manifest line (provenance)', async ({ page }) => {
+  await mockApi(page);
+  const opened = [];
+  page.on('request', (request) => { if (request.url().includes('/repos/cal.com/file?')) opened.push(new URL(request.url()).searchParams.get('path')); });
+  const source = (file_path, start_line, end_line, method, reason) => ({
+    file_path, start_line, end_line, language: 'javascript', content: '', symbols: [], cited_in_answer: true,
+    retrieval_methods: [method], retrieval_reasons: [reason],
+    github_url: `https://github.com/calcom/cal.com/blob/${SHA}/${file_path}#L${start_line}-L${end_line}`,
+  });
+  const answer = [
+    '## Direct answer',
+    'The root `index.js:L11` loads `lib/express.js:L36-L56`, the default export `createApplication`.',
+    'Routing is not in `lib/router/index.js`: it comes from the external `router` package (`package.json:L57`).',
+  ].join('\n');
+  await routeStream(page, () => [['done', done({
+    answer,
+    citations: [
+      source('index.js', 1, 11, 'requested_file', 'Explicit file path requested in the question'),
+      source('lib/express.js', 36, 56, 'imported_definition',
+        'Imported definition: default export `createApplication`, loaded by index.js:11 (`./lib/express`); exported at lib/express.js:27'),
+      source('package.json', 57, 57, 'external_package',
+        'External package declared in the manifest: router ^2.2.0 (package.json:57); imported by lib/application.js:26'),
+    ],
+    answer_references: [
+      { text: 'index.js:L11', file_path: 'index.js', start_line: 11, end_line: 11, valid: true },
+      { text: 'lib/express.js:L36-L56', file_path: 'lib/express.js', start_line: 36, end_line: 56, valid: true },
+      {
+        text: 'lib/router/index.js', file_path: null, start_line: null, end_line: null, valid: false, reason: 'external_dependency',
+        package: 'router', version: '^2.2.0', ecosystem: 'npm', manifest_path: 'package.json', manifest_line: 57,
+      },
+      { text: 'package.json:L57', file_path: 'package.json', start_line: 57, end_line: 57, valid: true },
+    ],
+  })]]);
+  await page.goto('/app/r/cal.com');
+  await ask(page, 'What does the root index.js file load?');
+
+  const prose = page.locator('.prose-answer').last();
+  const external = prose.locator('[data-reference-status="external"]');
+  await expect(external).toContainText('lib/router/index.js');
+  await expect(external).toHaveAttribute('title', /external package router \^2\.2\.0 \(package\.json:57\)/);
+  // Labelled, not presented as an invented file.
+  await expect(page.getByText('This answer names a file that is not in the indexed code')).toHaveCount(0);
+  await expect(prose.locator('[data-reference-status="unverified"]')).toHaveCount(0);
+  const check = page.locator('[data-slot="answer-check"]').last();
+  await expect(check.locator('li', { hasText: 'lib/router/index.js' }))
+    .toContainText('not in this repository: external package router ^2.2.0 (package.json:57)');
+  await expect(check.getByRole('button', { name: 'Open package.json:57' })).toBeVisible();
+
+  // The package path opens the manifest line that declares the package.
+  await external.click();
+  await expect(page.getByRole('complementary', { name: 'File package.json' }).first()).toBeVisible();
+  expect(opened).toContain('package.json');
+
+  // In Sources, the imported definition says what loaded it and opens at its line.
+  await page.getByRole('button', { name: 'Back to sources' }).click();
+  const sources = page.getByRole('complementary', { name: 'Sources' });
+  const row = sources.getByRole('button', { name: /Open lib\/express\.js at L36–56/ });
+  await expect(row).toContainText('Imported definition');
+  await expect(row).toContainText('loaded by index.js:11');
+  await expect(sources.getByRole('button', { name: /Open package\.json at L57/ })).toContainText('External package');
+  await row.click();
+  const viewer = page.getByRole('complementary', { name: 'File lib/express.js' }).first();
+  await expect(viewer).toBeVisible();
+  await expect(viewer.getByRole('button', { name: 'Cited lines' })).toHaveAttribute('title', /36/);
+  expect(opened).toContain('lib/express.js');
+});

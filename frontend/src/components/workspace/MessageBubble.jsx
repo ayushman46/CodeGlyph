@@ -1,6 +1,6 @@
 import {
-  AlertTriangle, ArrowDownToLine, Check, CircleCheck, Copy, FileCode2, FileSearch, ImageOff, Info, PencilLine, RotateCcw,
-  Search, Sparkles, CircleStop, WifiOff, Zap,
+  AlertTriangle, ArrowDownToLine, Check, CircleCheck, Copy, FileCode2, FileSearch, ImageOff, Info, Package, PencilLine,
+  RotateCcw, Search, Sparkles, CircleStop, WifiOff, Zap,
 } from 'lucide-react';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -11,7 +11,7 @@ import { citationsToSources, shouldPaceReply } from '../../lib/ai/streamingText'
 import { absenceTerms, markdownSection, searchName, splitSearchMatches, unbackedPaths, withoutInterruptionNote } from '../../lib/answerText';
 import {
   answerLinkTarget, basename, citationExcerpt, compactPath, formatLines, groupByDirectory, markdownWithPermalinks,
-  matchCitation, normaliseCitationMarkdown, referenceReasonLabel, resolveReference, summariseReferences,
+  manifestReference, matchCitation, normaliseCitationMarkdown, referenceReasonLabel, resolveReference, summariseReferences,
 } from '../../lib/citations';
 import { highlightLines } from '../../lib/prism';
 import useStore from '../../store/useStore';
@@ -452,6 +452,11 @@ const AnswerCheck = ({ references, identifiers, truncated, onOpen, onSearch }) =
                   </button>
                 ) : <code className={ISSUE_CODE}>{item.text}</code>}
                 <span>{label}</span>
+                {kind === 'reference' && item.reason === 'external_dependency' && manifestReference(item) && (
+                  <button type="button" onClick={() => onOpen(manifestReference(item))} className={SMALL_BUTTON}>
+                    <Package className="h-3 w-3" aria-hidden="true" /> Open {item.manifest_path}:{item.manifest_line}
+                  </button>
+                )}
                 {kind === 'reference' && Array.isArray(item.candidates) && item.candidates.length > 0 && (
                   <span className="flex flex-wrap items-center gap-1">
                     <span className="sr-only">:</span>
@@ -718,6 +723,31 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
       const isBlock = Boolean(language) || text.includes('\n');
       if (isBlock) return <CodeBlock code={text.replace(/\n$/, '')} language={language} />;
       const resolved = resolveReference(text, { citations, answerReferences: message.answer_references });
+      if (resolved?.status === 'external') {
+        // Not invented and not this repository's code: an external package.
+        // A click opens the manifest line that declares it.
+        const { manifest } = resolved;
+        const title = `${resolved.label[0].toUpperCase()}${resolved.label.slice(1)}.${manifest ? ' Opens the manifest line.' : ''}`;
+        return manifest ? (
+          <button
+            type="button"
+            data-reference-status="external"
+            title={title}
+            onClick={() => openFile(manifest, message.id)}
+            className="inline-flex items-baseline gap-1 rounded-md border border-dashed border-line-strong bg-surface-2 px-1 font-mono text-[0.85em] text-ink-2 hover:border-accent/50 hover:text-accent-strong"
+          >
+            <Package className="h-3 w-3 shrink-0 translate-y-px text-ink-3" aria-hidden="true" />
+            {children}
+            <span className="sr-only"> ({resolved.label})</span>
+          </button>
+        ) : (
+          <code {...props} data-reference-status="external" title={title}>
+            <Package className="mr-1 inline h-3 w-3 -translate-y-px text-ink-3" aria-hidden="true" />
+            {children}
+            <span className="sr-only"> ({resolved.label})</span>
+          </code>
+        );
+      }
       if (resolved?.status === 'unverified') {
         const detail = resolved.candidates?.length ? `${resolved.label}: ${resolved.candidates.join(', ')}` : resolved.label;
         return (
@@ -780,7 +810,7 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
       </div>
     ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [citations, message.answer_references, repoName, openReference, missingNames, canCopySections, getSection]);
+  }), [citations, message.answer_references, message.id, repoName, openFile, openReference, missingNames, canCopySections, getSection]);
 
   // The Sources disclosure: cited sections first, each opening the file
   // viewer at its lines (a modified or middle click follows the GitHub

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   answerLinkTarget, commitFromCitations, compactPath, githubBlobUrl, groupByDirectory, looksLikePath, markdownWithPermalinks,
-  matchCitation, normaliseCitationMarkdown, parseReference, parseRepository, referenceReasonLabel, resolveReference,
+  externalPackageLabel, manifestReference, matchCitation, normaliseCitationMarkdown, parseReference, parseRepository,
+  referenceReasonLabel, resolveReference,
   summariseReferences,
 } from './citations.js';
 
@@ -161,6 +162,34 @@ test('unverified references carry what is actually wrong (BUG-07)', () => {
     total: 5, verified: 1, unverified: 4, repaired: 0, inIndex: 2,
     byReason: { range_outside_evidence: 1, ambiguous: 1, not_in_index: 1, lines_outside_file: 1 },
   });
+});
+
+test('a path that names an external package is labelled with the package, not as invented (provenance)', () => {
+  const external = {
+    text: 'lib/router/index.js', file_path: null, start_line: null, end_line: null, valid: false,
+    reason: 'external_dependency', package: 'router', version: '^2.2.0', ecosystem: 'npm',
+    manifest_path: 'package.json', manifest_line: 57,
+  };
+  const imported = {
+    text: 'lib/static.js:L3', file_path: null, start_line: 3, end_line: 3, valid: false, reason: 'external_dependency',
+    package: 'serve-static', version: '^2.2.0', manifest_path: 'package.json', manifest_line: 59,
+    imported_as: 'static', import_site: 'lib/express.js:79',
+  };
+  assert.equal(externalPackageLabel(external), 'router ^2.2.0 (package.json:57)');
+  assert.equal(referenceReasonLabel(external), 'not in this repository: external package router ^2.2.0 (package.json:57)');
+  assert.equal(referenceReasonLabel(imported),
+    'not in this repository: external package serve-static ^2.2.0 (package.json:59), imported as static at lib/express.js:79');
+  assert.equal(referenceReasonLabel({ reason: 'external_dependency' }), 'not in this repository: the code comes from an external package');
+  assert.deepEqual(resolveReference('lib/router/index.js', { answerReferences: [external, imported] }), {
+    status: 'external', reference: { path: 'lib/router/index.js', start: null, end: null }, reason: 'external_dependency',
+    label: 'not in this repository: external package router ^2.2.0 (package.json:57)',
+    manifest: { path: 'package.json', start: 57, end: 57 },
+  });
+  assert.deepEqual(manifestReference({ manifest_path: 'pyproject.toml', manifest_line: '29' }), { path: 'pyproject.toml', start: 29, end: 29 });
+  assert.equal(manifestReference({ package: 'x' }), null);
+  // Not counted as a path in the index.
+  assert.deepEqual(summariseReferences([external]).byReason, { external_dependency: 1 });
+  assert.equal(summariseReferences([external]).inIndex, 0);
 });
 
 test('copied answers link every resolvable reference to its commit-pinned GitHub lines (FEAT-09)', () => {

@@ -14,10 +14,23 @@ const METHOD_LABELS = {
   workflow_target: 'Path match',
   requested_file: 'Named file',
   dependency: 'Import graph',
+  imported_definition: 'Imported definition',
+  external_package: 'External package',
   editing_target_file: 'Edit target',
   issue_support: 'Issue match',
   conversation: 'Follow-up',
   overview: 'Overview',
+  paired_test: 'Paired test',
+  symbol_usage: 'Call site',
+  symbol_definition: 'Definition',
+  called_definition: 'Called function',
+  followed_call: 'Followed call',
+  change_impact: 'Change impact',
+  exact_search: 'Exact match',
+  subclass: 'Subclass',
+  override: 'Override',
+  doc_mention: 'Docs mention',
+  tooling_manifest: 'Project config',
 };
 
 const CitationRow = ({ citation, onOpen, active, muted }) => {

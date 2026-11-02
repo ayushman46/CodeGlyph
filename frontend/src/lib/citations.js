@@ -91,7 +91,16 @@ export const REFERENCE_REASONS = {
   lines_outside_file: 'the file exists but does not have these lines',
   ambiguous: 'matches several files',
   not_in_index: 'not in the indexed snapshot',
+  external_dependency: 'not in this repository: the code comes from an external package',
   lookup_failed: 'could not be checked: the index lookup failed',
+};
+
+/** `router ^2.2.0 (package.json:57)` for an external package the server named, or ''. */
+export const externalPackageLabel = (item) => {
+  if (!item?.package) return '';
+  const version = item.version ? ` ${item.version}` : '';
+  const where = item.manifest_path && Number(item.manifest_line) ? ` (${item.manifest_path}:${Number(item.manifest_line)})` : '';
+  return `${item.package}${version}${where}`;
 };
 
 /** The label for an unverified reference (`{reason, file_lines}` from the server). */
@@ -99,8 +108,19 @@ export const referenceReasonLabel = (item) => {
   if (item?.reason === 'lines_outside_file' && Number(item.file_lines)) {
     return `the file exists but has only ${Number(item.file_lines)} lines`;
   }
+  if (item?.reason === 'external_dependency' && item.package) {
+    const imported = item.imported_as && item.import_site ? `, imported as ${item.imported_as} at ${item.import_site}` : '';
+    return `not in this repository: external package ${externalPackageLabel(item)}${imported}`;
+  }
   return REFERENCE_REASONS[item?.reason] || 'not found in the indexed code';
 };
+
+/** Where to open an external package's declaration: its manifest line, or null. */
+export const manifestReference = (item) => (
+  item?.manifest_path && Number(item.manifest_line)
+    ? { path: String(item.manifest_path), start: Number(item.manifest_line), end: Number(item.manifest_line) }
+    : null
+);
 
 /**
  * Decide how one inline-code span of an answer renders.
@@ -115,7 +135,11 @@ export const referenceReasonLabel = (item) => {
  * citations or is a real directory path (contains `/`); bare file names need
  * a citation.
  *
- * @returns {{status: 'verified'|'cited'|'path'|'outside_evidence'|'unverified', reference: {path: string, start: number|null, end: number|null}, reason?: string, label?: string, candidates?: string[]}|null}
+ * A path that names an external package (`external_dependency`) is its own
+ * `external` status: not invented code, but not this repository's either; it
+ * carries `manifest` (the manifest line to open).
+ *
+ * @returns {{status: 'verified'|'cited'|'path'|'outside_evidence'|'external'|'unverified', reference: {path: string, start: number|null, end: number|null}, reason?: string, label?: string, candidates?: string[], manifest?: {path: string, start: number, end: number}|null}|null}
  */
 export const resolveReference = (text, { citations = [], answerReferences } = {}) => {
   const reference = parseReference(text);
@@ -135,6 +159,7 @@ export const resolveReference = (text, { citations = [], answerReferences } = {}
     const detail = { reason: match.reason || null, label: referenceReasonLabel(match) };
     if (Array.isArray(match.candidates) && match.candidates.length) detail.candidates = match.candidates.map(String);
     if (match.reason === 'range_outside_evidence' && match.file_path) return { status: 'outside_evidence', reference: resolved, ...detail };
+    if (match.reason === 'external_dependency') return { status: 'external', reference: resolved, ...detail, manifest: manifestReference(match) };
     return { status: 'unverified', reference: resolved, ...detail };
   }
   if (!reference) return null;
