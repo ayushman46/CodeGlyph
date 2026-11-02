@@ -2945,11 +2945,25 @@ class _ImportFollowing:
         return await indexed_file_lines(self.store, self.repo_id, wanted, staging_prefix=self.staging_prefix)
 
 
-def _statement_targets(statement: Dict, edges: list[Dict]) -> list[str]:
-    return list(dict.fromkeys(
-        str(edge.get("target_file") or "") for edge in edges
-        if statement["first_line"] <= int(edge.get("line_number") or 0) <= statement["last_line"]
-    ))
+def _statement_targets(statement: Dict, edges: list[Dict], statements: list[Dict] | None = None) -> list[str]:
+    """The files the graph resolved one import statement to.
+
+    Edges are stored per line with the specifier as ``import_name``. When
+    statements share a line (``var debug = require('debug')('app'), View =
+    require('./view')``, ``import pkg.zeta, pkg.alpha``) each takes only the
+    edges of its own specifier; an edge naming no statement (an older graph)
+    counts for every statement on its line that no other statement claims.
+    """
+    in_range = [edge for edge in edges if statement["first_line"] <= int(edge.get("line_number") or 0) <= statement["last_line"]]
+    chosen = [edge for edge in in_range if str(edge.get("import_name") or "") == statement["specifier"]]
+    if not chosen:
+        claimed = {
+            other["specifier"] for other in statements or []
+            if other is not statement and other["first_line"] <= statement["last_line"]
+            and statement["first_line"] <= other["last_line"]
+        }
+        chosen = [edge for edge in in_range if str(edge.get("import_name") or "") not in claimed]
+    return list(dict.fromkeys(str(edge.get("target_file") or "") for edge in chosen))
 
 
 def _uses_in_lines(lines: dict[int, str], first: int, last: int,
@@ -3051,8 +3065,9 @@ async def import_following_evidence(
     try:
         index = await index_task
     except Exception as error:
+        # Unknown, not "undeclared": the import map says the manifests could not be read.
         logger.debug("Dependency manifests unavailable (%s)", type(error).__name__)
-        index = {"manifests": [], "npm": {}, "python": {}}
+        index = {"manifests": [], "npm": {}, "python": {}, "local": {}, "unavailable": True}
     # "What does A import from B?" names both files; only A's imports are followed.
     imported_by_named = {str(edge.get("target_file")) for source in paths for edge in edges.get(source, [])}
     sources = [path for path in paths if path not in imported_by_named] or paths[:1]
@@ -3072,7 +3087,7 @@ async def import_following_evidence(
         named_module = False
         for statement in statements:
             statement["path"] = path
-            statement["targets"] = _statement_targets(statement, file_edges)
+            statement["targets"] = _statement_targets(statement, file_edges, statements)
             for local, imported in statement["bindings"]:
                 if local not in {"default", "*"}:
                     bindings.setdefault(local, (statement, imported))
@@ -3084,14 +3099,21 @@ async def import_following_evidence(
                 if kind == "package":
                     ecosystem = "npm" if provenance.language_of(path) == "js" else "python"
                     statement["dependency"] = provenance.declared_package(index, ecosystem, package, path)
+                    if ecosystem == "npm" and not statement["dependency"]:
+                        statement["workspace"] = provenance.declared_package(
+                            {"npm": index.get("local") or {}}, "npm", package, path)
+                    statement["manifests_unavailable"] = bool(index.get("unavailable"))
             # A requested path that is this import's specifier ("./core/Ky.js")
             # or its resolved file is not missing: the import names it.
+            # A name matches only at a path boundary: ``utils.js`` is not
+            # ``string-utils.js``.
             specifier = re.sub(r"^(?:\.\.?/)+", "", statement["specifier"]).lower()
             for request in list(unresolved):
-                wanted = request.lower()
+                wanted = re.sub(r"^(?:\.\.?/)+", "", request.lower())
                 wanted_base = re.sub(r"\.[a-z0-9]+$", "", wanted)
                 if specifier == wanted or specifier.endswith("/" + wanted) or any(
-                    re.sub(r"\.[a-z0-9]+$", "", target.lower()).endswith(wanted_base) for target in statement["targets"]
+                    base == wanted_base or base.endswith("/" + wanted_base)
+                    for base in (re.sub(r"\.[a-z0-9]+$", "", target.lower()) for target in statement["targets"])
                 ):
                     resolved_requests[request] = statement["targets"][0] if statement["targets"] else statement["specifier"]
                     unresolved.remove(request)
@@ -3315,7 +3337,7 @@ async def _imported_definition(helper: _ImportFollowing, target: str, lines: dic
     if not holder:
         return None
     edges = (await helper.edges([target])).get(target, [])
-    next_target = next(iter(_statement_targets(holder, edges)), None)
+    next_target = next(iter(_statement_targets(holder, edges, statements)), None)
     if not next_target or next_target == target:
         return None
     next_lines = (await helper.read([next_target])).get(next_target) or {}
@@ -3396,21 +3418,40 @@ def _import_map(paths: list[str], statements_by_path: dict[str, list[Dict]], rea
             elif kind == "package" and statement.get("dependency"):
                 where = (f"external package {provenance.describe_package(statement['dependency'])}; "
                          "its source is not in this repository")
+            elif kind == "package" and statement.get("workspace"):
+                where = (f"unresolved: workspace package {provenance.describe_package(statement['workspace'])} of this "
+                         "repository; the import graph did not resolve it to a file")
+            elif kind == "package" and statement.get("manifests_unavailable"):
+                where = f"package `{statement.get('package')}`; the manifests could not be read"
             elif kind == "package":
-                where = f"package `{statement.get('package')}`, not declared in the indexed manifests and not in this repository"
+                # An undeclared bare name may be local code the graph missed
+                # (an alias such as ``src/utils``) or an undeclared
+                # dependency: never "not in this repository".
+                where = (f"unresolved: `{statement.get('package')}` is not declared in the indexed manifests and the "
+                         "import graph did not resolve it to a file (it may be local code reached through an alias, "
+                         "or an undeclared dependency)")
+            elif kind == "alias":
+                where = "unresolved: a path alias, URL or virtual module the import graph did not resolve to an indexed file"
             else:
-                where = "a relative path the index does not have"
+                where = "unresolved: a relative path the import graph did not resolve to an indexed file"
             lines.append(f"{head} -> {where}")
             shown += 1
     if not lines:
         return None
     # An answer may quote a specifier (`./core/Ky.js`): the reference check
     # resolves it to the file it imports instead of calling it invented.
-    specifiers = {
-        re.sub(r"^\./", "", statement["specifier"]): statement["targets"][0]
-        for statements in statements_by_path.values() for statement in statements
-        if statement.get("kind") == "local" and statement.get("targets")
-    }
+    # ``./utils.js`` of two named files may be two different files: such a
+    # specifier names neither for certain and is left out.
+    specifiers: dict[str, str] = {}
+    conflicting: set[str] = set()
+    for statements in statements_by_path.values():
+        for statement in statements:
+            if statement.get("kind") == "local" and statement.get("targets"):
+                key = re.sub(r"^\./", "", statement["specifier"])
+                if specifiers.setdefault(key, statement["targets"][0]) != statement["targets"][0]:
+                    conflicting.add(key)
+    for key in conflicting:
+        specifiers.pop(key, None)
     return {
         "_import_specifiers": specifiers,
         "id": f"import-map:{','.join(paths)}",
@@ -3440,12 +3481,16 @@ async def package_provenance_evidence(
 ) -> list[Dict]:
     """Where a package-shaped request lives: an external dependency.
 
-    A requested path that is not indexed (``lib/router/index.js``) or a
-    "where does routing live?" concept is matched to a declared package by
-    name (``router``), or by the name the repository imports it as
-    (``exports.static = require('serve-static')``). Returns the import lines
-    of that package in library code, its manifest line and a generated note,
-    or nothing when no declared package matches.
+    A requested path that is not indexed (``lib/router/index.js``) is
+    matched to a declared package by name (``router``), or by the name the
+    repository re-exports it as (``exports.static = require('serve-static')``);
+    such a package is recorded in the plan as one the evidence involves. A
+    "where does routing live?" word that only resembles a package name
+    (``routing`` ~ ``router``, but also ``requests`` ~ ``requests``) is a
+    hint: the package's import lines and manifest line are shown with a note
+    that it *may* be what the question means, and it is recorded as
+    ``package_hints``, never as a fact. Returns nothing when no declared
+    package matches.
     """
     from retrieval import provenance
 
@@ -3455,19 +3500,21 @@ async def package_provenance_evidence(
     matches: dict[str, dict] = {}         # package -> {"dependency", "because": [..]}
     excluded = exclude_packages or set()
 
-    def add(dependency: dict, because: str) -> None:
+    def add(dependency: dict, because: str, *, hint: bool = False) -> None:
         if dependency["name"] in excluded:
             return
-        entry = matches.setdefault(dependency["name"], {"dependency": dependency, "because": []})
+        entry = matches.setdefault(dependency["name"], {"dependency": dependency, "because": [], "hint": hint})
         entry["because"].append(because)
+        entry["hint"] = entry["hint"] and hint
 
     by_path, sites = await provenance.packages_for_paths(
         store, repo_id, list(missing_paths or []), index=index, staging_prefix=staging_prefix,
     )
     for path, match in by_path.items():
         add(match["dependency"], f"`{path}` is not in this repository; " + (
-            f"`{match['imported_as']}` is what {match['site']} imports from the external package"
+            f"`{match['imported_as']}` is what {match['site']} re-exports from the external package"
             if match["matched"] == "import" else "its name matches the external package"
+            if match["matched"] == "name" else "it is inside the installed external package"
         ))
     words = concept_words(query)
     if words:
@@ -3475,7 +3522,8 @@ async def package_provenance_evidence(
         for _, dependency in provenance.all_packages(index):
             word = stems.get(provenance.word_stem(dependency["name"].rsplit("/", 1)[-1]))
             if word and provenance.is_runtime_dependency(dependency):
-                add(dependency, f"the question asks where {word} lives; this repository uses the external package")
+                add(dependency, f"The question asks where {word} lives; the name of the declared external package",
+                    hint=True)
     if matches:
         wanted = {(dependency["ecosystem"], name) for name, dependency in provenance.all_packages(index)
                   if dependency["name"] in matches}
@@ -3487,13 +3535,16 @@ async def package_provenance_evidence(
     evidence: list[Dict] = []
     externals: dict[str, dict] = {}
     notes: list[str] = []
-    for name, entry in list(matches.items())[:2]:
+    for name, entry in sorted(matches.items(), key=lambda item: item[1]["hint"])[:2]:
         dependency = entry["dependency"]
         mine = [site for site in sites if site["package"] in {name, name.lower()} or
                 provenance.declared_package(index, site["ecosystem"], site["package"]) == dependency]
         mine.sort(key=lambda site: (is_test_path(site["file_path"]) or is_doc_path(site["file_path"])
                                     or bool(re.search(r"(?:^|/)(?:examples?|benchmarks?|scripts?)/", site["file_path"])),
                                     site["file_path"].count("/"), site["file_path"], site["line"]))
+        if entry["hint"] and not mine:
+            # A look-alike name the repository never imports says nothing.
+            continue
         for site in mine[:PACKAGE_IMPORT_WINDOWS]:
             window = window_chunk(site["row"], site["line"], site["last_line"])
             if window:
@@ -3502,10 +3553,17 @@ async def package_provenance_evidence(
                     f"Imports the external package {provenance.describe_package(dependency)}", evidence_plan,
                 ))
         externals[name] = {"dependency": dependency, "sites": [(site["file_path"], site) for site in mine[:1]],
-                           "priority": 0}
+                           "priority": 0, "hint": entry["hint"]}
         where = ", ".join(f"{site['file_path']}:{site['line']}" for site in mine[:4]) or "no indexed import line found"
-        notes.append(f"{entry['because'][0]} {provenance.describe_package(dependency)}. "
-                     f"Imported at: {where}. The package's own source is not in this repository.")
+        if entry["hint"]:
+            notes.append(f"{entry['because'][0]} {provenance.describe_package(dependency)} resembles it; it is imported "
+                         f"at: {where}. That package may or may not be what the question means (a name match, not "
+                         "proof); if it is, that code is in the package, whose own source is not in this repository.")
+        else:
+            notes.append(f"{entry['because'][0]} {provenance.describe_package(dependency)}. "
+                         f"Imported at: {where}. The package's own source is not in this repository.")
+    if not externals:
+        return []
     files = await indexed_manifests(store, repo_id, externals, staging_prefix)
     for window in _manifest_windows(
         {name: {**entry, "sites": [(path, {"first_line": site["line"]}) for path, site in entry["sites"]]}
@@ -3513,7 +3571,12 @@ async def package_provenance_evidence(
         files, evidence_plan,
     ):
         evidence.append(window)
-    note_external_packages(evidence_plan, [entry["dependency"] for entry in externals.values()])
+    note_external_packages(evidence_plan, [entry["dependency"] for entry in externals.values() if not entry["hint"]])
+    hints = [provenance.package_reference(entry["dependency"]) for entry in externals.values() if entry["hint"]]
+    known = {item.get("package") for item in evidence_plan.get("external_packages") or []}
+    hints = [item for item in hints if item["package"] not in known]
+    if hints:
+        evidence_plan["package_hints"] = hints[:4]
     evidence.append({
         "id": "package-provenance:" + ",".join(externals),
         "file_path": ", ".join(missing_paths or []) or "the question",

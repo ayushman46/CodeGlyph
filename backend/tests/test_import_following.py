@@ -365,25 +365,31 @@ class ImportFollowingTests(ImportFollowingStoreCase):
 
 
 class ExternalDependencyReferenceTests(ImportFollowingStoreCase):
-    async def test_invented_paths_that_name_a_package_are_external_dependencies(self):
+    async def test_invented_paths_that_name_a_package_stay_flagged_with_a_package_hint(self):
+        # A path named like a package may be invented: it keeps its
+        # ``not_in_index`` warning and carries the package only as a hint.
+        # Only a path inside the installed package is ``external_dependency``.
         repo_id = await self.add_repo(EXPRESS)
         evidence = [{"file_path": "lib/express.js", "start_line": 1, "end_line": 20, "content": ""}]
         answer = ("Routing lives in `lib/router.js` and `lib/router/index.js`; static files in `lib/static.js`. "
-                  "See `lib/widgets.js` and `lib/express.js:L3`.")
+                  "See `lib/widgets.js`, `node_modules/router/index.js` and `lib/express.js:L3`.")
         _, references = await validate_answer_references(self.store, repo_id, answer, evidence)
         by_text = {item["text"]: item for item in references}
         router_line = _line_of(EXPRESS["package.json"], '"router"')
-        for text in ("lib/router.js", "lib/router/index.js"):
-            self.assertEqual(by_text[text]["reason"], "external_dependency")
+        for text in ("lib/router.js", "lib/router/index.js", "node_modules/router/index.js"):
             self.assertFalse(by_text[text]["valid"])
             self.assertEqual((by_text[text]["package"], by_text[text]["version"], by_text[text]["manifest_path"],
                               by_text[text]["manifest_line"]), ("router", "^2.2.0", "package.json", router_line))
-        # ``exports.static = require('serve-static')``: imported as ``static``.
-        self.assertEqual(by_text["lib/static.js"]["package"], "serve-static")
-        self.assertEqual(by_text["lib/static.js"]["imported_as"], "static")
-        self.assertEqual(by_text["lib/static.js"]["import_site"],
-                         f"lib/express.js:{_line_of(EXPRESS['lib/express.js'], 'serve-static')}")
+        for text in ("lib/router.js", "lib/router/index.js"):
+            self.assertEqual((by_text[text]["reason"], by_text[text]["package_hint"]), ("not_in_index", "name"))
+        self.assertEqual(by_text["node_modules/router/index.js"]["reason"], "external_dependency")
+        # ``exports.static = require('serve-static')``: re-exported as ``static``.
+        static = by_text["lib/static.js"]
+        self.assertEqual((static["reason"], static["package_hint"], static["package"], static["imported_as"]),
+                         ("not_in_index", "import", "serve-static", "static"))
+        self.assertEqual(static["import_site"], f"lib/express.js:{_line_of(EXPRESS['lib/express.js'], 'serve-static')}")
         self.assertEqual(by_text["lib/widgets.js"]["reason"], "not_in_index")
+        self.assertNotIn("package", by_text["lib/widgets.js"])
         self.assertTrue(by_text["lib/express.js:L3"]["valid"])
 
     async def test_a_quoted_import_specifier_resolves_to_the_file_it_imports(self):
@@ -398,11 +404,247 @@ class ExternalDependencyReferenceTests(ImportFollowingStoreCase):
         self.assertTrue(by_text["source/core/Ky.ts:L3"]["valid"])
         self.assertEqual(by_text["./core/Gone.js"]["reason"], "not_in_index")
 
-    async def test_code_names_called_through_a_declared_package_are_not_flagged(self):
+    async def test_code_names_called_through_a_declared_package_are_checked_against_the_repository(self):
+        # A package's own source is not indexed, so a name called through it
+        # counts as real only when the repository uses it; an invented one
+        # (``NotARealName``) is flagged and marked with the package.
         repo_id = await self.add_repo(PYTHON)
-        answer = "It raises `werkzeug.exceptions.NotARealName` and calls `demo_helper_invented()`."
+        answer = ("It raises `werkzeug.exceptions.HTTPException` or `werkzeug.exceptions.NotARealName` "
+                  "and calls `demo_helper_invented()`.")
         flagged = await find_unverified_identifiers(self.store, repo_id, answer, [])
-        self.assertEqual([item["text"] for item in flagged], ["demo_helper_invented()"])
+        self.assertEqual([(item["text"], item.get("package")) for item in flagged],
+                         [("werkzeug.exceptions.NotARealName", "Werkzeug"), ("demo_helper_invented()", None)])
+
+
+SHOP = {
+    "package.json": (
+        "{\n"
+        '  "name": "shop",\n'
+        '  "dependencies": {\n'
+        '    "stripe": "^14.0.0",\n'
+        '    "axios": "^1.6.0",\n'
+        '    "express": "^4.18.0",\n'
+        '    "ui": "workspace:*"\n'
+        "  },\n"
+        '  "devDependencies": {\n'
+        '    "prisma": "^5.0.0"\n'
+        "  }\n"
+        "}\n"
+    ),
+    "src/lib/payments.ts": "import Stripe from 'stripe'\n\nexport const stripe = new Stripe('key')\n",
+    "src/server/app.js": "const express = require('express')\nconst axios = require('axios')\nmodule.exports = express()\n",
+    "packages/ui/src/Button.tsx": "export const Button = () => null\n",
+}
+
+DJANGO = {
+    "requirements.txt": "Django==4.2\nrequests>=2.31\n",
+    "shop/models.py": (
+        "from django.db import models\n"
+        "from django.http import HttpRequest, JsonResponse\n"
+        "import requests\n\n\n"
+        "class Order(models.Model):\n"
+        "    def fetch(self):\n"
+        "        return requests.get('https://example.com')\n"
+    ),
+}
+
+FASTAPI = {
+    "requirements.txt": "fastapi==0.110\nrequests==2.31\n",
+    "app/main.py": (
+        "from fastapi import FastAPI\n\n"
+        "app = FastAPI()\n\n\n"
+        "@app.get('/items')\n"
+        "def read_items():\n"
+        "    return []\n"
+    ),
+    "app/clients/weather.py": "import requests\n\n\ndef forecast():\n    return requests.get('https://example.com')\n",
+}
+
+
+class ReviewFindingRegressionTests(ImportFollowingStoreCase):
+    """Repros from the independent review of the provenance feature."""
+
+    async def _references(self, repo_id: str, answer: str, **kwargs) -> dict[str, dict]:
+        evidence = [{"file_path": "package.json", "start_line": 1, "end_line": 3, "content": ""}]
+        _, references = await validate_answer_references(self.store, repo_id, answer, evidence, **kwargs)
+        return {item["text"]: item for item in references}
+
+    async def test_invented_paths_named_like_a_package_stay_flagged(self):
+        # Finding 1: a folder or file named like a declared package is not
+        # that package's code; only a path inside node_modules is.
+        repo_id = await self.add_repo(SHOP, graph=False)
+        invented = ["src/lib/stripe.ts", "src/services/axios.js", "src/server/express/middleware.js", "src/lib/prisma.ts",
+                    "packages/ui/src/InventedCard.tsx"]
+        by_text = await self._references(repo_id, "See " + ", ".join(f"`{path}`" for path in invented)
+                                         + " and `node_modules/stripe/lib/stripe.js`.")
+        for path in invented:
+            self.assertEqual(by_text[path]["reason"], "not_in_index", path)
+            self.assertFalse(by_text[path]["valid"], path)
+        # The declared package is kept as a hint only.
+        self.assertEqual((by_text["src/lib/stripe.ts"]["package"], by_text["src/lib/stripe.ts"]["manifest_line"]),
+                         ("stripe", _line_of(SHOP["package.json"], '"stripe"')))
+        # A workspace package is this repository's own code, never an external one.
+        self.assertNotIn("package", by_text["packages/ui/src/InventedCard.tsx"])
+        installed = by_text["node_modules/stripe/lib/stripe.js"]
+        self.assertEqual((installed["reason"], installed["package"]), ("external_dependency", "stripe"))
+
+    async def test_a_name_imported_from_a_package_does_not_claim_a_path(self):
+        # Finding 2: ``from django.db import models`` says nothing about
+        # ``blog/models/post.py``; only a re-export binding with the exact
+        # file stem (``exports.static = require('serve-static')``) is a hint.
+        repo_id = await self.add_repo(DJANGO, graph=False)
+        by_text = await self._references(repo_id, "See `blog/models/post.py`, `shop/views/jsonresponse.py` and `shop/models/order.py`.")
+        for text, item in by_text.items():
+            self.assertEqual(item["reason"], "not_in_index", text)
+            self.assertNotIn("package", item, text)
+        repo_id = await self.add_repo(EXPRESS, graph=False)
+        by_text = await self._references(repo_id, "Static files: `lib/static.js` and `lib/Static.js`.")
+        self.assertEqual((by_text["lib/static.js"]["package"], by_text["lib/static.js"]["imported_as"]), ("serve-static", "static"))
+        self.assertNotIn("package", by_text["lib/Static.js"])
+
+    async def test_the_reexport_lookup_is_bounded_by_the_paths_not_the_packages(self):
+        index = {"manifests": ["package.json"], "python": {}, "npm": {
+            f"pkg{number}": [{"name": f"pkg{number}", "version": "1", "manifest_path": "package.json",
+                              "manifest_line": number, "section": "dependencies", "ecosystem": "npm"}]
+            for number in range(120)
+        }}
+        needles: list[list[str]] = []
+
+        async def rows(store, repo_id, wanted, **kwargs):
+            needles.append(list(wanted))
+            return [], False
+
+        with patch("retrieval.code_search.evidence_candidate_rows", rows):
+            await provenance.packages_for_paths(self.store, "repo", ["lib/static.js", "lib/helpers/thing.js"], index=index)
+        self.assertLessEqual(sum(len(item) for item in needles), 4)
+
+    async def test_root_manifests_are_read_before_hundreds_of_example_manifests(self):
+        # Finding 4: the manifest scan ranks before it limits.
+        files = {"package.json": '{\n  "dependencies": {\n    "router": "^2.2.0"\n  }\n}\n'}
+        for number in range(450):
+            files[f"examples/ex{number:03d}/package.json"] = '{\n  "dependencies": {"react": "18"}\n}\n'
+        repo_id = await self.add_repo(files, graph=False)
+        index = await provenance.dependency_index(self.store, repo_id)
+        self.assertEqual(index["manifests"][0], "package.json")
+        self.assertIn("router", index["npm"])
+
+    async def test_a_requested_name_matches_an_import_only_at_a_path_boundary(self):
+        # Finding 5: ``utils.js`` is not ``src/string-utils.js``.
+        files = {
+            "src/index.js": "import { slugify } from './string-utils.js'\nexport const go = () => slugify('x')\n",
+            "src/string-utils.js": "export function slugify(s) {\n  return s\n}\n",
+        }
+        repo_id = await self.add_repo(files)
+        plan = {"missing_files": ["utils.js"]}
+        await retriever.import_following_evidence(self.store, repo_id, "In src/index.js what does utils.js do?",
+                                                  ["src/index.js"], plan, covered=[], unresolved_paths=["utils.js"])
+        self.assertEqual(plan.get("missing_files"), ["utils.js"])
+        self.assertNotIn("utils.js", plan.get("requested_imports") or {})
+        plan = {"missing_files": ["string-utils.js"]}
+        await retriever.import_following_evidence(self.store, repo_id, "In src/index.js what does string-utils.js do?",
+                                                  ["src/index.js"], plan, covered=[], unresolved_paths=["string-utils.js"])
+        self.assertNotIn("missing_files", plan)
+
+    async def test_a_concept_word_like_a_package_name_is_only_a_hint(self):
+        # Finding 6: "requests handled" is not the ``requests`` package.
+        repo_id = await self.add_repo(FASTAPI)
+        chunks = await self.retrieve(repo_id, "Where are requests handled in app/main.py?")
+        plan = chunks[0]["_evidence_plan"]
+        self.assertNotIn("requests", {item["package"] for item in plan.get("external_packages") or []})
+        notes = [chunk["content"] for chunk in chunks if chunk.get("_synthetic") == "package_provenance"]
+        for note in notes:
+            self.assertNotIn("this repository uses the external package", note)
+            self.assertIn("may", note)
+        messages = build_answer_messages("Where are requests handled in app/main.py?", "evidence", [], "general", plan, "")
+        self.assertNotIn("Say that code comes from the package", messages[-1]["content"])
+
+    async def test_aliases_and_undeclared_packages_are_unresolved_not_absent(self):
+        # Finding 7 (and a failed manifest read): never "not in this repository"
+        # for an import the graph and the manifests could not place.
+        files = {
+            "package.json": '{\n  "dependencies": {\n    "react": "^18.0.0"\n  }\n}\n',
+            "src/app.ts": (
+                "import Button from '@/components/Button'\n"
+                "import { load } from '$lib/utils'\n"
+                "import { x } from 'src/utils'\n"
+                "import React from 'react'\n"
+                "export const App = () => React.createElement(Button, { load, x })\n"
+            ),
+        }
+        repo_id = await self.add_repo(files)
+        for specifier in ("@/components/Button", "$lib/utils", "~/lib/x"):
+            self.assertNotEqual(provenance.classify_specifier("src/app.ts", specifier)[0], "package", specifier)
+        plan: dict = {}
+        evidence = await retriever.import_following_evidence(self.store, repo_id, "What does src/app.ts import?",
+                                                             ["src/app.ts"], plan, covered=[])
+        import_map = next(chunk["content"] for chunk in evidence if chunk.get("_synthetic") == "import_map")
+        for specifier in ("@/components/Button", "$lib/utils", "src/utils"):
+            line = next(line for line in import_map.split("\n") if f"`{specifier}`" in line)
+            self.assertNotIn("not in this repository", line)
+            self.assertIn(" -> unresolved", line)
+        self.assertIn("external package react ^18.0.0", import_map)
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("manifests unavailable")
+
+        with patch.object(provenance, "dependency_index", broken):
+            evidence = await retriever.import_following_evidence(self.store, repo_id, "What does src/app.ts import?",
+                                                                 ["src/app.ts"], {}, covered=[])
+        import_map = next(chunk["content"] for chunk in evidence if chunk.get("_synthetic") == "import_map")
+        self.assertNotIn("not declared", import_map)
+        self.assertIn("`react` (React) -> package `react`; the manifests could not be read", import_map)
+
+    async def test_same_line_imports_resolve_by_their_own_specifier(self):
+        # Finding 10: two imports on one line each get their own edge.
+        statements = provenance.import_statements(
+            "lib/app.js", [(1, "var debug = require('debug')('app'), View = require('./view')")])
+        edges = [{"target_file": "lib/view.js", "line_number": 1, "import_name": "./view"}]
+        self.assertEqual([retriever._statement_targets(item, edges, statements) for item in statements], [[], ["lib/view.js"]])
+        statements = provenance.import_statements("pkg/a.py", [(1, "import pkg.zeta, pkg.alpha")])
+        edges = [{"target_file": "pkg/alpha.py", "line_number": 1, "import_name": "pkg.alpha"},
+                 {"target_file": "pkg/zeta.py", "line_number": 1, "import_name": "pkg.zeta"}]
+        self.assertEqual([retriever._statement_targets(item, edges, statements) for item in statements],
+                         [["pkg/zeta.py"], ["pkg/alpha.py"]])
+        # An edge from an older graph without a matching name still counts.
+        statements = provenance.import_statements("lib/app.js", [(1, "var view = require('./view')")])
+        edges = [{"target_file": "lib/view.js", "line_number": 1, "import_name": "./view.js"}]
+        self.assertEqual(retriever._statement_targets(statements[0], edges, statements), ["lib/view.js"])
+
+    async def test_specifiers_that_resolve_differently_per_file_are_not_merged(self):
+        files = {
+            "a/index.js": "const helpers = require('./utils.js')\nmodule.exports = helpers\n",
+            "a/utils.js": "module.exports = { a: 1 }\n",
+            "b/index.js": "const helpers = require('./utils.js')\nmodule.exports = helpers\n",
+            "b/utils.js": "module.exports = { b: 1 }\n",
+        }
+        repo_id = await self.add_repo(files)
+        evidence = await retriever.import_following_evidence(
+            self.store, repo_id, "What do a/index.js and b/index.js load?", ["a/index.js", "b/index.js"], {}, covered=[])
+        import_map = next(chunk for chunk in evidence if chunk.get("_synthetic") == "import_map")
+        self.assertNotIn("utils.js", import_map["_import_specifiers"])
+        _, references = await validate_answer_references(self.store, repo_id, "Both load `./utils.js`.", evidence)
+        self.assertFalse(references[0]["valid"])
+
+    async def test_package_labels_read_the_live_manifest_during_a_refresh(self):
+        repo_id = await self.add_repo(EXPRESS, graph=False)
+        # A refresh has staged a new package.json with ``router`` elsewhere.
+        staged = "{\n\n\n\n\n\n" + EXPRESS["package.json"].split("{\n", 1)[1]
+        rows = [{**chunk, "id": f"stage-1:{uuid.uuid4()}", "repo_id": repo_id, "embedding": None}
+                for chunk in chunk_file_content(staged, "package.json")]
+        await self.store.insert_chunks(rows)
+        provenance.invalidate(repo_id)
+        by_text = await self._references(repo_id, "Routing: `lib/router/index.js`.", staging_prefix="stage-1:")
+        self.assertEqual(by_text["lib/router/index.js"]["manifest_line"], _line_of(EXPRESS["package.json"], '"router"'))
+
+    async def test_invented_names_called_through_a_package_are_still_flagged(self):
+        repo_id = await self.add_repo(DJANGO, graph=False)
+        answer = ("It calls `requests.fetch_all_pages()`, `requests.get_with_retry` and `Django.made_up_helper`, "
+                  "and stores `models.Model` rows via `HttpRequest`.")
+        flagged = {item["text"]: item for item in await find_unverified_identifiers(self.store, repo_id, answer, [])}
+        self.assertEqual(set(flagged), {"requests.fetch_all_pages()", "requests.get_with_retry", "Django.made_up_helper"})
+        # The UI can say the package's own source was not indexed.
+        self.assertEqual(flagged["requests.fetch_all_pages()"]["package"], "requests")
+        self.assertNotIn("package", flagged["Django.made_up_helper"])
 
 
 class GraphWaitTests(ImportFollowingStoreCase):
@@ -560,7 +802,10 @@ class ProvenanceUnitTests(unittest.TestCase):
 
     def test_paths_and_words_that_can_name_a_package(self):
         self.assertEqual(provenance.path_package_candidates("lib/router/index.js"), ["router"])
-        self.assertEqual(provenance.path_package_candidates("node_modules/@scope/pkg/x.js")[0], "@scope/pkg")
+        self.assertEqual(provenance.path_package_candidates("src/server/express/middleware.js"), ["middleware", "express"])
+        self.assertEqual(provenance.installed_package("node_modules/@scope/pkg/x.js"), "@scope/pkg")
+        self.assertEqual(provenance.installed_package(".venv/lib/python3.12/site-packages/yaml/loader.py"), "yaml")
+        self.assertIsNone(provenance.installed_package("lib/router/index.js"))
         self.assertEqual({provenance.word_stem(word) for word in ("routing", "router", "route")}, {"rout"})
         self.assertEqual(concept_words("Where does routing live in this version?"), ["routing"])
         self.assertEqual(concept_words("Where is session handling implemented?"), ["session", "handling"])

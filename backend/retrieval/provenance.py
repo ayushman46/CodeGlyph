@@ -540,10 +540,21 @@ def import_statements(path: str, numbered: list[tuple[int, str]]) -> list[dict]:
     return []
 
 
+# Specifiers a bundler or tsconfig maps to local code (``@/components``,
+# ``~/lib``, ``#internal``, ``$lib/utils``) or to a generated module
+# (``virtual:pwa-register``): never a package name.
+_JS_ALIAS = re.compile(r"^(?:@/|~|#|\$|[A-Za-z][\w+.-]*:)")
+
+
+def is_js_alias(specifier: str) -> bool:
+    text = str(specifier or "").strip()
+    return bool(_JS_ALIAS.match(text)) and not text.startswith("node:")
+
+
 def js_package_name(specifier: str) -> str | None:
     """``router`` for ``router``, ``@scope/pkg`` for ``@scope/pkg/sub``; None for a relative, URL or alias path."""
     text = str(specifier or "").strip()
-    if not text or text.startswith((".", "/", "~", "#", "http:", "https:", "data:", "file:")):
+    if not text or text.startswith((".", "/")) or is_js_alias(text):
         return None
     parts = text.split("/")
     if text.startswith("@"):
@@ -554,9 +565,12 @@ def js_package_name(specifier: str) -> str | None:
 def classify_specifier(path: str, specifier: str) -> tuple[str, str | None]:
     """``(kind, package)`` of a specifier no graph edge resolved.
 
-    ``kind`` is ``relative`` (a local path the index does not have),
-    ``builtin`` (a Node.js core module or the Python standard library) or
-    ``package`` (a bare name, checked against the manifests by the caller).
+    ``kind`` is ``relative`` (a local path the graph did not resolve),
+    ``alias`` (``@/components/Button``, ``$lib/x``: a bundler or tsconfig
+    path the graph did not resolve), ``builtin`` (a Node.js core module or
+    the Python standard library) or ``package`` (a bare name, checked
+    against the manifests by the caller; an undeclared one is unresolved,
+    it may be an alias such as ``src/utils``).
     """
     language = language_of(path)
     text = str(specifier or "")
@@ -567,6 +581,8 @@ def classify_specifier(path: str, specifier: str) -> tuple[str, str | None]:
         return ("builtin", top) if top in PYTHON_STDLIB else ("package", top)
     if text.startswith("node:"):
         return "builtin", text
+    if is_js_alias(text):
+        return "alias", None
     package = js_package_name(text)
     if package is None:
         return "relative", None
@@ -598,8 +614,11 @@ async def dependency_index(store, repo_id: str, *, staging_prefix: str | None = 
     """Declared dependencies of a repository, from its indexed manifests.
 
     Returns ``{"manifests": [paths], "npm": {name: [dependency]},
-    "python": {import name (lowercase): [dependency]}}``. Cached for two
-    minutes per repository (indexing invalidates it).
+    "python": {import name (lowercase): [dependency]}, "local": {name:
+    [dependency]}}``. ``local`` holds npm entries whose version is a
+    ``workspace:``/``file:``/``link:``/``portal:`` reference: packages of this
+    repository, never external code. Cached for two minutes per repository
+    (indexing invalidates it).
     """
     key = (repo_id, staging_prefix or "")
     cached = _INDEX_CACHE.get(key)
@@ -608,16 +627,19 @@ async def dependency_index(store, repo_id: str, *, staging_prefix: str | None = 
         return cached[1]
     stage_sql, stage_args = ("", []) if not staging_prefix else (" AND id NOT LIKE ?", [f"{staging_prefix}%"])
     likes = ["%package.json", "%pyproject.toml", "%setup.cfg", "%setup.py", "%requirements%.txt"]
+    # Shallowest first, so the root manifests are read even when hundreds of
+    # examples/*/package.json exist (ranked in full below).
     rows = await store.fetch_all(
-        f"SELECT DISTINCT file_path FROM chunks WHERE repo_id = ? AND ({' OR '.join('file_path LIKE ?' for _ in likes)})"
-        f"{stage_sql} LIMIT 400",
+        f"SELECT file_path FROM chunks WHERE repo_id = ? AND ({' OR '.join('file_path LIKE ?' for _ in likes)})"
+        f"{stage_sql} GROUP BY file_path "
+        "ORDER BY length(file_path) - length(replace(file_path, '/', '')), file_path LIMIT 400",
         [repo_id, *likes, *stage_args],
     )
     manifests = sorted(
         (str(row.get("file_path") or "") for row in rows if is_manifest_path(str(row.get("file_path") or ""))),
         key=_manifest_rank,
     )[:MAX_MANIFESTS]
-    index: dict = {"manifests": manifests, "npm": {}, "python": {}}
+    index: dict = {"manifests": manifests, "npm": {}, "python": {}, "local": {}}
     if manifests:
         from retrieval.code_search import indexed_file_lines
 
@@ -628,7 +650,9 @@ async def dependency_index(store, repo_id: str, *, staging_prefix: str | None = 
                 continue
             text = "\n".join(lines.get(number, "") for number in range(1, max(lines) + 1))
             for dependency in parse_manifest(path, text):
-                if dependency["ecosystem"] == "npm":
+                if dependency["ecosystem"] == "npm" and is_local_version(dependency.get("version")):
+                    index["local"].setdefault(dependency["name"], []).append(dependency)
+                elif dependency["ecosystem"] == "npm":
                     index["npm"].setdefault(dependency["name"], []).append(dependency)
                 else:
                     for name in python_import_names(dependency["name"]):
@@ -638,6 +662,14 @@ async def dependency_index(store, repo_id: str, *, staging_prefix: str | None = 
         oldest = min(_INDEX_CACHE, key=lambda item: _INDEX_CACHE[item][0])
         _INDEX_CACHE.pop(oldest, None)
     return index
+
+
+_LOCAL_VERSION = re.compile(r"^\s*(?:workspace|file|link|portal):")
+
+
+def is_local_version(version: str | None) -> bool:
+    """``workspace:*``, ``file:../ui``: a package of this repository, not a download."""
+    return bool(_LOCAL_VERSION.match(str(version or "")))
 
 
 def declared_package(index: dict, ecosystem: str, name: str, near_path: str | None = None) -> dict | None:
@@ -766,37 +798,106 @@ def word_stem(word: str) -> str:
     return text
 
 
+# Folders a package manager installs packages into: a path inside one is
+# that package's code, never this repository's.
+_INSTALL_DIRS = ("node_modules", "site-packages", "dist-packages")
+
+
+def installed_package(path: str) -> str | None:
+    """``router`` for ``node_modules/router/index.js``, ``@scope/pkg`` for
+    ``node_modules/@scope/pkg/x.js``, ``yaml`` for
+    ``.venv/lib/python3.12/site-packages/yaml/loader.py``; None otherwise."""
+    parts = [part for part in str(path or "").strip("/").split("/") if part]
+    positions = [position for position, part in enumerate(parts[:-1]) if part in _INSTALL_DIRS]
+    if not positions:
+        return None
+    rest = parts[positions[-1] + 1:]
+    if rest[0].startswith("@"):
+        return "/".join(rest[:2]) if len(rest) > 2 else None
+    return rest[0] if len(rest) > 1 else rest[0].split(".", 1)[0]
+
+
 def path_package_candidates(path: str) -> list[str]:
-    """Folder names and the file stem of a path that could name a package, nearest the file first."""
+    """The file stem and its folder, nearest the file first: the names a
+    path that is not in the index could share with a declared package
+    (``lib/router/index.js`` -> ``router``). A name match is only a hint."""
     parts = [part for part in str(path or "").strip("/").split("/") if part]
     if not parts:
         return []
-    stem = parts[-1].split(".", 1)[0]
-    candidates = [stem, *reversed(parts[:-1])]
-    if "node_modules" in parts[:-1]:
-        # ``node_modules/router/index.js`` and ``node_modules/@scope/pkg/x.js``
-        position = parts.index("node_modules")
-        rest = parts[position + 1:]
-        if rest:
-            candidates.insert(0, "/".join(rest[:2]) if rest[0].startswith("@") and len(rest) > 1 else rest[0])
+    candidates = [parts[-1].split(".", 1)[0], *parts[-2:-1]]
     return [item for item in dict.fromkeys(candidates) if item and item.lower() not in _LAYOUT_SEGMENTS]
 
 
-def match_package_name(index: dict, word: str, *, near_path: str | None = None) -> dict | None:
-    """The declared package named exactly ``word`` (npm name or Python import name)."""
-    return declared_package(index, "npm", word, near_path) or declared_package(index, "python", word, near_path)
+def match_package_name(index: dict, word: str, *, near_path: str | None = None, exact_case: bool = False) -> dict | None:
+    """The declared package named ``word`` (npm name or Python import name).
+
+    With ``exact_case`` a Python import name must match in case too
+    (``Flask`` the class is not ``flask`` the package)."""
+    found = declared_package(index, "npm", word, near_path)
+    if found:
+        return found
+    found = declared_package(index, "python", word, near_path)
+    if found and exact_case and word not in python_import_names(found["name"]):
+        return None
+    return found
+
+
+def _reexport_phrases(name: str) -> list[str]:
+    tokens = " ".join(_FTS_WORD.findall(name.lower()))
+    return [f"exports {tokens}", f"as {tokens}"] if tokens else []
+
+
+async def reexport_sites(store, repo_id: str, index: dict, names: list[str], *,
+                         staging_prefix: str | None = None, limit_rows: int = MAX_IMPORT_SCAN_ROWS) -> list[dict]:
+    """Lines that re-export a declared package under one of ``names``:
+    ``exports.static = require('serve-static')``, ``export {default as
+    static} from 'serve-static'``. Same shape as ``package_import_sites``.
+    One full-text lookup with two phrases per name, whatever the number of
+    declared packages."""
+    from retrieval.code_search import evidence_candidate_rows
+
+    wanted = set(names)
+    needles = [phrase for name in dict.fromkeys(names) for phrase in _reexport_phrases(name)]
+    if not needles:
+        return []
+    rows, _ = await evidence_candidate_rows(store, repo_id, needles, staging_prefix=staging_prefix, limit=limit_rows)
+    sites: list[dict] = []
+    for row in rows:
+        path = str(row.get("file_path") or "")
+        if language_of(path) != "js":
+            continue
+        numbered = list(enumerate(str(row.get("content") or "").split("\n"), int(row.get("start_line") or 1)))
+        for statement in import_statements(path, numbered):
+            found = _package_of_statement(path, statement) if statement["reexport"] else None
+            if not found or not declared_package(index, *found, path):
+                continue
+            if any(local in wanted for local, _ in statement["bindings"]):
+                sites.append({
+                    "file_path": path, "line": statement["first_line"], "last_line": statement["last_line"],
+                    "ecosystem": found[0], "package": found[1], "bindings": statement["bindings"],
+                    "text": statement["text"], "row": row,
+                })
+    return sorted(sites, key=lambda site: (site["file_path"], site["line"]))
 
 
 async def packages_for_paths(store, repo_id: str, paths: list[str], *, index: dict | None = None,
                              staging_prefix: str | None = None, sites: list[dict] | None = None) -> tuple[dict[str, dict], list[dict]]:
-    """The declared package each path that is not in the index most likely names.
+    """The declared package each path that is not in the index belongs to or resembles.
 
-    ``lib/router/index.js`` names the ``router`` package (a folder or file
-    name equal to a declared package); ``lib/static.js`` names
-    ``serve-static`` when the repository imports that package as ``static``
-    (``exports.static = require('serve-static')``). Returns ``({path:
-    {dependency, matched, imported_as, site}}, import sites read)``; a path
-    that matches nothing is left out, so it stays "not in the index".
+    ``matched`` says how sure that is:
+
+    * ``installed``: the path is inside ``node_modules/<pkg>/`` or
+      ``site-packages/<pkg>/``; it is that package's code.
+    * ``name``: the file stem or its folder equals a declared package
+      (``lib/router/index.js``, ``router``). Only a hint: ``src/lib/stripe.ts``
+      may be an invented file of this repository.
+    * ``import``: the repository re-exports a package under the file's exact
+      stem (``exports.static = require('serve-static')`` for
+      ``lib/static.js``). Also a hint.
+
+    Workspace packages (``"ui": "workspace:*"``) are this repository's code
+    and never match. Returns ``({path: {dependency, matched, imported_as,
+    site}}, re-export sites read)``; a path that matches nothing is left out.
     """
     if index is None:
         index = await dependency_index(store, repo_id, staging_prefix=staging_prefix)
@@ -805,29 +906,32 @@ async def packages_for_paths(store, repo_id: str, paths: list[str], *, index: di
         return found, sites or []
     unmatched: list[str] = []
     for path in paths:
+        installed = installed_package(path)
+        dependency = match_package_name(index, installed) if installed else None
+        if dependency:
+            found[path] = {"dependency": dependency, "matched": "installed", "imported_as": None, "site": None}
+            continue
+        if installed:
+            continue
         for candidate in path_package_candidates(path):
-            dependency = match_package_name(index, candidate)
+            dependency = match_package_name(index, candidate, exact_case=True)
             if dependency:
                 found[path] = {"dependency": dependency, "matched": "name", "imported_as": None, "site": None}
                 break
         else:
             unmatched.append(path)
-    # Only a code path can be what the repository imports a package as
+    # Only a code file can be what the repository re-exports a package as
     # (``lib/static.js``); ``CONTRIBUTING.md`` never is.
-    unmatched = [path for path in unmatched if language_of(path)]
-    if unmatched and sites is None:
-        runtime = [(entry["ecosystem"], name) for name, entry in all_packages(index) if entry["section"] in _RUNTIME_SECTIONS]
-        sites = await package_import_sites(store, repo_id, runtime[:80], staging_prefix=staging_prefix) if runtime else []
-    for path in unmatched:
-        candidates = {item.lower() for item in path_package_candidates(path)}
+    stems = {path: path.rsplit("/", 1)[-1].split(".", 1)[0] for path in unmatched if language_of(path) == "js"}
+    if stems and sites is None:
+        sites = await reexport_sites(store, repo_id, index, list(stems.values()), staging_prefix=staging_prefix)
+    for path, stem in stems.items():
         for site in sites or []:
-            local = next((local for local, _ in site["bindings"]
-                          if local not in {"default", "*"} and local.lower() in candidates), None)
-            if not local:
+            if not any(local == stem for local, _ in site["bindings"]):
                 continue
             dependency = declared_package(index, site["ecosystem"], site["package"], site["file_path"])
             if dependency:
-                found[path] = {"dependency": dependency, "matched": "import", "imported_as": local,
+                found[path] = {"dependency": dependency, "matched": "import", "imported_as": stem,
                                "site": f"{site['file_path']}:{site['line']}"}
                 break
     return found, sites or []

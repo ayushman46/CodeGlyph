@@ -851,6 +851,7 @@ async def validate_answer_references(
     evidence_chunks: list[dict],
     *,
     extra_valid_paths: list[str] | None = None,
+    staging_prefix: str | None = None,
 ) -> tuple[str, list[dict]]:
     """Check every file/line reference in an answer against the evidence.
 
@@ -866,18 +867,28 @@ async def validate_answer_references(
     ``file_path`` is set, but the lines were not in this answer's evidence),
     "lines_outside_file" (the file has only ``file_lines`` lines),
     "ambiguous" (``candidates`` lists the files the name matches),
-    "external_dependency" (not in the index, but the path names a package the
-    manifests declare: ``package``, ``version``, ``manifest_path``,
-    ``manifest_line`` and, when matched by an import, ``imported_as`` and
-    ``import_site``), "not_in_index", or "lookup_failed".
+    "external_dependency" (a path inside an installed package the manifests
+    declare, ``node_modules/router/index.js``: ``package``, ``version``,
+    ``manifest_path``, ``manifest_line``), "not_in_index" (possibly with the
+    same package fields and ``package_hint`` when the path's name only
+    resembles a declared package, plus ``imported_as`` and ``import_site``
+    for a re-export), or "lookup_failed". ``staging_prefix`` keeps a
+    refresh's staged sections out of the package lookup.
     """
     references = extract_answer_references(answer)
     if not references:
         return answer, []
     # Import specifiers the evidence resolved (`./core/Ky.js` -> source/core/Ky.ts).
+    # A specifier that resolves to different files (``./utils.js`` of two
+    # folders) names neither for certain.
     specifiers: dict[str, str] = {}
+    conflicting: set[str] = set()
     for chunk in evidence_chunks:
-        specifiers.update(chunk.get("_import_specifiers") or {})
+        for specifier, target in (chunk.get("_import_specifiers") or {}).items():
+            if specifiers.setdefault(specifier, target) != target:
+                conflicting.add(specifier)
+    for specifier in conflicting:
+        specifiers.pop(specifier, None)
     intervals = _merged_intervals(evidence_chunks)
     evidence_paths = list(intervals)
     extra = [path for path in (extra_valid_paths or []) if path]
@@ -975,7 +986,7 @@ async def validate_answer_references(
                 item["reason"], item["file_lines"] = "lines_outside_file", last_line
     missing = [item for item in results if item["reason"] == "not_in_index"]
     if missing and repo_id:
-        await _label_external_dependencies(store, repo_id, missing)
+        await _label_external_dependencies(store, repo_id, missing, staging_prefix=staging_prefix)
     if replacements:
         pieces, cursor = [], 0
         for (span_start, span_end), new_text in sorted(replacements, key=lambda item: item[0][0]):
@@ -987,13 +998,19 @@ async def validate_answer_references(
     return answer, results
 
 
-async def _label_external_dependencies(store, repo_id: str, references: list[dict]) -> None:
-    """Relabel invented paths that name a declared package (``lib/router.js``
-    for the ``router`` package) as ``external_dependency``: the code exists,
-    but in that package, not in this repository. Never raises."""
+async def _label_external_dependencies(store, repo_id: str, references: list[dict], *,
+                                       staging_prefix: str | None = None) -> None:
+    """Say which unindexed paths belong to, or only resemble, a declared package.
+
+    A path inside an installed package (``node_modules/router/index.js``)
+    is ``external_dependency``: real code, in that package. A path whose
+    name only matches a package (``lib/router/index.js``, or ``lib/static.js``
+    for ``exports.static = require('serve-static')``) may be invented, so it
+    stays ``not_in_index`` (and keeps its warning) with the package attached
+    as a hint (``package_hint``: ``name`` or ``import``). Never raises."""
     paths = list(dict.fromkeys(re.sub(r":L?\d+(?:\s*[-\u2013]\s*L?\d+)?$", "", item["text"]).strip("`") for item in references))
     try:
-        found, _ = await provenance.packages_for_paths(store, repo_id, paths[:20])
+        found, _ = await provenance.packages_for_paths(store, repo_id, paths[:20], staging_prefix=staging_prefix)
     except Exception as error:
         logger.debug("Package lookup for unindexed paths unavailable (%s)", type(error).__name__)
         return
@@ -1001,7 +1018,10 @@ async def _label_external_dependencies(store, repo_id: str, references: list[dic
         match = found.get(re.sub(r":L?\d+(?:\s*[-\u2013]\s*L?\d+)?$", "", item["text"]).strip("`"))
         if not match:
             continue
-        item["reason"] = "external_dependency"
+        if match["matched"] == "installed":
+            item["reason"] = "external_dependency"
+        else:
+            item["package_hint"] = match["matched"]
         item.update(provenance.package_reference(match["dependency"]))
         if match.get("imported_as"):
             item["imported_as"], item["import_site"] = match["imported_as"], match["site"]
@@ -1572,6 +1592,7 @@ async def answer_events(store, repo: dict, req, user_id: str, *, stream: bool,
                 answer, answer_references = await validate_answer_references(
                     store, repo.get("id"), answer, evidence_for_check,
                     extra_valid_paths=edit_file_paths(edit_suggestion) if edit_suggestion else None,
+                    staging_prefix=repo.get("staging_prefix"),
                 )
             except Exception:
                 logger.warning("Answer reference validation failed", exc_info=True)
@@ -1581,7 +1602,7 @@ async def answer_events(store, repo: dict, req, user_id: str, *, stream: bool,
                 # exist somewhere in the indexed code.
                 try:
                     unverified_identifiers = await find_unverified_identifiers(
-                        store, repo.get("id"), answer, evidence_for_check,
+                        store, repo.get("id"), answer, evidence_for_check, staging_prefix=repo.get("staging_prefix"),
                     )
                 except Exception:
                     logger.warning("Answer identifier check failed", exc_info=True)
@@ -1713,12 +1734,16 @@ async def continue_answer_events(store, repo: dict, req, user_id: str, *, stream
         raise HTTPException(status_code=503, detail="The model returned nothing more to add. The answer so far is unchanged.")
     answer = join_continuation(base, addition)
     try:
-        answer, answer_references = await validate_answer_references(store, repo["id"], answer, shown)
+        answer, answer_references = await validate_answer_references(
+            store, repo["id"], answer, shown, staging_prefix=repo.get("staging_prefix"),
+        )
     except Exception:
         logger.warning("Answer reference validation failed", exc_info=True)
         answer_references = []
     try:
-        unverified_identifiers = await find_unverified_identifiers(store, repo["id"], answer, shown)
+        unverified_identifiers = await find_unverified_identifiers(
+            store, repo["id"], answer, shown, staging_prefix=repo.get("staging_prefix"),
+        )
     except Exception:
         logger.warning("Answer identifier check failed", exc_info=True)
         unverified_identifiers = []
@@ -1757,7 +1782,7 @@ async def continue_answer_events(store, repo: dict, req, user_id: str, *, stream
 _PLAN_KEYS_FROM_RETRIEVAL = (
     "follow_up_terms", "absent_terms", "ignored_file_like_terms", "missing_files", "strict_target_relaxed",
     "semantic_search", "directory_listing", "unretrieved_identifiers", "exact_search", "subclass_search", "docs_mentions",
-    "external_packages", "requested_imports",
+    "external_packages", "package_hints", "requested_imports",
 )
 
 

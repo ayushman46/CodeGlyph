@@ -222,12 +222,20 @@ async def _repository_names(store, repo_id: str, candidates: list[dict], known_p
     return [item for item in candidates if not item.get("module") or item["module"] in indexed]
 
 
-async def _without_package_names(store, repo_id: str, candidates: list[dict], known_paths: str = "") -> list[dict]:
-    """Drop names called through an external package the manifests declare.
+async def _note_package_names(store, repo_id: str, candidates: list[dict], known_paths: str = "", *,
+                              staging_prefix: str | None = None) -> list[dict]:
+    """Mark names called through an external package the manifests declare.
 
-    ``werkzeug.routing.MapAdapter`` is werkzeug's code, which is never in the
-    index, so it is not reported as invented (as ``asyncio.create_task`` is
-    not), unless the repository has a module of that name itself.
+    ``requests.fetch_all_pages`` is still looked up: the package's source is
+    never in the index, so a name the repository itself never uses cannot be
+    verified and is reported (an invented API is the failure that matters).
+    A real one the repository uses (``werkzeug.routing.MapAdapter`` in a
+    Flask checkout) occurs in its code and is not. The mark (``package``)
+    lets the answer say the package's own source was not checked. Unlike a
+    standard-library module, whose names are not reported, a third-party
+    package is exactly where invented APIs come from. The root must match
+    the import name in case: ``Flask.x`` is the class, not the ``flask``
+    package. When the manifests cannot be read nothing is marked.
     """
     roots = list(dict.fromkeys(item["root"] for item in candidates if item.get("root")))
     if not roots:
@@ -235,16 +243,20 @@ async def _without_package_names(store, repo_id: str, candidates: list[dict], kn
     from retrieval import provenance
 
     try:
-        index = await provenance.dependency_index(store, repo_id)
+        index = await provenance.dependency_index(store, repo_id, staging_prefix=staging_prefix)
     except Exception as error:
         logger.debug("Dependency manifests unavailable (%s)", type(error).__name__)
         return candidates
-    packages = [root for root in roots if provenance.match_package_name(index, root)]
+    packages = {root: provenance.match_package_name(index, root, exact_case=True) for root in roots}
+    packages = {root: dependency for root, dependency in packages.items() if dependency}
     if not packages:
         return candidates
-    local = await _indexed_modules(store, repo_id, packages, known_paths)
-    external = set(packages) - local
-    return [item for item in candidates if item.get("root") not in external]
+    local = await _indexed_modules(store, repo_id, list(packages), known_paths)
+    for item in candidates:
+        dependency = packages.get(item.get("root"))
+        if dependency and item["root"] not in local:
+            item["package"] = dependency["name"]
+    return candidates
 
 
 async def _names_missing_from_index(store, repo_id: str, names: list[str]) -> set[str] | None:
@@ -275,11 +287,14 @@ async def _names_missing_from_index(store, repo_id: str, names: list[str]) -> se
     return {str(row.get("name") or "") for row in rows or [] if isinstance(row, dict)}
 
 
-async def find_unverified_identifiers(store, repo_id: str | None, answer: str, evidence_chunks: list[dict]) -> list[dict]:
+async def find_unverified_identifiers(store, repo_id: str | None, answer: str, evidence_chunks: list[dict], *,
+                                      staging_prefix: str | None = None) -> list[dict]:
     """Backticked code names in ``answer`` that occur nowhere in the indexed code.
 
     Names shown in the evidence are known to exist and are not looked up.
-    Returns ``[{text, names}]`` with only the missing names; an empty list
+    Returns ``[{text, names}]`` with only the missing names (and ``package``
+    when the name is called through a declared external package, whose own
+    source is not indexed); an empty list
     when everything was found or the lookup itself failed (never a guess).
     """
     candidates = answer_code_names(answer)
@@ -294,7 +309,7 @@ async def find_unverified_identifiers(store, repo_id: str | None, answer: str, e
     }
     candidates = [item for item in candidates if not all(shown[name] for name in item["names"])]
     candidates = await _repository_names(store, repo_id, candidates, evidence_paths)
-    candidates = await _without_package_names(store, repo_id, candidates, evidence_paths)
+    candidates = await _note_package_names(store, repo_id, candidates, evidence_paths, staging_prefix=staging_prefix)
     unknown = list(dict.fromkeys(name for item in candidates for name in item["names"] if not shown[name]))
     missing = await _names_missing_from_index(store, repo_id, unknown[:_MAX_NAMES])
     if not missing:
@@ -303,7 +318,7 @@ async def find_unverified_identifiers(store, repo_id: str | None, answer: str, e
     for item in candidates:
         names = [name for name in item["names"] if name in missing]
         if names:
-            flagged.append({"text": item["text"], "names": names})
+            flagged.append({"text": item["text"], "names": names, **({"package": item["package"]} if item.get("package") else {})})
     return flagged[:_MAX_FLAGS]
 
 
