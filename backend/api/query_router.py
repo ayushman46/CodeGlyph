@@ -31,6 +31,7 @@ from api.answer_trust import (
     find_unverified_identifiers,
     join_continuation,
     restore_answer_check,
+    stated_absent,
 )
 from api import impact
 from api.auth import get_current_user
@@ -889,6 +890,17 @@ async def validate_answer_references(
                 conflicting.add(specifier)
     for specifier in conflicting:
         specifiers.pop(specifier, None)
+    # A bare file name in the answer (`merge.ts`) that is the file one of the
+    # named file's imports resolves to (`../utils/merge.js` ->
+    # source/utils/merge.ts) means that file, not test/merge.ts.
+    import_targets: dict[str, str] = {}
+    conflicting_names: set[str] = set()
+    for specifier, target in specifiers.items():
+        for name in {target.rsplit("/", 1)[-1].lower(), specifier.rsplit("/", 1)[-1].lower()}:
+            if "." in name and import_targets.setdefault(name, target) != target:
+                conflicting_names.add(name)
+    for name in conflicting_names:
+        import_targets.pop(name, None)
     intervals = _merged_intervals(evidence_chunks)
     evidence_paths = list(intervals)
     extra = [path for path in (extra_valid_paths or []) if path]
@@ -914,6 +926,10 @@ async def validate_answer_references(
         matches = reference.pop("_evidence_matches")
         exact = [item for item in matches if item.lower() == path.lower()]
         candidates = exact or matches
+        import_target = import_targets.get(path.lower()) if "/" not in path else None
+        if import_target and not exact and not any(
+                item.lower() == path.lower() for item in (indexed or {}).get(path) or []):
+            candidates = [import_target]
         if len(candidates) > 1 and start is not None:
             # Several evidence files share the name: the one whose shown lines
             # contain the range is the intended one.
@@ -985,6 +1001,11 @@ async def validate_answer_references(
             if last_line and item["start_line"] and (item["end_line"] or item["start_line"]) > last_line:
                 item["reason"], item["file_lines"] = "lines_outside_file", last_line
     missing = [item for item in results if item["reason"] == "not_in_index"]
+    for item in missing:
+        # "`lib/router/index.js` is not in this repository": the answer itself
+        # says the path is missing, so the chat does not call it unbacked prose.
+        if stated_absent(answer, re.sub(r":L?\d+(?:\s*[-\u2013]\s*L?\d+)?$", "", item["text"]).strip("`")):
+            item["stated_absent"] = True
     if missing and repo_id:
         await _label_external_dependencies(store, repo_id, missing, staging_prefix=staging_prefix)
     if replacements:

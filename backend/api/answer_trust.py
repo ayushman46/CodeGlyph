@@ -62,6 +62,9 @@ _KNOWN_NAMES = frozenset({
     "FunctionType", "MethodType", "MappingProxyType", "NoneType", "TestCase", "MagicMock", "AsyncMock",
     "setUp", "tearDown", "assertEqual", "assertRaises", "assertTrue", "assertFalse", "assertIn",
     "async_generator", "contextmanager", "dataclass", "abstractmethod", "staticmethod", "classmethod", "TYPE_CHECKING",
+    # Folders package managers and tools create, never repository symbols
+    # ("the package lives in node_modules").
+    "node_modules", "site_packages", "dist_packages", "bower_components", "jspm_packages", "web_modules",
 })
 _BUILTIN_NAMES = frozenset(name for name in dir(builtins) if not name.startswith("_"))
 # A dotted name called through one of these (``asyncio.create_task``,
@@ -158,7 +161,14 @@ _ABSENCE = re.compile(
     r"|\b(?:evidence|retrieved\s+(?:code|lines|files))\s+(?:does|do)\s+not\s+(?:include|contain|show)\b"
     r"|\bno\s+(?:evidence|retrieved\s+code)\s+(?:of|for|shows)\b"
     r"|\bnot\s+found\s+(?:in|anywhere\s+in)\s+the\s+(?:retrieved\s+evidence|evidence|indexed\s+code)\b"
-    r"|\b(?:does|do)\s+not\s+exist\b|\bthere\s+(?:is|are)\s+no\b",
+    r"|\b(?:does|do)\s+not\s+exist\b|\bthere\s+(?:is|are)\s+no\b"
+    # "lib/router/index.js is not in this repository", "routing does not live
+    # in lib/router/", "both files are absent from this repository's index".
+    r"|\b(?:is|are|was|were)\s+(?:not|absent)\s+(?:in|from|part\s+of|present\s+in)\s+(?:this|the)\s+"
+    r"(?:repository|repo|index|indexed\s+(?:code|snapshot|files?)|codebase|project|retrieved\s+evidence)\b"
+    r"|\b(?:does|do|did)\s+not\s+(?:live|exist|appear|reside)\s+(?:in|at|under|anywhere)\b"
+    r"|\b(?:doesn't|don't|didn't)\s+(?:live|exist|appear|reside)\b"
+    r"|\babsent\s+from\b|\bno\s+such\s+(?:file|folder|module|path)\b|\bnot\s+present\s+in\b",
     re.IGNORECASE,
 )
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-Z`*_(])")
@@ -172,6 +182,24 @@ def names_presented_as_existing(answer: str) -> set[str]:
             if not _ABSENCE.search(sentence):
                 presented.update(match.group(1).strip() for match in _INLINE_CODE.finditer(sentence))
     return presented
+
+
+def stated_absent(answer: str, text: str) -> bool:
+    """Whether every sentence of the answer that names ``text`` says it is
+    missing ("`lib/router/index.js` is not in this repository"), so the
+    answer does not present it as existing. False when it is never named."""
+    needle = str(text or "").strip().strip("`")
+    if not needle:
+        return False
+    pattern = re.compile(rf"(?<![\w./-]){re.escape(needle)}(?![\w/-])")
+    seen = False
+    for line in _FENCED.sub(" ", str(answer or "")).split("\n"):
+        for sentence in _SENTENCE_BREAK.split(line):
+            if pattern.search(sentence):
+                seen = True
+                if not _ABSENCE.search(sentence):
+                    return False
+    return seen
 
 
 def _word_pattern(name: str) -> re.Pattern[str]:

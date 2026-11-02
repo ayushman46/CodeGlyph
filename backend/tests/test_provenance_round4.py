@@ -7,10 +7,14 @@
   questions stay untouched.
 * A question naming an import's module (``../utils``, ``content-disposition``)
   follows that import, not the file's first imports.
+* A bare file name in the answer that is a resolved import target of the
+  named file means that target, not a namesake test file.
 * "Which modules import X?" shows every importer (or says how many were
   left out) and the declarations of the names they import.
 * An imported definition window reaches the declaration's end when that is
   only a little past the usual window.
+* A path the answer itself says is absent is marked so, and package-manager
+  folders such as ``node_modules`` are not flagged as invented code names.
 
 Database tests use a temporary embedded libSQL file seeded through the real
 chunker (see test_import_following.py). No network.
@@ -19,6 +23,8 @@ chunker (see test_import_following.py). No network.
 import unittest
 
 from agent.agent import build_answer_messages
+from api.answer_trust import find_unverified_identifiers, names_presented_as_existing, stated_absent
+from api.query_router import build_context_with_coverage, validate_answer_references
 from retrieval.retriever import (
     follows_imports,
     name_matches_concepts,
@@ -235,6 +241,22 @@ class NamedModuleTests(ImportFollowingStoreCase):
         for path in ("source/errors/HTTPError.ts", "source/errors/NetworkError.ts", "source/errors/TimeoutError.ts"):
             self.assertFalse(_covering(chunks, path, 1), path)
 
+    async def test_a_bare_file_name_that_is_an_import_target_is_that_file(self):
+        repo_id = await self.add_repo(KY_LIKE)
+        chunks = await self.retrieve(
+            repo_id, "What does source/core/Ky.ts import from ../utils, and where are those helpers defined?",
+        )
+        _, shown = build_context_with_coverage(chunks)
+        answer = "`mergeHeaders` comes from `merge.ts` and `cancelBody` from `body.ts`."
+        _, references = await validate_answer_references(self.store, repo_id, answer, shown)
+        by_text = {item["text"]: item for item in references}
+        self.assertTrue(by_text["merge.ts"]["valid"], by_text["merge.ts"])
+        self.assertEqual(by_text["merge.ts"]["file_path"], "source/utils/merge.ts")
+        self.assertEqual(by_text["body.ts"]["file_path"], "source/utils/body.ts")
+        # Without the import, the bare name still matches several files.
+        _, references = await validate_answer_references(self.store, repo_id, "See `merge.ts`.", [])
+        self.assertEqual(references[0]["reason"], "ambiguous")
+
     async def test_a_hyphenated_package_named_in_the_question_gets_its_manifest_line(self):
         repo_id = await self.add_repo(EXPRESS_LIKE)
         chunks = await self.retrieve(
@@ -295,6 +317,40 @@ class ImporterListTests(ImportFollowingStoreCase):
         self.assertNotIn("The list is partial", content)
         system = build_answer_messages("q", "evidence", [], "general", plan, "")[0]["content"]
         self.assertIn("starts at its declaration line", system)
+
+
+class AnswerCheckWordingTests(ImportFollowingStoreCase):
+    async def test_a_path_the_answer_says_is_absent_is_marked_stated_absent(self):
+        repo_id = await self.add_repo(EXPRESS_LIKE)
+        evidence = [{"file_path": "lib/response.js", "start_line": 1, "end_line": 5, "content": ""}]
+        for answer in (
+            "`lib/router/index.js` is not in this repository; routing comes from the `router` package.",
+            "Routing does not live in `lib/router/index.js`.",
+            "There is no `lib/router/index.js` in this version.",
+            "Both files are absent from this repository's index: `lib/router/index.js` and `lib/x.js`.",
+        ):
+            _, references = await validate_answer_references(self.store, repo_id, answer, evidence)
+            missing = next(item for item in references if item["text"] == "lib/router/index.js")
+            self.assertEqual(missing["reason"], "not_in_index")
+            self.assertTrue(missing.get("stated_absent"), answer)
+        answer = "`lib/router/index.js` is not in this repository. `lib/router/index.js` defines the Router class."
+        _, references = await validate_answer_references(self.store, repo_id, answer, evidence)
+        self.assertFalse(references[0].get("stated_absent"))
+
+    def test_absence_sentences(self):
+        self.assertTrue(stated_absent("`lib/a.js` is not in this repository.", "lib/a.js"))
+        self.assertTrue(stated_absent("Routing does not live in `lib/a.js`.", "lib/a.js"))
+        self.assertFalse(stated_absent("`lib/a.js` handles routing.", "lib/a.js"))
+        self.assertFalse(stated_absent("Nothing here.", "lib/a.js"))
+        # ``lib/a.js`` is not ``lib/a.json``.
+        self.assertFalse(stated_absent("`lib/a.json` is not in this repository. `lib/a.js` routes.", "lib/a.js"))
+        self.assertEqual(names_presented_as_existing("`lib/a.js` is not present in this repository."), set())
+
+    async def test_package_manager_folders_are_not_flagged_as_code_names(self):
+        repo_id = await self.add_repo(EXPRESS_LIKE)
+        answer = "Its source would live in `node_modules` or `site_packages`, and `invented_helper_name` is not real."
+        flagged = await find_unverified_identifiers(self.store, repo_id, answer, [])
+        self.assertEqual([item["text"] for item in flagged], ["invented_helper_name"])
 
 
 if __name__ == "__main__":
