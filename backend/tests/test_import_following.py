@@ -16,7 +16,9 @@ Database tests use a temporary embedded libSQL file seeded through the real
 chunker, and the graph is built by the same scanner as indexing. No network.
 """
 
+import asyncio
 import tempfile
+import time
 import unittest
 import uuid
 from datetime import UTC, datetime
@@ -32,6 +34,7 @@ from ingest.chunker import chunk_file_content
 from ingest.embedder import EmbeddingUnavailableError
 from retrieval import provenance, retriever
 from retrieval.retriever import (
+    build_evidence_plan,
     concept_words,
     is_outgoing_import_question,
 )
@@ -400,6 +403,36 @@ class ExternalDependencyReferenceTests(ImportFollowingStoreCase):
         answer = "It raises `werkzeug.exceptions.NotARealName` and calls `demo_helper_invented()`."
         flagged = await find_unverified_identifiers(self.store, repo_id, answer, [])
         self.assertEqual([item["text"] for item in flagged], ["demo_helper_invented()"])
+
+
+class GraphWaitTests(ImportFollowingStoreCase):
+    async def test_the_impact_check_does_not_wait_again_for_the_same_graph(self):
+        # Finding 13: one graph wait per question, not one per consumer.
+        repo_id = await self.add_repo(EXPRESS)
+
+        async def outdated(store, repo):
+            return 0
+
+        async def slow_rebuild(store, repo, prefix=None):
+            await asyncio.sleep(30)
+            return {}
+
+        question = "What breaks if I change createApplication in lib/express.js?"
+        with patch.object(impact, "stored_graph_version", outdated), \
+                patch.object(impact, "rebuild_dependency_graph_from_index", slow_rebuild), \
+                patch.object(query_router, "IMPORT_GRAPH_WAIT_SECONDS", 0.4), \
+                patch.object(query_router, "IMPACT_GRAPH_WAIT_SECONDS", 0.4):
+            started = time.monotonic()
+            graph = await ensure_import_graph(self.store, {"id": repo_id}, question, "general")
+            plan = build_evidence_plan(question, "general")
+            plan["requested_files"] = ["lib/express.js"]
+            await query_router.change_impact_evidence(self.store, {"id": repo_id}, question, plan, graph=graph)
+            elapsed = time.monotonic() - started
+        rebuild = impact._REBUILDS.pop(repo_id, None)
+        if rebuild is not None:
+            rebuild.cancel()
+        self.assertTrue(graph["rebuilding"])
+        self.assertLess(elapsed, 0.75)
 
 
 class ProvenanceParsingRegressionTests(unittest.TestCase):

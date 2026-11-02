@@ -224,16 +224,24 @@ def _impact_summary_text(report: dict, symbol: str | None) -> str:
     return "\n".join(lines)
 
 
-async def change_impact_evidence(store, repo: dict, question: str, evidence_plan: dict) -> list[dict]:
+async def change_impact_evidence(store, repo: dict, question: str, evidence_plan: dict, *,
+                                 graph: dict | None = None) -> list[dict]:
     """Generated impact evidence (never cited) plus citable windows of the test
-    functions that use the named symbol, for an impact/risk question."""
+    functions that use the named symbol, for an impact/risk question.
+
+    ``graph`` is what ``ensure_import_graph`` already found for this
+    question: its wait is not repeated (a rebuild still running is only
+    re-checked), so one question waits for the graph once."""
     if not is_impact_question(question):
         return []
     names = _impact_symbol_candidates(question)
     target = await _impact_target(store, repo, question, list(evidence_plan.get("requested_files") or []), names)
     if not target:
         return []
-    graph = await impact.ensure_current_graph(store, repo, wait_seconds=IMPACT_GRAPH_WAIT_SECONDS)
+    if graph is None:
+        graph = await impact.ensure_current_graph(store, repo, wait_seconds=IMPACT_GRAPH_WAIT_SECONDS)
+    elif graph.get("rebuilding"):
+        graph = await impact.ensure_current_graph(store, repo, wait_seconds=0.0)
     report, symbol = None, None
     for name in names[:2] or [None]:
         report = await impact.analyse_impact(
@@ -1382,11 +1390,12 @@ async def answer_events(store, repo: dict, req, user_id: str, *, stream: bool,
             await annotate_history_names(store, repo["id"], history)
         retrieval_query, boost_paths = build_retrieval_query(question, history)
         yield "stage", {"stage": "retrieving", "detail": "Searching the indexed code"}
-        await ensure_import_graph(store, repo, question, workflow)
+        import_graph = await ensure_import_graph(store, repo, question, workflow)
         # Change impact (importers, affected tests, tests using the name) is
-        # computed beside retrieval for an impact or go/no-go question.
+        # computed beside retrieval for an impact or go/no-go question; it
+        # does not wait again for a graph the check above already waited for.
         impact_task = asyncio.create_task(
-            change_impact_evidence(store, repo, question, evidence_plan)
+            change_impact_evidence(store, repo, question, evidence_plan, graph=import_graph)
         ) if workflow != "editing" and is_impact_question(question) else None
         try:
             chunks = await retrieve_context(
