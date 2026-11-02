@@ -21,7 +21,7 @@ chunker (see test_import_following.py). No network.
 import unittest
 
 from agent.agent import build_answer_messages
-from api.query_router import build_context_with_coverage, validate_answer_references
+from api.query_router import build_context_with_coverage, rank_citations_by_answer, validate_answer_references
 from retrieval import retriever
 from test_import_following import ImportFollowingStoreCase, _covering, _line_of, _methods
 
@@ -342,6 +342,24 @@ class PackageChoiceTests(ImportFollowingStoreCase):
         self.assertIn("parse", _question_tokens("Where does lib/request.js get the parse() it uses to parse URLs?"))
         self.assertIn("get", _question_tokens("Where is requests.get defined?"))
         self.assertIn("request", _question_tokens("In src/requests/api.py, what does request() call?"))
+
+
+class CitedSourceTests(unittest.TestCase):
+    def test_a_file_named_without_lines_does_not_mark_every_section_cited(self):
+        citations = [{"file_path": "hx/_client.py", "start_line": start, "end_line": end}
+                     for start, end in ((1, 93), (408, 557), (594, 743))] + [
+            {"file_path": "hx/_auth.py", "start_line": 22, "end_line": 61},
+            {"file_path": "hx/_auth.py", "start_line": 126, "end_line": 142}]
+        references = [
+            {"file_path": "hx/_client.py", "start_line": None, "end_line": None, "valid": True},
+            {"file_path": "hx/_client.py", "start_line": 13, "end_line": 13, "valid": True},
+            {"file_path": "hx/_client.py", "start_line": 445, "end_line": 455, "valid": True},
+            {"file_path": "hx/_auth.py", "start_line": None, "end_line": None, "valid": True},
+        ]
+        ranked = rank_citations_by_answer("", [dict(item) for item in citations], references)
+        cited = {(item["file_path"], item["start_line"]) for item in ranked if item["cited_in_answer"]}
+        # The ranges the answer cites; the bare `_auth.py` mention cites its first section only.
+        self.assertEqual(cited, {("hx/_client.py", 1), ("hx/_client.py", 408), ("hx/_auth.py", 22)})
 
 
 class AnswerRuleTests(ImportFollowingStoreCase):

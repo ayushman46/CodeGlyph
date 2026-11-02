@@ -1187,13 +1187,22 @@ def rank_citations_by_answer(answer: str, citations: list[dict], references: lis
                 references.append({"file_path": candidates[0], "start_line": reference["start"],
                                    "end_line": reference["end"], "valid": True})
     valid = [item for item in references if item.get("valid") and item.get("file_path")]
+    ranged = {item["file_path"] for item in valid if item.get("start_line") is not None}
+    bare = {item["file_path"] for item in valid if item.get("start_line") is None}
     for citation in citations:
         start, end = int(citation.get("start_line") or 0), int(citation.get("end_line") or 0)
         citation["cited_in_answer"] = any(
-            item["file_path"] == citation["file_path"]
-            and (item.get("start_line") is None or (int(item["start_line"]) <= end and int(item.get("end_line") or item["start_line"]) >= start))
+            item["file_path"] == citation["file_path"] and item.get("start_line") is not None
+            and int(item["start_line"]) <= end and int(item.get("end_line") or item["start_line"]) >= start
             for item in valid
         )
+    # A file named without lines ("in `httpx/_client.py`") cites one section
+    # of it, the first, and only when no cited range of that file says which
+    # lines the answer means; it never marks every section of the file cited.
+    for path in bare - ranged:
+        first = next((citation for citation in citations if citation["file_path"] == path), None)
+        if first is not None:
+            first["cited_in_answer"] = True
     return sorted(citations, key=lambda item: (not item["cited_in_answer"],))
 
 
