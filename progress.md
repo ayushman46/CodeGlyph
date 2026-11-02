@@ -109,3 +109,23 @@ Work is complete for this session. To resume: `git log --oneline -40` on `ux-pol
 ## Overnight run (started 2026-11-03)
 Owner's request: run through the night with single agents (one at a time), research the project and the market, choose a feature that can be this product's USP, implement it end to end and verify it until it passes. If a usage limit is hit, wait for the session limit to reset and continue from the checkpoint below.
 Checkpoint: research agent running (codebase + market survey → recommended feature with spec and acceptance scenarios). Next: one implementation agent, then a simulated-customer verification agent, then fix loops.
+
+### Research result (research agent, read-only)
+Genuine feedback/analytics: none found (no feedback/analytics tables or telemetry; 0 stars, 1 owner-filed issue). Everything below about users is either public sources (cited) or simulated customers.
+
+Market survey (vendor pages, approximate prices; "not documented" ≠ proven absent):
+| Tool | Q&A / trust / impact | Price | Source |
+|---|---|---|---|
+| Sourcegraph (Cody self-serve ended Jul 2025) | code search, symbols, Deep Search, Batch Changes | enterprise, from ~$16K/yr | sourcegraph.com/pricing |
+| DeepWiki / Devin Wiki | free wiki + Q&A for public repos, "links to sources"; no documented citation verification | free public; Devin for private | docs.devin.ai/work-with-devin/deepwiki |
+| GitHub Copilot Spaces | repos as context, latest main | $0/$10/$39/$100 per month | docs.github.com Copilot Spaces; github.com/features/copilot/plans |
+| Greptile | AI code review | free starter; $1/credit | greptile.com/pricing |
+| CodeRabbit | PR review, blast-radius on higher tiers | ~$24/dev/mo+ | aggregator |
+| Sourcebot | OSS code search; Ask with inline citations, no documented verification | free self-host | sourcebot.dev/pricing |
+| Cursor | IDE agent with indexing | free / $20 / ~$40 | aggregator |
+| Bloop | discontinued 2025–26 | — | realpython.com |
+Public complaints (anecdotes): DeepWiki giving misleading dependency/architecture info (forum.openwrt.org …/249471; contributors.scala-lang.org …/7382); Cursor wrong file paths and stale index (forum.cursor.com …/31402, …/144970); USENIX Security 2025: 19.7% of LLM-suggested packages hallucinated.
+
+Proposed USP (inference, not validated demand): **provenance-checked answers** — every module or path an answer names is proven to be in this repository (verified file:line), an external dependency (manifest line and version), or not found (flagged). Builds on existing reference verification, invented-path flags and the import graph.
+
+Chosen feature for tonight: one-hop import following + external dependency provenance. Baseline on 11 new import probes: 12/24 targets, 2/11 questions (existing eval 62/64, 27/29). Target ≥ 22/24 with the existing eval unchanged. Spec: scratchpad overnight/spec.md (copied into the implementation brief).
