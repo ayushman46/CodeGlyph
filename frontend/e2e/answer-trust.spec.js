@@ -319,7 +319,8 @@ test('an imported definition is labelled with what loaded it, and a package path
   const answer = [
     '## Direct answer',
     'The root `index.js:L11` loads `lib/express.js:L36-L56`, the default export `createApplication`.',
-    'Routing is not in `lib/router/index.js`: it comes from the external `router` package (`package.json:L57`).',
+    'Routing is not in `lib/router/index.js`: it comes from the external `router` package (`package.json:L57`),',
+    'installed at `node_modules/router/index.js`.',
   ].join('\n');
   await routeStream(page, () => [['done', done({
     answer,
@@ -333,9 +334,16 @@ test('an imported definition is labelled with what loaded it, and a package path
     answer_references: [
       { text: 'index.js:L11', file_path: 'index.js', start_line: 11, end_line: 11, valid: true },
       { text: 'lib/express.js:L36-L56', file_path: 'lib/express.js', start_line: 36, end_line: 56, valid: true },
+      // Named like the package but not in the index: may be invented, so
+      // it stays flagged and carries the package only as a hint.
       {
-        text: 'lib/router/index.js', file_path: null, start_line: null, end_line: null, valid: false, reason: 'external_dependency',
-        package: 'router', version: '^2.2.0', ecosystem: 'npm', manifest_path: 'package.json', manifest_line: 57,
+        text: 'lib/router/index.js', file_path: null, start_line: null, end_line: null, valid: false, reason: 'not_in_index',
+        package_hint: 'name', package: 'router', version: '^2.2.0', ecosystem: 'npm', manifest_path: 'package.json', manifest_line: 57,
+      },
+      {
+        text: 'node_modules/router/index.js', file_path: null, start_line: null, end_line: null, valid: false,
+        reason: 'external_dependency', package: 'router', version: '^2.2.0', ecosystem: 'npm', manifest_path: 'package.json',
+        manifest_line: 57,
       },
       { text: 'package.json:L57', file_path: 'package.json', start_line: 57, end_line: 57, valid: true },
     ],
@@ -345,15 +353,19 @@ test('an imported definition is labelled with what loaded it, and a package path
 
   const prose = page.locator('.prose-answer').last();
   const external = prose.locator('[data-reference-status="external"]');
-  await expect(external).toContainText('lib/router/index.js');
+  await expect(external).toContainText('node_modules/router/index.js');
   await expect(external).toHaveAttribute('title', /external package router \^2\.2\.0 \(package\.json:57\)/);
-  // Labelled, not presented as an invented file.
-  await expect(page.getByText('This answer names a file that is not in the indexed code')).toHaveCount(0);
-  await expect(prose.locator('[data-reference-status="unverified"]')).toHaveCount(0);
+  // A path only named like the package is still flagged, with the package as a hint.
+  const hinted = prose.locator('[data-reference-status="unverified"]');
+  await expect(hinted).toContainText('lib/router/index.js');
+  await expect(hinted).toHaveAttribute('title', /not in the indexed snapshot; a declared external package has this name: router \^2\.2\.0/);
+  await expect(page.getByText('This answer names a file that is not in the indexed code')).toBeVisible();
   const check = page.locator('[data-slot="answer-check"]').last();
   await expect(check.locator('li', { hasText: 'lib/router/index.js' }))
+    .toContainText('not in the indexed snapshot; a declared external package has this name: router ^2.2.0 (package.json:57)');
+  await expect(check.locator('li', { hasText: 'node_modules/router/index.js' }))
     .toContainText('not in this repository: external package router ^2.2.0 (package.json:57)');
-  await expect(check.getByRole('button', { name: 'Open package.json:57' })).toBeVisible();
+  await expect(check.getByRole('button', { name: 'Open package.json:57' }).first()).toBeVisible();
 
   // The package path opens the manifest line that declares the package.
   await external.click();

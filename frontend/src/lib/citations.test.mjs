@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   answerLinkTarget, commitFromCitations, compactPath, githubBlobUrl, groupByDirectory, looksLikePath, markdownWithPermalinks,
-  externalPackageLabel, manifestReference, matchCitation, normaliseCitationMarkdown, parseReference, parseRepository,
-  referenceReasonLabel, resolveReference,
+  externalPackageLabel, identifierIssueLabel, manifestReference, matchCitation, normaliseCitationMarkdown, parseReference,
+  parseRepository, referenceReasonLabel, resolveReference,
   summariseReferences,
 } from './citations.js';
 
@@ -190,6 +190,29 @@ test('a path that names an external package is labelled with the package, not as
   // Not counted as a path in the index.
   assert.deepEqual(summariseReferences([external]).byReason, { external_dependency: 1 });
   assert.equal(summariseReferences([external]).inIndex, 0);
+});
+
+test('a missing path named like a package stays unverified, with the package only as a hint (provenance review)', () => {
+  const named = {
+    text: 'src/lib/stripe.ts', file_path: null, start_line: null, end_line: null, valid: false, reason: 'not_in_index',
+    package_hint: 'name', package: 'stripe', version: '^14.0.0', ecosystem: 'npm', manifest_path: 'package.json', manifest_line: 4,
+  };
+  const reexported = {
+    text: 'lib/static.js', file_path: null, start_line: null, end_line: null, valid: false, reason: 'not_in_index',
+    package_hint: 'import', package: 'serve-static', version: '^2.2.0', manifest_path: 'package.json', manifest_line: 59,
+    imported_as: 'static', import_site: 'lib/express.js:79',
+  };
+  assert.equal(referenceReasonLabel(named),
+    'not in the indexed snapshot; a declared external package has this name: stripe ^14.0.0 (package.json:4)');
+  assert.equal(referenceReasonLabel(reexported),
+    'not in the indexed snapshot; the repository re-exports the external package serve-static ^2.2.0 (package.json:59) as static at lib/express.js:79');
+  const resolved = resolveReference('src/lib/stripe.ts', { answerReferences: [named, reexported] });
+  assert.equal(resolved.status, 'unverified');
+  assert.equal(resolved.reason, 'not_in_index');
+  assert.deepEqual(summariseReferences([named]).byReason, { not_in_index: 1 });
+  assert.equal(identifierIssueLabel({ text: 'requests.fetch_all_pages()', names: ['fetch_all_pages'], package: 'requests' }),
+    'not found in the indexed code; it is called through the external package requests, whose source is not indexed');
+  assert.equal(identifierIssueLabel({ text: 'made_up()', names: ['made_up'] }), 'not found in the indexed code');
 });
 
 test('copied answers link every resolvable reference to its commit-pinned GitHub lines (FEAT-09)', () => {

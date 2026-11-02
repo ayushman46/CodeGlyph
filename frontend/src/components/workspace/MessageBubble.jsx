@@ -11,7 +11,7 @@ import { citationsToSources, shouldPaceReply } from '../../lib/ai/streamingText'
 import { absenceTerms, markdownSection, searchName, splitSearchMatches, unbackedPaths, withoutInterruptionNote } from '../../lib/answerText';
 import {
   answerLinkTarget, basename, citationExcerpt, compactPath, formatLines, groupByDirectory, markdownWithPermalinks,
-  manifestReference, matchCitation, normaliseCitationMarkdown, referenceReasonLabel, resolveReference, summariseReferences,
+  identifierIssueLabel, manifestReference, matchCitation, normaliseCitationMarkdown, referenceReasonLabel, resolveReference, summariseReferences,
 } from '../../lib/citations';
 import { highlightLines } from '../../lib/prism';
 import useStore from '../../store/useStore';
@@ -400,7 +400,7 @@ const answerIssues = (references, identifiers) => {
     const key = `n:${names.join(',')}`;
     if (!item?.text || !names.length || seen.has(key)) return;
     seen.add(key);
-    rows.push({ kind: 'name', key, item, label: 'not found in the indexed code' });
+    rows.push({ kind: 'name', key, item, label: identifierIssueLabel(item) });
   });
   return rows;
 };
@@ -452,7 +452,7 @@ const AnswerCheck = ({ references, identifiers, truncated, onOpen, onSearch }) =
                   </button>
                 ) : <code className={ISSUE_CODE}>{item.text}</code>}
                 <span>{label}</span>
-                {kind === 'reference' && item.reason === 'external_dependency' && manifestReference(item) && (
+                {kind === 'reference' && item.package && manifestReference(item) && (
                   <button type="button" onClick={() => onOpen(manifestReference(item))} className={SMALL_BUTTON}>
                     <Package className="h-3 w-3" aria-hidden="true" /> Open {item.manifest_path}:{item.manifest_line}
                   </button>

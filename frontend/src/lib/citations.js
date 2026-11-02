@@ -103,7 +103,13 @@ export const externalPackageLabel = (item) => {
   return `${item.package}${version}${where}`;
 };
 
-/** The label for an unverified reference (`{reason, file_lines}` from the server). */
+/**
+ * The label for an unverified reference (`{reason, file_lines}` from the server).
+ *
+ * A path that is not in the index but whose name resembles a declared
+ * package (`not_in_index` with `package`) keeps "not in the indexed
+ * snapshot" first: it may be invented, and the package is only a hint.
+ */
 export const referenceReasonLabel = (item) => {
   if (item?.reason === 'lines_outside_file' && Number(item.file_lines)) {
     return `the file exists but has only ${Number(item.file_lines)} lines`;
@@ -112,8 +118,21 @@ export const referenceReasonLabel = (item) => {
     const imported = item.imported_as && item.import_site ? `, imported as ${item.imported_as} at ${item.import_site}` : '';
     return `not in this repository: external package ${externalPackageLabel(item)}${imported}`;
   }
+  if (item?.reason === 'not_in_index' && item.package) {
+    const hint = item.imported_as && item.import_site
+      ? `the repository re-exports the external package ${externalPackageLabel(item)} as ${item.imported_as} at ${item.import_site}`
+      : `a declared external package has this name: ${externalPackageLabel(item)}`;
+    return `${REFERENCE_REASONS.not_in_index}; ${hint}`;
+  }
   return REFERENCE_REASONS[item?.reason] || 'not found in the indexed code';
 };
+
+/** The label for a code name not found in the indexed code (`{names, package}` from the server). */
+export const identifierIssueLabel = (item) => (
+  item?.package
+    ? `not found in the indexed code; it is called through the external package ${item.package}, whose source is not indexed`
+    : 'not found in the indexed code'
+);
 
 /** Where to open an external package's declaration: its manifest line, or null. */
 export const manifestReference = (item) => (

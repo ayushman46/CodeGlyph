@@ -116,5 +116,8 @@ test('unbackedPaths lists each file the answer names that is not in the index (r
     { text: 'lib/router/index.js', reason: 'external_dependency', package: 'router' },
   ];
   assert.deepEqual(unbackedPaths(references), ['lib/router.js', 'lib/static.js']);
+  // A missing path whose name only resembles a declared package is still unbacked.
+  assert.deepEqual(unbackedPaths([{ text: 'src/lib/stripe.ts', reason: 'not_in_index', package: 'stripe', package_hint: 'name' }]),
+    ['src/lib/stripe.ts']);
   assert.deepEqual(unbackedPaths(undefined), []);
 });
