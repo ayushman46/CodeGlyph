@@ -224,6 +224,25 @@ class ReexportTests(ImportFollowingStoreCase):
         self.assertIn("source/core/Ky.ts in this repository (not followed)", import_map["content"])
         self.assertIn("never with line 1", import_map["content"])
 
+    async def test_a_guessed_line_one_citation_says_where_the_class_really_is(self):
+        repo_id = await self.add_repo(KY_INDEX_LIKE)
+        chunks = await self.retrieve(repo_id, "What does source/index.ts load?")
+        _, shown = build_context_with_coverage(chunks)
+        shown = [chunk for chunk in shown if not chunk.get("file_path", "").startswith("source/errors/")]
+        answer = ("- `source/errors/KyError.ts:1` — `KyError`, the base class\n"
+                  "- `source/errors/TimeoutError.ts:L1` — TimeoutError\n")
+        _, references = await validate_answer_references(self.store, repo_id, answer, shown)
+        by_path = {item["file_path"]: item for item in references}
+        self.assertEqual(by_path["source/errors/KyError.ts"]["reason"], "range_outside_evidence")
+        self.assertEqual(by_path["source/errors/KyError.ts"]["declared_at"],
+                         {"name": "KyError", "line": _declaration(KY_INDEX_LIKE, "source/errors/KyError.ts", "export class")})
+        self.assertEqual(by_path["source/errors/TimeoutError.ts"]["declared_at"]["name"], "TimeoutError")
+        # A citation of the real declaration line gets no such note.
+        line = _declaration(KY_INDEX_LIKE, "source/errors/HTTPError.ts", "export class")
+        _, references = await validate_answer_references(
+            self.store, repo_id, f"`source/errors/HTTPError.ts:L{line}` — `HTTPError`", shown)
+        self.assertNotIn("declared_at", references[0])
+
     def test_a_group_of_names_in_the_question(self):
         question_name_group, group_match_score = retriever.question_name_group, retriever.group_match_score
         group = question_name_group("Where are the error classes it exports defined?")

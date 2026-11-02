@@ -154,6 +154,11 @@ export const externalPackageLabel = (item) => {
  * snapshot" first: it may be invented, and the package is only a hint.
  */
 export const referenceReasonLabel = (item) => {
+  if (item?.reason === 'range_outside_evidence' && item.declared_at?.name && Number(item.declared_at.line)) {
+    // The cited lines are wrong, not merely unshown: the name is declared elsewhere in that file.
+    return `wrong lines: ${item.declared_at.name} is declared at line ${Number(item.declared_at.line)} of this file, `
+      + 'and these lines were not part of this answer’s evidence';
+  }
   if (item?.reason === 'lines_outside_file' && Number(item.file_lines)) {
     return `the file exists but has only ${Number(item.file_lines)} lines`;
   }

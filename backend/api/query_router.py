@@ -1073,6 +1073,7 @@ async def validate_answer_references(
             last_line = line_counts.get(item["file_path"])
             if last_line and item["start_line"] and (item["end_line"] or item["start_line"]) > last_line:
                 item["reason"], item["file_lines"] = "lines_outside_file", last_line
+        await _note_declared_elsewhere(store, repo_id, answer, references, results, staging_prefix=staging_prefix)
     missing = [item for item in results if item["reason"] == "not_in_index"]
     for item in missing:
         # "`lib/router/index.js` is not in this repository": the answer itself
@@ -1090,6 +1091,53 @@ async def validate_answer_references(
         pieces.append(answer[cursor:])
         answer = "".join(pieces)
     return answer, results
+
+
+_ANSWER_NAME = re.compile(r"`([A-Za-z_$][\w$]*)(?:\(\))?`|(?<![\w$./`-])([A-Z][\w$]*[a-z][\w$]*)(?![\w$/.`])")
+DECLARED_ELSEWHERE_FILES = 8
+
+
+async def _note_declared_elsewhere(store, repo_id: str, answer: str, references: list[dict], results: list[dict], *,
+                                   staging_prefix: str | None = None) -> None:
+    """For a reference outside the evidence, the line the name it is given
+    for is really declared on (```KyError.ts:1`` — KyError` when the class is
+    on line 8): ``declared_at`` = ``{name, line}``. The answer's line around
+    the reference says which name; the file's stem breaks ties. Never raises."""
+    from retrieval.retriever import _declaration_line
+
+    pending: list[tuple[dict, list[str]]] = []
+    for reference, item in zip(references, results):
+        if item.get("reason") != "range_outside_evidence" or not item.get("file_path") or not item.get("start_line"):
+            continue
+        span_start, span_end = reference["span"]
+        line_start = answer.rfind("\n", 0, span_start) + 1
+        line_end = answer.find("\n", span_end)
+        text = answer[line_start: line_end if line_end >= 0 else len(answer)]
+        names = [first or second for first, second in _ANSWER_NAME.findall(text)]
+        stem = str(item["file_path"]).rsplit("/", 1)[-1].split(".", 1)[0]
+        names = sorted(dict.fromkeys(name for name in names if name and len(name) >= 3), key=lambda name: name != stem)
+        if names:
+            pending.append((item, names[:4]))
+    if not pending:
+        return
+    paths = list(dict.fromkeys(item["file_path"] for item, _ in pending))[:DECLARED_ELSEWHERE_FILES]
+    try:
+        files = await indexed_file_lines(store, repo_id, paths, staging_prefix=staging_prefix)
+    except Exception as error:
+        logger.debug("Declaration lookup for unbacked references unavailable (%s)", type(error).__name__)
+        return
+    for item, names in pending:
+        lines = files.get(item["file_path"]) or {}
+        if not lines:
+            continue
+        start, end = int(item["start_line"]), int(item.get("end_line") or item["start_line"])
+        for name in names:
+            declared = _declaration_line(lines, name)
+            if declared and not start <= declared <= end:
+                item["declared_at"] = {"name": name, "line": declared}
+                break
+            if declared:
+                break
 
 
 async def _label_external_dependencies(store, repo_id: str, references: list[dict], *,

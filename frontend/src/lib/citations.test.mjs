@@ -280,3 +280,18 @@ test('a manifest line opened from a package reference is labelled as the manifes
   assert.equal(retrievalMethodLabel('external_package'), 'External package');
   assert.equal(retrievalMethodLabel('something_new'), 'something_new');
 });
+
+test('a reference outside the evidence whose name is declared elsewhere says the lines are wrong (round 5)', () => {
+  const guessed = {
+    text: 'source/errors/KyError.ts:1', file_path: 'source/errors/KyError.ts', start_line: 1, end_line: 1, valid: false,
+    reason: 'range_outside_evidence', declared_at: { name: 'KyError', line: 8 },
+  };
+  assert.equal(referenceReasonLabel(guessed),
+    'wrong lines: KyError is declared at line 8 of this file, and these lines were not part of this answer’s evidence');
+  const resolved = resolveReference('source/errors/KyError.ts:1', { answerReferences: [guessed] });
+  assert.equal(resolved.status, 'outside_evidence');
+  assert.match(resolved.label, /^wrong lines: KyError is declared at line 8/);
+  // Without a declaration elsewhere the plain wording stays.
+  assert.equal(referenceReasonLabel({ ...guessed, declared_at: undefined }),
+    'exists in the index but was not part of this answer’s evidence');
+});
