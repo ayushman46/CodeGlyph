@@ -33,6 +33,11 @@ const METHOD_LABELS = {
   tooling_manifest: 'Project config',
 };
 
+/** A retrieval reason with its `code` spans (names, specifiers) set in monospace. */
+const ReasonText = ({ text }) => String(text).split(/`([^`\n]+)`/).map((part, index) => (
+  index % 2 ? <code key={index} className="font-mono text-[11px] text-ink-2">{part}</code> : part
+));
+
 const CitationRow = ({ citation, onOpen, active, muted }) => {
   const ref = useRef(null);
   useEffect(() => {
@@ -61,7 +66,7 @@ const CitationRow = ({ citation, onOpen, active, muted }) => {
           </div>
         )}
         {citation.retrieval_reasons?.[0] && (
-          <p className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-ink-3">{citation.retrieval_reasons[0]}</p>
+          <p className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-ink-3"><ReasonText text={citation.retrieval_reasons[0]} /></p>
         )}
       </div>
     </button>
