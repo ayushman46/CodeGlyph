@@ -902,6 +902,18 @@ async def validate_answer_references(
     for name in conflicting_names:
         import_targets.pop(name, None)
     intervals = _merged_intervals(evidence_chunks)
+    # Lines generated evidence vouches for: the manifest line of each package
+    # an import map resolved (`package.json:L35` for ``accepts``).
+    for chunk in evidence_chunks:
+        for path, numbers in (chunk.get("_evidence_lines") or {}).items():
+            for number in numbers or []:
+                try:
+                    line = int(number)
+                except (TypeError, ValueError):
+                    continue
+                intervals.setdefault(str(path), []).append((line, line))
+    for path in intervals:
+        intervals[path] = sorted(set(intervals[path]))
     evidence_paths = list(intervals)
     extra = [path for path in (extra_valid_paths or []) if path]
     unresolved: list[str] = []

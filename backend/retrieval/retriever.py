@@ -2873,6 +2873,21 @@ DECLARATION_END_GRACE_LINES = 20
 # "What does X import from ../utils?": one shorter definition per module.
 NAMED_MODULE_DEFINITION_SECTIONS = 9
 NAMED_MODULE_DEFINITION_LINES = 16
+# "Where are the error classes it exports defined?", every name of an import
+# statement the question names, the members of a module import: one short
+# window per name, up to a bound.
+MULTI_NAME_DEFINITION_SECTIONS = 12
+MULTI_NAME_DEFINITION_LINES = 12
+# "What does X import *for* authentication / *from* .exceptions?": the
+# question narrows the file's imports, so the rest stay in the import map.
+NARROWED_IMPORTS_PATTERN = re.compile(
+    r"\b(?:imports?|loads?|requires?|re-?exports?|exports?|pulls?\s+in|brings?\s+in)\s+(?:for|to|from|that|which)\b",
+    re.IGNORECASE,
+)
+# "... and from inside httpx": every local import is asked about.
+_ALL_LOCAL_IMPORTS = re.compile(r"\bfrom\s+(?:inside|within)\b", re.IGNORECASE)
+# "What does index.ts export?": its re-exports come before its imports.
+EXPORT_QUESTION_PATTERN = re.compile(r"\b(?:re-?)?exports?\b", re.IGNORECASE)
 MANIFEST_WINDOWS = 2
 MANIFEST_WINDOW_SPAN = 30
 PACKAGE_IMPORT_WINDOWS = 2
@@ -2911,13 +2926,115 @@ def concept_words(query: str) -> list[str]:
     return list(dict.fromkeys(words))[:4]
 
 
+# Short words and verbs of the question's grammar, never the name it asks
+# about: "what does lib/request.js use to parse Accept headers?" names no
+# ``use``, ``to``, ``parse`` or ``is`` binding even when the file has one.
+_FUNCTION_WORDS = frozenset({
+    "is", "to", "in", "on", "at", "of", "or", "as", "by", "it", "if", "be", "do", "an", "we", "me", "my", "so",
+    "no", "up", "us", "am", "for", "via", "per", "any", "all", "can", "its",
+})
+_VERB_POSITION = re.compile(r"\b(?:to|does|do|did|can|could|will|would|should|might|must|it|they)\s+([a-z]+)\b(?![\w$.(])")
+
+
 def _question_tokens(query: str) -> set[str]:
-    """Code-shaped words of a question, file paths removed (exact case)."""
+    """Code-shaped words of a question, file paths removed (exact case).
+
+    A lowercase word in a verb position ("does X *use*", "to *parse*") is a
+    word of the sentence, not a name, unless it also appears elsewhere in
+    the question as code (``parse()``, `` `parse` ``, ``url.parse``)."""
     text = _without_file_paths(strip_answer_instructions(query))
-    return {
-        token.strip("$") for token in _QUESTION_TOKEN.findall(text)
-        if len(token.strip("$")) >= 2 and token.lower() not in QUERY_STOPWORDS
-    }
+    tokens = [match for match in _QUESTION_TOKEN.finditer(text)]
+    verbs = {match.start(1) for match in _VERB_POSITION.finditer(text)}
+    kept: set[str] = set()
+    for match in tokens:
+        token = match.group(0).strip("$")
+        if len(token) < 2 or token.lower() in QUERY_STOPWORDS or token in _FUNCTION_WORDS:
+            continue
+        if match.start() in verbs:
+            continue
+        kept.add(token)
+    # A verb-position word that is also written as code elsewhere stays.
+    for match in tokens:
+        token = match.group(0).strip("$")
+        if match.start() in verbs and token not in kept and re.search(
+                rf"(?:`{re.escape(token)}`|(?<![\w$]){re.escape(token)}\s*\(|\.{re.escape(token)}\b)", text):
+            kept.add(token)
+    return kept
+
+
+# "the error classes it exports", "the parameter type classes core.py
+# imports", "which exceptions": a group of names, by the word they share.
+_GROUP_KINDS = {
+    "classes": (), "class": (), "types": (), "functions": (), "helpers": (), "hooks": ("hook",),
+    "exceptions": ("exception", "error"), "errors": ("error",), "constants": (), "decorators": ("decorator",),
+    "utilities": (), "methods": (), "guards": ("guard",), "validators": ("validator",), "handlers": ("handler",),
+    "adapters": ("adapter",), "transports": ("transport",), "middlewares": ("middleware",), "models": ("model",),
+}
+GROUP_PHRASE_PATTERN = re.compile(
+    r"\b((?:[A-Za-z][\w-]*\s+){0,2})(" + "|".join(sorted(_GROUP_KINDS, key=len, reverse=True)) + r")\b",
+    re.IGNORECASE,
+)
+_CLASS_KINDS = frozenset({"classes", "class", "types", "exceptions", "errors"})
+_GROUP_QUALIFIER_FILLER = frozenset({
+    "the", "a", "an", "all", "any", "every", "each", "its", "their", "his", "her", "our", "your", "those", "these",
+    "this", "that", "which", "what", "are", "is", "does", "do", "it", "they", "imports", "import", "imported",
+    "exports", "export", "exported", "uses", "use", "used", "defines", "defined", "other", "some", "of", "and",
+    "or", "many", "how", "where", "find", "list", "show", "me", "own", "local", "main",
+})
+
+
+def question_name_group(query: str) -> dict | None:
+    """``{"words": [...], "kind": ...}`` when a question asks about a group of
+    names ("error classes" -> words ``error``, kind ``classes``;
+    "parameter type classes" -> ``parameter``, ``type``), or None."""
+    text = _without_file_paths(strip_answer_instructions(query))
+    for match in GROUP_PHRASE_PATTERN.finditer(text):
+        kind = match.group(2).lower()
+        words = [word.lower() for word in match.group(1).split()]
+        while words and words[0] in _GROUP_QUALIFIER_FILLER:
+            words.pop(0)
+        words = [word for word in words if word not in _GROUP_QUALIFIER_FILLER and len(word) >= 3]
+        if words:
+            # The word right before the kind is the head ("type" of
+            # "parameter type classes").
+            return {"words": list(dict.fromkeys(words)), "heads": [words[-1]], "kind": kind}
+        if _GROUP_KINDS[kind]:
+            return {"words": list(_GROUP_KINDS[kind]), "heads": list(_GROUP_KINDS[kind]), "kind": kind}
+    return None
+
+
+def _name_words(name: str) -> list[str]:
+    """``BoolParamType`` -> bool, param, type; ``convert_type`` -> convert, type."""
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", str(name or "")))
+    return [word for word in re.split(r"[^A-Za-z0-9]+", spaced.lower()) if word]
+
+
+def _word_matches(word: str, wanted: str) -> bool:
+    """Same stem, or an abbreviation (``param`` for parameter, ``auth`` for authentication)."""
+    from retrieval import provenance
+
+    if provenance.word_stem(word) == provenance.word_stem(wanted):
+        return True
+    shorter, longer = sorted((word, wanted), key=len)
+    return len(shorter) >= 4 and longer.startswith(shorter)
+
+
+def group_match_score(name: str, group: dict | None) -> int:
+    """How many words of the group a name carries; 0 unless it carries the
+    group's head word (the last one: ``type`` of "parameter type classes")."""
+    if not group or not name or name in {"default", "*"}:
+        return 0
+    words = _name_words(name)
+    if not any(_word_matches(word, head) for word in words for head in group["heads"]):
+        return 0
+    # ``KyError`` is an error; ``BeforeErrorHook`` is a hook about errors.
+    last = any(_word_matches(words[-1], head) for head in group["heads"])
+    return sum(1 for wanted in group["words"] if any(_word_matches(word, wanted) for word in words)) + (2 if last else 0)
+
+
+def _type_like(name: str) -> bool:
+    """``ParamType``, ``HTTPError``: a class-shaped name, not a CONSTANT."""
+    return bool(re.match(r"^_?[A-Z]", name or "")) and not re.fullmatch(r"[A-Z0-9_]+", name or "")
 
 
 # "Where does X get its connection pool manager from?", "X imports something
@@ -3126,6 +3243,7 @@ class _ImportFollowing:
         self.tokens = _question_tokens(query)
         self.concepts = question_concepts(query)
         self.provenance_shape = bool(PROVENANCE_QUESTION_PATTERN.search(query))
+        self.group = question_name_group(query)
 
     async def edges(self, paths: list[str]) -> dict[str, list[Dict]]:
         placeholders = ",".join("?" for _ in paths)
@@ -3219,6 +3337,7 @@ def follows_imports(query: str, rows: list[Dict], actual_paths: list[str], unres
         return True
     tokens = _question_tokens(query)
     concepts = question_concepts(query)
+    group = question_name_group(query)
     for path in actual_paths:
         language = provenance.language_of(path)
         if not language:
@@ -3230,6 +3349,10 @@ def follows_imports(query: str, rows: list[Dict], actual_paths: list[str], unres
                     lines.setdefault(int(row.get("start_line") or 1) + offset, text)
         statements = provenance.import_statements(path, _numbered(lines))
         if any(local in tokens for statement in statements for local, _ in statement["bindings"]):
+            return True
+        # "the parameter type classes core.py imports": a group of imported names.
+        if group and any(group_match_score(local if local not in {"default", "*"} else imported, group)
+                         for statement in statements for local, imported in statement["bindings"]):
             return True
         # "... the connection pool manager ..." for ``PoolManager``, or the
         # question naming the module (``../utils``, ``content-disposition``).
@@ -3284,7 +3407,9 @@ async def import_following_evidence(
     # "What does A import from B?" names both files; only A's imports are followed.
     imported_by_named = {str(edge.get("target_file")) for source in paths for edge in edges.get(source, [])}
     sources = [path for path in paths if path not in imported_by_named] or paths[:1]
-    whole_file = bool(FILE_IMPORTS_QUESTION_PATTERN.search(query))
+    whole_file = bool(FILE_IMPORTS_QUESTION_PATTERN.search(query)) and (
+        not NARROWED_IMPORTS_PATTERN.search(query) or bool(_ALL_LOCAL_IMPORTS.search(query)))
+    exports_first = bool(EXPORT_QUESTION_PATTERN.search(query))
 
     plan: list[dict] = []
     externals: dict[str, dict] = {}       # package -> {dependency, sites, priority}
@@ -3338,17 +3463,25 @@ async def import_following_evidence(
                 # show, so it does not stand in for the file's other imports.
                 named_module = named_module or statement["kind"] != "package"
 
-        def want(priority: int, statement: Dict, imported: str, member: str | None = None, rank: int = 0) -> None:
+        def want(priority: int, statement: Dict, imported: str, member: str | None = None, rank: int = 0,
+                 local: str | None = None, wide: bool = False) -> None:
             if statement["kind"] == "local":
                 target, how = _binding_targets(statement, imported, statement["targets"])
                 name = member if how == "module" and member else (None if how in {"default", "module"} else imported)
                 if how == "default" and member:
                     how, name = "member", member
-                if how == "module" and not member and imported == "*":
+                python_module = bool(target) and target.endswith((".py", ".pyi")) and (
+                    imported != "*" or statement["text"].startswith("import "))
+                if how == "module" and not member and local and priority < 2 and python_module:
+                    # ``from . import types`` / ``import click.types as t``:
+                    # the module's names this file uses (``types.ParamType``).
+                    how, wide = "module_members", True
+                elif how == "module" and not member and imported == "*":
                     how = "star"
-                if target and (name or how in {"default", "star"}):
+                if target and (name or how in {"default", "star", "module_members"}):
                     plan.append({"priority": priority, "rank": rank, "order": len(plan), "statement": statement,
-                                 "target": target, "name": name, "how": how})
+                                 "target": target, "name": name, "how": how, "local": local, "wide": wide,
+                                 "requested": bool(statement.get("requested")) and priority == 0})
             elif statement.get("dependency"):
                 entry = externals.setdefault(statement["dependency"]["name"], {
                     "dependency": statement["dependency"], "sites": [], "priority": priority,
@@ -3362,13 +3495,26 @@ async def import_following_evidence(
         # (the first name of each such module first, so a question about
         # ``../utils`` sees one helper of every utils module). Then names the
         # question describes ("connection pool manager": ``PoolManager``).
+        group_kind_wants_types = bool(helper.group) and helper.group["kind"] in _CLASS_KINDS
         for statement in statements:
+            # A package named like the question's word ("Accept headers":
+            # ``accepts``) is what the question is about.
+            package_named = statement["kind"] == "package" and bool(statement.get("package")) and name_matches_concepts(
+                str(statement["package"]).rsplit("/", 1)[-1], helper.concepts, single_word=True)
             for position, (local, imported) in enumerate(statement["bindings"]):
+                name = local if local not in {"default", "*"} else imported
+                score = group_match_score(name, helper.group)
                 if local in helper.tokens or statement.get("requested"):
-                    want(0, statement, imported, rank=position if statement.get("requested") else 0)
-                elif any(name_matches_concepts(name, helper.concepts, single_word=helper.provenance_shape)
-                         for name in {local, imported} if name not in {"default", "*", ""}):
-                    want(1, statement, imported)
+                    want(0, statement, imported, rank=position if statement.get("requested") else 0, local=local)
+                elif score and statement["kind"] == "local" and (
+                        not group_kind_wants_types or _type_like(name)
+                        or _binding_targets(statement, imported, statement["targets"])[1] == "module"):
+                    # "the error classes it exports": every ``*Error`` it
+                    # re-exports, best matches first.
+                    want(1, statement, imported, rank=-score, local=local, wide=True)
+                elif package_named or any(name_matches_concepts(name, helper.concepts, single_word=helper.provenance_shape)
+                                          for name in {local, imported} if name not in {"default", "*", ""}):
+                    want(1, statement, imported, local=local)
             if statement.get("requested") and not statement["bindings"]:
                 want(0, statement, "default")
         # 2. Imports used inside a declaration the question names ("what does
@@ -3393,10 +3539,18 @@ async def import_following_evidence(
         # everything it imports, unless the question named the module.
         if (whole_file or _is_thin_entry(lines, statements)) and not named_module:
             for statement in statements:
+                # "What does index.ts export?": its re-exports first.
+                rank = 0 if exports_first and statement["reexport"] else 1 if exports_first else 0
                 if statement["bindings"]:
-                    want(2, statement, statement["bindings"][0][1])
+                    want(2, statement, statement["bindings"][0][1], rank=rank)
                 else:
-                    want(2, statement, "default")
+                    want(2, statement, "default", rank=rank)
+    # "Error classes": ``KyError`` (an error) rather than ``BeforeErrorHook``
+    # (a hook about errors) when names ending in the group's word exist.
+    grouped = [item for item in plan if item.get("wide") and item["how"] != "module_members" and item["priority"] == 1]
+    if any(-item["rank"] >= 3 for item in grouped):
+        dropped = {id(item) for item in grouped if -item["rank"] < 3}
+        plan = [item for item in plan if id(item) not in dropped]
     if resolved_requests:
         evidence_plan["missing_files"] = [path for path in evidence_plan.get("missing_files") or [] if path in unresolved]
         if not evidence_plan["missing_files"]:
@@ -3419,12 +3573,23 @@ async def import_following_evidence(
     # gets one short definition of each, up to a bound.
     named_modules = len({id(item["statement"]) for item in chosen if item["priority"] == 0 and item.get("rank", 0) == 0
                          and item["statement"].get("requested")})
-    section_cap = min(max(IMPORTED_DEFINITION_SECTIONS, named_modules), NAMED_MODULE_DEFINITION_SECTIONS)
-    window_lines = IMPORTED_DEFINITION_LINES if section_cap <= IMPORTED_DEFINITION_SECTIONS else NAMED_MODULE_DEFINITION_LINES
-    chosen = chosen[: section_cap * 2]
+    chosen = chosen[: MULTI_NAME_DEFINITION_SECTIONS * 2]
     manifests = list(dict.fromkeys(entry["dependency"]["manifest_path"] for entry in externals.values()))
     files = await helper.read([*(item["target"] for item in chosen), *manifests]) if (chosen or manifests) else {}
     chosen = _expand_star_imports(chosen, files, helper.tokens)
+    chosen = _expand_module_members(chosen, files, named_lines, helper.group, helper.tokens)
+    # A group of names ("the error classes it exports"), the members of a
+    # module import, or every name of the one or two modules the question
+    # names (``from .exceptions import (...)``) each get a short window.
+    wide = {(item["target"], item["name"]) for item in chosen if item.get("wide")}
+    requested = {(item["target"], item["name"]) for item in chosen if item.get("requested")}
+    if len({target for target, _ in requested}) <= 2:
+        wide |= requested
+    section_cap = min(max(IMPORTED_DEFINITION_SECTIONS, named_modules), NAMED_MODULE_DEFINITION_SECTIONS)
+    section_cap = min(max(section_cap, len(wide)), MULTI_NAME_DEFINITION_SECTIONS)
+    window_lines = (IMPORTED_DEFINITION_LINES if section_cap <= IMPORTED_DEFINITION_SECTIONS
+                    else NAMED_MODULE_DEFINITION_LINES if section_cap <= NAMED_MODULE_DEFINITION_SECTIONS
+                    else MULTI_NAME_DEFINITION_LINES)
 
     windows: list[Dict] = []
     reached: dict[int, list[str]] = {}
@@ -3523,6 +3688,40 @@ def _expand_star_imports(chosen: list[dict], files: dict[str, dict[int, str]], t
         names = _exported_names(item["target"], files.get(item["target"]) or {})
         names.sort(key=lambda name: name not in tokens)
         expanded.extend({**item, "name": name, "how": "member"} for name in names[:IMPORTED_DEFINITION_SECTIONS])
+    return expanded
+
+
+def _expand_module_members(chosen: list[dict], files: dict[str, dict[int, str]], named_lines: dict[str, dict[int, str]],
+                           group: dict | None, tokens: set[str]) -> list[dict]:
+    """Replace a module import (``from . import types``) by the module's
+    names the importing file uses (``types.ParamType``), those the question
+    names or describes first; a question about a group of classes keeps
+    class-shaped names. Names the module declares that match the group join
+    when the file uses fewer than three."""
+    from retrieval.code_search import file_outline
+
+    expanded: list[dict] = []
+    for item in chosen:
+        if item["how"] != "module_members":
+            expanded.append(item)
+            continue
+        lines = named_lines.get(item["statement"]["path"]) or {}
+        target_lines = files.get(item["target"]) or {}
+        if not lines or not target_lines or not item.get("local"):
+            continue
+        uses = _uses_in_lines(lines, min(lines), max(lines), {item["local"]: (item["statement"], "")})
+        members = [member for _, member, _ in uses if member]
+        members = [member for member in dict.fromkeys(members) if _declaration_line(target_lines, member)]
+        if group and len(members) < 3:
+            members.extend(entry["name"] for entry in file_outline("\n".join(_file_list(target_lines)), item["target"])
+                           if group_match_score(entry["name"], group) and entry["name"] not in members
+                           and "." not in entry["name"])
+        wants_types = bool(group) and group["kind"] in _CLASS_KINDS
+        if wants_types and any(_type_like(member) for member in members):
+            members = [member for member in members if _type_like(member)]
+        order = {member: position for position, member in enumerate(members)}
+        members.sort(key=lambda member: (member not in tokens, -group_match_score(member, group), order[member]))
+        expanded.extend({**item, "name": member, "how": "member"} for member in members[:MULTI_NAME_DEFINITION_SECTIONS])
     return expanded
 
 
@@ -3628,32 +3827,42 @@ def _import_map(paths: list[str], statements_by_path: dict[str, list[Dict]], rea
     lines: list[str] = []
     for request, target in requested.items():
         lines.append(f"`{request}` in the question is the import specifier that resolves to {target}.")
+    manifest_lines: dict[str, list[int]] = {}
     for path in paths:
         statements = statements_by_path.get(path) or []
         if not statements:
             continue
         lines.append(f"Imports of {path} (line: specifier -> where it comes from):")
+        lines.extend(_import_counts(path, statements))
         shown = 0
-        for statement in sorted(statements, key=lambda item: (id(item) not in (followed or set()), item["first_line"])):
+        for statement in sorted(statements, key=lambda item: (not reached.get(id(item)), id(item) not in (followed or set()),
+                                                             item["first_line"])):
             if shown >= IMPORT_MAP_LINES:
                 lines.append(f"... and {len(statements) - shown} more import statements.")
                 break
+            # Every name of an import the question is about; a few of the others.
+            limit = IMPORT_MAP_NAMES if id(statement) in (followed or set()) or statement.get("requested") else 6
+            bindings = statement["bindings"]
             names = ", ".join(
                 ("re-exported" if local == "default" else f"exported as {local}") if statement["reexport"] and local != "*"
                 else local if imported in {local, "default", "*", ""} else f"{imported} as {local}"
-                for local, imported in statement["bindings"][:6]
-            )
+                for local, imported in bindings[:limit]
+            ) + (f", and {len(bindings) - limit} more" if len(bindings) > limit else "")
             head = f"L{statement['first_line']} `{statement['specifier']}`" + (f" ({names})" if names else "")
             kind = statement.get("kind")
             if kind == "local":
                 where = f"{', '.join(statement['targets'][:2])} in this repository"
                 if reached.get(id(statement)):
-                    where += "; " + ", ".join(reached[id(statement)][:3])
+                    where += "; " + ", ".join(reached[id(statement)][:MULTI_NAME_DEFINITION_SECTIONS])
+                else:
+                    where += " (not followed)"
             elif kind == "builtin":
                 where = "Node.js built-in module" if provenance.language_of(path) == "js" else "Python standard library"
             elif kind == "package" and statement.get("dependency"):
                 where = (f"external package {provenance.describe_package(statement['dependency'])}; "
                          "its source is not in this repository")
+                dependency = statement["dependency"]
+                manifest_lines.setdefault(dependency["manifest_path"], []).append(int(dependency["manifest_line"]))
             elif kind == "package" and statement.get("workspace"):
                 where = (f"unresolved: workspace package {provenance.describe_package(statement['workspace'])} of this "
                          "repository; the import graph did not resolve it to a file")
@@ -3674,6 +3883,9 @@ def _import_map(paths: list[str], statements_by_path: dict[str, list[Dict]], rea
             shown += 1
     if not lines:
         return None
+    lines.append("An import marked (not followed) has no definition window here: cite its file only at lines a shown "
+                 "window of that file contains; otherwise name the file without a line number, never with line 1 or a "
+                 "guessed line.")
     # An answer may quote a specifier (`./core/Ky.js`): the reference check
     # resolves it to the file it imports instead of calling it invented.
     # ``./utils.js`` of two named files may be two different files: such a
@@ -3690,6 +3902,9 @@ def _import_map(paths: list[str], statements_by_path: dict[str, list[Dict]], rea
         specifiers.pop(key, None)
     return {
         "_import_specifiers": specifiers,
+        # The manifest line of each package this map names is checked
+        # evidence: citing `package.json:L35` for ``accepts`` is backed.
+        "_evidence_lines": {path: sorted(set(numbers)) for path, numbers in manifest_lines.items()},
         "id": f"import-map:{','.join(paths)}",
         "file_path": paths[0],
         "start_line": 1,
@@ -3703,6 +3918,38 @@ def _import_map(paths: list[str], statements_by_path: dict[str, list[Dict]], rea
         "_evidence_plan": evidence_plan,
         "_relevance_score": 1.0,
     }
+
+
+IMPORT_MAP_NAMES = 16
+
+
+def _import_counts(path: str, statements: list[Dict]) -> list[str]:
+    """Exact counts the answer can quote: the names imported from each module
+    the question names, and what the file re-exports."""
+    counts: list[str] = []
+    by_specifier: dict[str, list[Dict]] = {}
+    for statement in statements:
+        by_specifier.setdefault(statement["specifier"], []).append(statement)
+    for specifier, group in by_specifier.items():
+        group = [statement for statement in group if not statement["reexport"]]
+        names = list(dict.fromkeys(
+            imported if imported not in {"default", "*", ""} else local
+            for statement in group for local, imported in statement["bindings"]
+        ))
+        asked = any(statement.get("requested") for statement in group)
+        if names and asked:
+            where = ", ".join(f"L{statement['first_line']}" + (f"-L{statement['last_line']}"
+                              if statement["last_line"] > statement["first_line"] else "") for statement in group)
+            counts.append(f"Count: {path} imports exactly {len(names)} name{'s' if len(names) != 1 else ''} from "
+                          f"`{specifier}` ({len(group)} statement{'s' if len(group) != 1 else ''} at {where}): "
+                          + ", ".join(f"`{name}`" for name in names[:24]) + (" ..." if len(names) > 24 else ""))
+    reexports = [statement for statement in statements if statement["reexport"]]
+    if reexports:
+        names = [local for statement in reexports for local, _ in statement["bindings"] if local not in {"*"}]
+        stars = sum(1 for statement in reexports for local, _ in statement["bindings"] if local == "*")
+        counts.append(f"Count: {path} re-exports {len(names)} names from {len(reexports)} `export ... from` statements"
+                      + (f" plus everything of {stars} `export * from` statements" if stars else "") + ".")
+    return counts[:8]
 
 
 async def package_provenance_evidence(
@@ -3821,6 +4068,11 @@ async def package_provenance_evidence(
         "language": "text",
         "symbols": [],
         "content": "\n".join(notes),
+        "_evidence_lines": {
+            manifest: sorted({int(entry["dependency"]["manifest_line"]) for entry in externals.values()
+                              if not entry["hint"] and entry["dependency"]["manifest_path"] == manifest})
+            for manifest in {entry["dependency"]["manifest_path"] for entry in externals.values() if not entry["hint"]}
+        },
         "_synthetic": "package_provenance",
         "_retrieval_methods": ["external_package"],
         "_retrieval_reasons": ["Generated from the manifests and the import lines of the repository"],
