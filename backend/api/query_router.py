@@ -38,6 +38,7 @@ from api.repository_state import fetch_accessible_repository, repository_access_
 from config import ModelConfigurationError, get_editing_ticket_secret, query_request_limiter, settings
 from database import DatabaseConfigurationError, assert_turso_schema, explain_database_error, get_turso_store
 from ingest.cloner import RepositoryValidationError, parse_github_repository
+from retrieval import provenance
 from retrieval.code_search import find_symbols, indexed_file_lines, is_support_path
 from retrieval.retriever import (
     build_evidence_plan,
@@ -105,6 +106,25 @@ IMPACT_EVIDENCE_TEST_FUNCTIONS = 12
 # Test functions shown as citable windows (the rest are only listed).
 IMPACT_EVIDENCE_TEST_WINDOWS = 6
 IMPACT_GRAPH_WAIT_SECONDS = 5.0
+# A question that names a file follows its imports through the stored graph,
+# so a graph written by an older resolver is rebuilt first (bounded wait).
+IMPORT_GRAPH_WAIT_SECONDS = 5.0
+
+
+async def ensure_import_graph(store, repo: dict, question: str, workflow: str) -> dict | None:
+    """Rebuild an outdated import graph before a named-file question reads it.
+
+    A current graph costs one indexed lookup. When the rebuild takes longer
+    than the wait it finishes in the background and this answer uses the old
+    graph (so it may miss an import the new resolver finds).
+    """
+    if workflow == "editing" or not extract_requested_file_paths(question):
+        return None
+    try:
+        return await impact.ensure_current_graph(store, repo, wait_seconds=IMPORT_GRAPH_WAIT_SECONDS)
+    except Exception:
+        logger.warning("Import graph check failed for repository %s", repo.get("id"), exc_info=True)
+        return None
 
 
 def _impact_symbol_candidates(question: str) -> list[str]:
@@ -838,7 +858,10 @@ async def validate_answer_references(
     ``file_path`` is set, but the lines were not in this answer's evidence),
     "lines_outside_file" (the file has only ``file_lines`` lines),
     "ambiguous" (``candidates`` lists the files the name matches),
-    "not_in_index", or "lookup_failed".
+    "external_dependency" (not in the index, but the path names a package the
+    manifests declare: ``package``, ``version``, ``manifest_path``,
+    ``manifest_line`` and, when matched by an import, ``imported_as`` and
+    ``import_site``), "not_in_index", or "lookup_failed".
     """
     references = extract_answer_references(answer)
     if not references:
@@ -934,6 +957,9 @@ async def validate_answer_references(
             last_line = line_counts.get(item["file_path"])
             if last_line and item["start_line"] and (item["end_line"] or item["start_line"]) > last_line:
                 item["reason"], item["file_lines"] = "lines_outside_file", last_line
+    missing = [item for item in results if item["reason"] == "not_in_index"]
+    if missing and repo_id:
+        await _label_external_dependencies(store, repo_id, missing)
     if replacements:
         pieces, cursor = [], 0
         for (span_start, span_end), new_text in sorted(replacements, key=lambda item: item[0][0]):
@@ -943,6 +969,26 @@ async def validate_answer_references(
         pieces.append(answer[cursor:])
         answer = "".join(pieces)
     return answer, results
+
+
+async def _label_external_dependencies(store, repo_id: str, references: list[dict]) -> None:
+    """Relabel invented paths that name a declared package (``lib/router.js``
+    for the ``router`` package) as ``external_dependency``: the code exists,
+    but in that package, not in this repository. Never raises."""
+    paths = list(dict.fromkeys(re.sub(r":L?\d+(?:\s*[-\u2013]\s*L?\d+)?$", "", item["text"]).strip("`") for item in references))
+    try:
+        found, _ = await provenance.packages_for_paths(store, repo_id, paths[:20])
+    except Exception as error:
+        logger.debug("Package lookup for unindexed paths unavailable (%s)", type(error).__name__)
+        return
+    for item in references:
+        match = found.get(re.sub(r":L?\d+(?:\s*[-\u2013]\s*L?\d+)?$", "", item["text"]).strip("`"))
+        if not match:
+            continue
+        item["reason"] = "external_dependency"
+        item.update(provenance.package_reference(match["dependency"]))
+        if match.get("imported_as"):
+            item["imported_as"], item["import_site"] = match["imported_as"], match["site"]
 
 
 def rank_citations_by_answer(answer: str, citations: list[dict], references: list[dict] | None = None) -> list[dict]:
@@ -1328,6 +1374,7 @@ async def answer_events(store, repo: dict, req, user_id: str, *, stream: bool,
             await annotate_history_names(store, repo["id"], history)
         retrieval_query, boost_paths = build_retrieval_query(question, history)
         yield "stage", {"stage": "retrieving", "detail": "Searching the indexed code"}
+        await ensure_import_graph(store, repo, question, workflow)
         # Change impact (importers, affected tests, tests using the name) is
         # computed beside retrieval for an impact or go/no-go question.
         impact_task = asyncio.create_task(
@@ -1693,6 +1740,7 @@ async def continue_answer_events(store, repo: dict, req, user_id: str, *, stream
 _PLAN_KEYS_FROM_RETRIEVAL = (
     "follow_up_terms", "absent_terms", "ignored_file_like_terms", "missing_files", "strict_target_relaxed",
     "semantic_search", "directory_listing", "unretrieved_identifiers", "exact_search", "subclass_search", "docs_mentions",
+    "external_packages", "requested_imports",
 )
 
 

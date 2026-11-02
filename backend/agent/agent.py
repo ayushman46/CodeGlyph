@@ -132,6 +132,7 @@ Citations are the most important part of the answer:
 - Every line range you write must lie inside the lines shown for that file in the evidence. If the code you need (a definition, a caller, a test) is not in the evidence, name the file without a line range, or say it was not retrieved; never guess a range. Every reference is checked against the evidence and unverifiable ones are flagged to the user.
 - Copy the full path from the evidence header. Two files can share a name in different folders; never shorten or re-root a path.
 - Only state that A calls, triggers, or uses B when the evidence shows the call. Do not infer call chains from names.
+- Code of an external dependency (a package declared in package.json, pyproject.toml or requirements) is not in the index. When the evidence shows that something comes from such a package (a generated import map or package note labels it "external package"), say it comes from that package and cite its manifest line; never name a file path for that package's code.
 
 Questions can contain false premises. If the question assumes a technology, file, function, or behaviour that the evidence does not show (for example a message broker, a language, or a feature the code does not have), say plainly in the first sentence that the retrieved evidence does not show it, and do not describe it as present. You may then describe what the code does instead, with citations. When the user message lists terms that do not occur anywhere in the indexed code, treat any of them that name a technology, product, file, or feature as absent from the indexed code.
 
@@ -187,6 +188,20 @@ The selected workflow is **{plan.get('label', workflow)}**. Its focus is: {workf
         )
     if plan.get("missing_files"):
         notes.append("Requested files that are not in the index: " + ", ".join(map(str, plan["missing_files"][:5])) + ".")
+    packages = [item for item in plan.get("external_packages") or [] if isinstance(item, dict) and item.get("package")]
+    if packages:
+        notes.append(
+            "External packages in the evidence (their source is not in this repository): "
+            + "; ".join(
+                f"`{item['package']}`{' ' + str(item['version']) if item.get('version') else ''} declared at "
+                f"`{item['manifest_path']}:L{item['manifest_line']}`" for item in packages[:6]
+            )
+            + ". Say that code comes from the package and cite that manifest line; never name a path inside a package."
+        )
+    if plan.get("requested_imports"):
+        notes.append("Paths in the question that are import specifiers: " + "; ".join(
+            f"`{request}` resolves to `{target}`" for request, target in list(plan["requested_imports"].items())[:4]
+        ) + ".")
     if plan.get("directory_listing"):
         notes.append(
             f"The evidence starts with a generated listing of {plan['directory_listing']} from the repository file index. "

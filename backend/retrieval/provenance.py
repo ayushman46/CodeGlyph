@@ -1,0 +1,791 @@
+"""Where the modules a file imports come from.
+
+Every import of a file is one of: a file of this repository (the resolved
+import graph says which), an external package declared in a manifest
+(``package.json``, ``pyproject.toml``, ``requirements*.txt``, ``setup.cfg``,
+``setup.py``), a language built-in (``node:events``, ``os``), or none of
+these. Answers use this to follow an import one hop to the definition it
+loads, and to say that code living in a dependency comes from that package
+(with its manifest line) instead of naming an invented path for it.
+
+Everything here reads the indexed text; nothing is downloaded or installed,
+so a dependency's own source is never available, only where it is declared
+and where this repository imports it.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import posixpath
+import re
+import sys
+import time
+
+from ingest.dependencies import triple_quote_state
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Manifests
+# ---------------------------------------------------------------------------
+
+_MANIFEST_NAMES = frozenset({"package.json", "pyproject.toml", "setup.cfg", "setup.py"})
+_REQUIREMENTS_NAME = re.compile(r"^requirements[\w.-]*\.txt$", re.IGNORECASE)
+# Manifests read for one repository: the root ones first, then the shallowest.
+MAX_MANIFESTS = 12
+# Folders whose manifests describe fixtures or vendored code, not the project.
+_IGNORED_MANIFEST_DIRS = frozenset({"node_modules", "fixtures", "__fixtures__", "vendor", "third_party", ".git"})
+
+_JSON_SECTIONS = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
+_JSON_SECTION_START = re.compile(r'^\s*"(' + "|".join(_JSON_SECTIONS) + r')"\s*:\s*\{')
+_JSON_ENTRY = re.compile(r'"((?:@[^"/\s]+/)?[^"/\s@][^"/\s]*)"\s*:\s*"([^"]*)"')
+_TOML_TABLE = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$")
+_TOML_ARRAY_KEY = re.compile(r"^\s*([\w.\"'-]+)\s*=\s*\[")
+_TOML_KEY_VALUE = re.compile(r"^\s*([A-Za-z0-9][\w.-]*)\s*=\s*(.+?)\s*$")
+_QUOTED = re.compile(r"\"([^\"]*)\"|'([^']*)'")
+_REQUIREMENT = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*([^;#]*)")
+_SETUP_LIST_START = re.compile(r"\b(install_requires|requires|tests_require|extras_require)\s*=\s*[\[{]")
+
+# Distribution names whose import name differs (``pip install pyyaml`` is
+# ``import yaml``). Otherwise the import name is the normalised name with
+# ``-`` as ``_``.
+_PYTHON_IMPORT_ALIASES = {
+    "pyyaml": ("yaml",), "beautifulsoup4": ("bs4",), "pillow": ("PIL",), "scikit-learn": ("sklearn",),
+    "python-dateutil": ("dateutil",), "opencv-python": ("cv2",), "opencv-python-headless": ("cv2",),
+    "attrs": ("attr", "attrs"), "protobuf": ("google",), "pyjwt": ("jwt",), "python-dotenv": ("dotenv",),
+    "msgpack-python": ("msgpack",), "psycopg2-binary": ("psycopg2",), "psycopg-binary": ("psycopg",),
+    "pyopenssl": ("OpenSSL",), "pysocks": ("socks",), "setuptools": ("setuptools", "pkg_resources"),
+    "python-multipart": ("multipart",), "pycryptodome": ("Crypto",), "google-cloud-storage": ("google",),
+    "markdown": ("markdown",), "typing-extensions": ("typing_extensions",), "importlib-metadata": ("importlib_metadata",),
+}
+
+
+def is_manifest_path(path: str) -> bool:
+    """Whether ``path`` is a dependency manifest this module reads."""
+    parts = str(path or "").split("/")
+    if any(part in _IGNORED_MANIFEST_DIRS for part in parts[:-1]):
+        return False
+    name = parts[-1]
+    return name in _MANIFEST_NAMES or bool(_REQUIREMENTS_NAME.match(name))
+
+
+def normalise_python_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", str(name)).lower()
+
+
+def python_import_names(distribution: str) -> tuple[str, ...]:
+    """The top-level module names a Python distribution is imported as."""
+    normalised = normalise_python_name(distribution)
+    names = list(_PYTHON_IMPORT_ALIASES.get(normalised, ()))
+    names.append(normalised.replace("-", "_"))
+    if normalised.startswith("python-"):
+        names.append(normalised[len("python-"):].replace("-", "_"))
+    return tuple(dict.fromkeys(names))
+
+
+def _dependency(name: str, version: str, path: str, line: int, section: str, ecosystem: str) -> dict:
+    return {
+        "name": name, "version": version.strip().strip(",").strip() or None, "manifest_path": path,
+        "manifest_line": line, "section": section, "ecosystem": ecosystem,
+    }
+
+
+def _requirement(text: str) -> tuple[str, str] | None:
+    text = text.strip()
+    if not text or text.startswith(("#", "-", ".", "/")) or "://" in text or text.startswith("git+"):
+        return None
+    match = _REQUIREMENT.match(text)
+    if not match:
+        return None
+    return match.group(1), match.group(2).strip()
+
+
+def _package_json_dependencies(path: str, lines: list[str]) -> list[dict]:
+    found: list[dict] = []
+    section: str | None = None
+    for number, line in enumerate(lines, 1):
+        if section is None:
+            start = _JSON_SECTION_START.match(line)
+            if not start:
+                continue
+            section = start.group(1)
+            line = line[start.end():]
+        closing = line.find("}")
+        body = line if closing < 0 else line[:closing]
+        for name, version in _JSON_ENTRY.findall(body):
+            found.append(_dependency(name, version, path, number, section, "npm"))
+        if closing >= 0:
+            section = None
+    return found
+
+
+def _quoted_requirements(text: str) -> list[tuple[str, str]]:
+    found = []
+    for match in _QUOTED.finditer(text):
+        requirement = _requirement(match.group(1) if match.group(1) is not None else match.group(2))
+        if requirement:
+            found.append(requirement)
+    return found
+
+
+def _outside_quotes(text: str) -> str:
+    return _QUOTED.sub("", text.split("#", 1)[0])
+
+
+def _pyproject_dependencies(path: str, lines: list[str]) -> list[dict]:
+    found: list[dict] = []
+    table = ""
+    array: str | None = None
+    for number, line in enumerate(lines, 1):
+        if array is not None:
+            for name, version in _quoted_requirements(line.split("#", 1)[0]):
+                found.append(_dependency(name, version, path, number, array, "python"))
+            if "]" in _outside_quotes(line):
+                array = None
+            continue
+        header = _TOML_TABLE.match(line)
+        if header:
+            table = header.group(1).strip().strip("\"'")
+            continue
+        array_key = _TOML_ARRAY_KEY.match(line)
+        key = array_key.group(1).strip("\"'") if array_key else None
+        section = None
+        if key is not None:
+            if table == "project" and key == "dependencies":
+                section = "dependencies"
+            elif table == "project.optional-dependencies":
+                section = f"optional-dependencies.{key}"
+            elif table == "dependency-groups":
+                section = f"dependency-groups.{key}"
+        if section is not None:
+            rest = line[array_key.end():]
+            for name, version in _quoted_requirements(rest.split("#", 1)[0]):
+                found.append(_dependency(name, version, path, number, section, "python"))
+            if "]" not in _outside_quotes(rest):
+                array = section
+            continue
+        if table.startswith("tool.poetry") and table.endswith(("dependencies", "dev-dependencies")):
+            pair = _TOML_KEY_VALUE.match(line)
+            if pair and pair.group(1).lower() != "python":
+                value = pair.group(2)
+                quoted = _QUOTED.search(value)
+                version = (quoted.group(1) or quoted.group(2) or "") if quoted else value
+                found.append(_dependency(pair.group(1), version, path, number, table.rsplit(".", 1)[-1], "python"))
+    return found
+
+
+def _requirements_dependencies(path: str, lines: list[str]) -> list[dict]:
+    found = []
+    for number, line in enumerate(lines, 1):
+        requirement = _requirement(line.split(" #", 1)[0])
+        if requirement:
+            found.append(_dependency(*requirement, path, number, "requirements", "python"))
+    return found
+
+
+def _setup_cfg_dependencies(path: str, lines: list[str]) -> list[dict]:
+    found = []
+    table, key = "", None
+    for number, line in enumerate(lines, 1):
+        header = _TOML_TABLE.match(line)
+        if header:
+            table, key = header.group(1).strip(), None
+            continue
+        if not line.strip() or line.lstrip().startswith(("#", ";")):
+            continue
+        if line[:1] in " \t" and key:
+            requirement = _requirement(line)
+            if requirement:
+                found.append(_dependency(*requirement, path, number, key, "python"))
+            continue
+        pair = re.match(r"^\s*([\w.-]+)\s*=\s*(.*)$", line)
+        key = None
+        if not pair:
+            continue
+        if (table == "options" and pair.group(1) in {"install_requires", "tests_require"}) or table == "options.extras_require":
+            key = pair.group(1)
+            requirement = _requirement(pair.group(2))
+            if requirement:
+                found.append(_dependency(*requirement, path, number, key, "python"))
+    return found
+
+
+def _setup_py_dependencies(path: str, lines: list[str]) -> list[dict]:
+    found = []
+    section: str | None = None
+    depth = 0
+    for number, line in enumerate(lines, 1):
+        code = line.split("#", 1)[0]
+        if section is None:
+            start = _SETUP_LIST_START.search(code)
+            if not start:
+                continue
+            section = start.group(1)
+            code = code[start.end() - 1:]
+            depth = 0
+        for name, version in _quoted_requirements(code):
+            found.append(_dependency(name, version, path, number, section, "python"))
+        outside = _outside_quotes(code)
+        depth += outside.count("[") + outside.count("{") - outside.count("]") - outside.count("}")
+        if depth <= 0:
+            section = None
+    return found
+
+
+def parse_manifest(path: str, text: str) -> list[dict]:
+    """Declared dependencies of one manifest, each with its 1-based line.
+
+    Returns ``{name, version, manifest_path, manifest_line, section,
+    ecosystem}`` (``npm`` or ``python``). Line-oriented on purpose: the line
+    is what an answer cites, and a manifest that does not parse as a whole
+    (a trailing comma, a template) still yields the lines that do.
+    """
+    lines = str(text or "").split("\n")
+    name = posixpath.basename(path)
+    try:
+        if name == "package.json":
+            return _package_json_dependencies(path, lines)
+        if name == "pyproject.toml":
+            return _pyproject_dependencies(path, lines)
+        if name == "setup.cfg":
+            return _setup_cfg_dependencies(path, lines)
+        if name == "setup.py":
+            return _setup_py_dependencies(path, lines)
+        if _REQUIREMENTS_NAME.match(name):
+            return _requirements_dependencies(path, lines)
+    except Exception:  # A malformed manifest never breaks an answer.
+        logger.debug("Manifest %s could not be read", path, exc_info=True)
+    return []
+
+
+# ---------------------------------------------------------------------------
+# Import statements
+# ---------------------------------------------------------------------------
+
+JS_EXTENSIONS = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte", ".astro"})
+PYTHON_EXTENSIONS = frozenset({".py", ".pyi"})
+NODE_BUILTINS = frozenset({
+    "assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto", "dgram",
+    "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2", "https", "inspector", "module", "net",
+    "os", "path", "perf_hooks", "process", "punycode", "querystring", "readline", "repl", "stream", "string_decoder",
+    "sys", "timers", "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib",
+    "test", "sqlite",
+})
+PYTHON_STDLIB = frozenset(getattr(sys, "stdlib_module_names", ())) | {"__future__"}
+
+_IDENT = r"[A-Za-z_$][\w$]*"
+_JS_FROM = re.compile(r"""\bfrom\s*['"]([^'"\n]+)['"]""")
+_JS_STATEMENT_START = re.compile(r"^\s*(?:import|export)\b")
+# The first line of ``import {`` / ``import X, {`` / ``export {`` whose names
+# continue on the next lines (not ``export function f() {``).
+_JS_OPEN_BRACES = re.compile(r"^\s*(?:import\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?|export\s+(?:type\s+)?)\{[^}]*$")
+_JS_SIDE_EFFECT = re.compile(r"""^\s*import\s*['"]([^'"\n]+)['"]""")
+_JS_REQUIRE = re.compile(r"""\brequire\(\s*['"]([^'"\n]+)['"]\s*\)""")
+_JS_DYNAMIC = re.compile(r"""\bimport\(\s*['"]([^'"\n]+)['"]\s*\)""")
+_JS_REQUIRE_BINDING = re.compile(
+    rf"(?:\b(?:const|let|var|import)\s+(?P<name>{_IDENT})|\b(?:const|let|var)\s*\{{(?P<destructure>[^}}]*)\}}"
+    rf"|(?P<target>{_IDENT}(?:\.{_IDENT})*))\s*=\s*(?:{_IDENT}(?:\.{_IDENT})*\s*=\s*)*$"
+)
+_PY_FROM = re.compile(r"^\s*from\s+(\.+[\w.]*|[A-Za-z_][\w.]*)\s+import\s+(.*)$")
+_PY_IMPORT = re.compile(r"^\s*import\s+([A-Za-z_][\w.]*(?:\s+as\s+\w+)?(?:\s*,\s*[A-Za-z_][\w.]*(?:\s+as\s+\w+)?)*)\s*(?:#.*)?$")
+_TRIPLE_QUOTES = ('"""', "'''")
+
+
+def language_of(path: str) -> str | None:
+    extension = posixpath.splitext(str(path or ""))[1].lower()
+    if extension in JS_EXTENSIONS:
+        return "js"
+    if extension in PYTHON_EXTENSIONS:
+        return "python"
+    return None
+
+
+def _js_clause_bindings(clause: str, *, exporting: bool = False) -> list[tuple[str, str]]:
+    """``(local name, imported name)`` from ``X, {A, B as C}`` / ``* as NS``.
+
+    The imported name is ``default`` for a default import and ``*`` for a
+    namespace. For ``export {A as B} from`` the local name is the exported one.
+    """
+    clause = re.sub(r"^\s*type\s+(?=[\w{*])", "", clause.strip())
+    bindings: list[tuple[str, str]] = []
+    braces = re.search(r"\{([^}]*)\}", clause)
+    if braces:
+        for item in braces.group(1).split(","):
+            words = re.sub(r"^\s*type\s+", "", item).split()
+            if not words:
+                continue
+            if len(words) >= 3 and words[1] == "as":
+                bindings.append((words[2], words[0]))
+            elif re.fullmatch(_IDENT, words[0]):
+                bindings.append((words[0], words[0]))
+        clause = clause[: braces.start()] + clause[braces.end():]
+    namespace = re.search(rf"\*\s*as\s+({_IDENT})", clause)
+    if namespace:
+        bindings.append((namespace.group(1), "*"))
+        clause = clause[: namespace.start()] + clause[namespace.end():]
+    elif exporting and "*" in clause:
+        bindings.append(("*", "*"))
+    default = re.match(rf"^\s*({_IDENT})\s*(?:,|$)", clause)
+    if default and not exporting:
+        bindings.append((default.group(1), "default"))
+    return bindings
+
+
+def _require_bindings(prefix: str, suffix: str) -> tuple[list[tuple[str, str]], bool]:
+    """Bindings of one ``require(...)`` from the text around it.
+
+    ``var X = require('p')`` binds X to the module, ``var m = require('p').m``
+    binds m to its member, ``const {a, b: c} = require('p')`` destructures,
+    and ``exports.static = require('p')`` / ``module.exports = require('p')``
+    re-export it (the second flag).
+    """
+    member = re.match(rf"^\s*\.\s*({_IDENT})", suffix)
+    imported = member.group(1) if member else "default"
+    match = _JS_REQUIRE_BINDING.search(prefix.rstrip())
+    if not match:
+        return [], False
+    if match.group("name"):
+        return [(match.group("name"), imported)], False
+    if match.group("destructure") is not None:
+        bindings = []
+        for item in match.group("destructure").split(","):
+            parts = [part.strip() for part in item.split(":")]
+            if parts and re.fullmatch(_IDENT, parts[0]):
+                local = parts[1] if len(parts) > 1 and re.fullmatch(_IDENT, parts[1]) else parts[0]
+                bindings.append((local, parts[0]))
+        return bindings, False
+    target = match.group("target")
+    if target in {"module.exports", "exports"}:
+        return [("default", imported)], True
+    if target.startswith(("module.exports.", "exports.")):
+        return [(target.rsplit(".", 1)[-1], imported)], True
+    return [(target.rsplit(".", 1)[-1], imported)], False
+
+
+def _js_statements(numbered: list[tuple[int, str]]) -> list[dict]:
+    statements: list[dict] = []
+    in_comment = False
+    index = 0
+    while index < len(numbered):
+        number, line = numbered[index]
+        index += 1
+        stripped = line.strip()
+        if in_comment:
+            in_comment = "*/" not in stripped
+            continue
+        if stripped.startswith("/*") and "*/" not in stripped[2:]:
+            in_comment = True
+            continue
+        if not stripped or stripped.startswith(("//", "*", "/*")) or len(line) > 2000:
+            continue
+        if _JS_STATEMENT_START.match(line):
+            side_effect = _JS_SIDE_EFFECT.match(line)
+            if side_effect:
+                statements.append({"first_line": number, "last_line": number, "specifier": side_effect.group(1),
+                                   "bindings": [], "reexport": False, "text": stripped})
+                continue
+            text, last = line, number
+            # ``import {\n  a,\n  b,\n} from './x'`` ends at its ``from`` line.
+            if not _JS_FROM.search(text) and _JS_OPEN_BRACES.match(text):
+                for extra in range(index, min(len(numbered), index + 60)):
+                    text += " " + numbered[extra][1].strip()
+                    last = numbered[extra][0]
+                    if _JS_FROM.search(numbered[extra][1]) or ";" in numbered[extra][1]:
+                        index = extra + 1
+                        break
+            source = _JS_FROM.search(text)
+            if source:
+                head = re.match(r"^\s*(import|export)\b(.*?)\bfrom\s*['\"]", text)
+                exporting = bool(head) and head.group(1) == "export"
+                clause = head.group(2) if head else ""
+                statements.append({
+                    "first_line": number, "last_line": last, "specifier": source.group(1),
+                    "bindings": _js_clause_bindings(clause, exporting=exporting), "reexport": exporting,
+                    "text": " ".join(text.split()),
+                })
+                continue
+        for pattern in (_JS_REQUIRE, _JS_DYNAMIC):
+            for match in pattern.finditer(line):
+                bindings, reexport = (
+                    _require_bindings(line[: match.start()], line[match.end():]) if pattern is _JS_REQUIRE else ([], False)
+                )
+                statements.append({"first_line": number, "last_line": number, "specifier": match.group(1),
+                                   "bindings": bindings, "reexport": reexport, "text": stripped})
+    return statements
+
+
+def _python_names(text: str) -> list[tuple[str, str]]:
+    text = text.split("#", 1)[0].replace("(", " ").replace(")", " ").replace("\\", " ")
+    names = []
+    for item in text.split(","):
+        words = item.split()
+        if not words:
+            continue
+        if words[0] == "*":
+            names.append(("*", "*"))
+        elif re.fullmatch(r"[A-Za-z_]\w*", words[0]):
+            local = words[2] if len(words) >= 3 and words[1] == "as" else words[0]
+            names.append((local, words[0]))
+    return names
+
+
+def _python_statements(numbered: list[tuple[int, str]]) -> list[dict]:
+    statements: list[dict] = []
+    open_quote: str | None = None
+    index = 0
+    while index < len(numbered):
+        number, line = numbered[index]
+        index += 1
+        if open_quote is None and "import" in line:
+            from_match = _PY_FROM.match(line)
+            if from_match:
+                names_text, last = from_match.group(2), number
+                # ``from x import (\n a,\n b,\n)`` and backslash continuations.
+                while (names_text.count("(") > names_text.count(")") or names_text.rstrip().endswith("\\")) \
+                        and index < len(numbered) and last - number < 80:
+                    names_text += " " + numbered[index][1]
+                    last = numbered[index][0]
+                    index += 1
+                statements.append({
+                    "first_line": number, "last_line": last, "specifier": from_match.group(1),
+                    "bindings": _python_names(names_text), "reexport": False,
+                    "text": " ".join(f"from {from_match.group(1)} import {names_text}".split()),
+                })
+                continue
+            import_match = _PY_IMPORT.match(line)
+            if import_match:
+                for item in import_match.group(1).split(","):
+                    words = item.split()
+                    if not words:
+                        continue
+                    module = words[0]
+                    local = words[2] if len(words) >= 3 and words[1] == "as" else module.split(".", 1)[0]
+                    statements.append({
+                        "first_line": number, "last_line": number, "specifier": module,
+                        "bindings": [(local, "*" if len(words) >= 3 else "")], "reexport": False,
+                        "text": line.strip(),
+                    })
+                continue
+        if '"""' in line or "'''" in line:
+            open_quote = triple_quote_state(line, open_quote)
+    return statements
+
+
+def import_statements(path: str, numbered: list[tuple[int, str]]) -> list[dict]:
+    """The import statements of a file, in line order.
+
+    ``numbered`` is ``[(line number, text)]``. Each statement is
+    ``{first_line, last_line, specifier, bindings, reexport, text}`` where
+    ``bindings`` lists ``(local name, imported name)``: the imported name is
+    ``default`` (a default import), ``*`` (a namespace or ``import x as y``),
+    ``""`` (``import x.y``: the top package), or the member's own name.
+    Docstrings and block comments are skipped, so usage examples are not
+    imports.
+    """
+    language = language_of(path)
+    if language == "js":
+        return _js_statements(numbered)
+    if language == "python":
+        return _python_statements(numbered)
+    return []
+
+
+def js_package_name(specifier: str) -> str | None:
+    """``router`` for ``router``, ``@scope/pkg`` for ``@scope/pkg/sub``; None for a relative, URL or alias path."""
+    text = str(specifier or "").strip()
+    if not text or text.startswith((".", "/", "~", "#", "http:", "https:", "data:", "file:")):
+        return None
+    parts = text.split("/")
+    if text.startswith("@"):
+        return "/".join(parts[:2]) if len(parts) >= 2 and parts[1] else None
+    return parts[0]
+
+
+def classify_specifier(path: str, specifier: str) -> tuple[str, str | None]:
+    """``(kind, package)`` of a specifier no graph edge resolved.
+
+    ``kind`` is ``relative`` (a local path the index does not have),
+    ``builtin`` (a Node.js core module or the Python standard library) or
+    ``package`` (a bare name, checked against the manifests by the caller).
+    """
+    language = language_of(path)
+    text = str(specifier or "")
+    if language == "python":
+        if text.startswith("."):
+            return "relative", None
+        top = text.split(".", 1)[0]
+        return ("builtin", top) if top in PYTHON_STDLIB else ("package", top)
+    if text.startswith("node:"):
+        return "builtin", text
+    package = js_package_name(text)
+    if package is None:
+        return "relative", None
+    if package in NODE_BUILTINS:
+        return "builtin", package
+    return "package", package
+
+
+# ---------------------------------------------------------------------------
+# The declared dependencies of a repository (cached briefly)
+# ---------------------------------------------------------------------------
+
+_INDEX_TTL_SECONDS = 120.0
+_INDEX_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+
+
+def invalidate(repo_id: str) -> None:
+    for key in [key for key in _INDEX_CACHE if key[0] == repo_id]:
+        _INDEX_CACHE.pop(key, None)
+
+
+def _manifest_rank(path: str) -> tuple:
+    depth = path.count("/")
+    noisy = bool(re.search(r"(?:^|/)(?:examples?|tests?|docs?|benchmarks?|fixtures?)/", path))
+    return noisy, depth, posixpath.basename(path) != "package.json" and posixpath.basename(path) != "pyproject.toml", path
+
+
+async def dependency_index(store, repo_id: str, *, staging_prefix: str | None = None) -> dict:
+    """Declared dependencies of a repository, from its indexed manifests.
+
+    Returns ``{"manifests": [paths], "npm": {name: [dependency]},
+    "python": {import name (lowercase): [dependency]}}``. Cached for two
+    minutes per repository (indexing invalidates it).
+    """
+    key = (repo_id, staging_prefix or "")
+    cached = _INDEX_CACHE.get(key)
+    now = time.monotonic()
+    if cached and now - cached[0] < _INDEX_TTL_SECONDS:
+        return cached[1]
+    stage_sql, stage_args = ("", []) if not staging_prefix else (" AND id NOT LIKE ?", [f"{staging_prefix}%"])
+    likes = ["%package.json", "%pyproject.toml", "%setup.cfg", "%setup.py", "%requirements%.txt"]
+    rows = await store.fetch_all(
+        f"SELECT DISTINCT file_path FROM chunks WHERE repo_id = ? AND ({' OR '.join('file_path LIKE ?' for _ in likes)})"
+        f"{stage_sql} LIMIT 400",
+        [repo_id, *likes, *stage_args],
+    )
+    manifests = sorted(
+        (str(row.get("file_path") or "") for row in rows if is_manifest_path(str(row.get("file_path") or ""))),
+        key=_manifest_rank,
+    )[:MAX_MANIFESTS]
+    index: dict = {"manifests": manifests, "npm": {}, "python": {}}
+    if manifests:
+        from retrieval.code_search import indexed_file_lines
+
+        files = await indexed_file_lines(store, repo_id, manifests, staging_prefix=staging_prefix)
+        for path in manifests:
+            lines = files.get(path) or {}
+            if not lines:
+                continue
+            text = "\n".join(lines.get(number, "") for number in range(1, max(lines) + 1))
+            for dependency in parse_manifest(path, text):
+                if dependency["ecosystem"] == "npm":
+                    index["npm"].setdefault(dependency["name"], []).append(dependency)
+                else:
+                    for name in python_import_names(dependency["name"]):
+                        index["python"].setdefault(name.lower(), []).append(dependency)
+    _INDEX_CACHE[key] = (now, index)
+    if len(_INDEX_CACHE) > 256:
+        oldest = min(_INDEX_CACHE, key=lambda item: _INDEX_CACHE[item][0])
+        _INDEX_CACHE.pop(oldest, None)
+    return index
+
+
+def declared_package(index: dict, ecosystem: str, name: str, near_path: str | None = None) -> dict | None:
+    """The manifest entry declaring ``name``: the manifest nearest ``near_path`` first, then the root."""
+    entries = (index.get(ecosystem) or {}).get(name if ecosystem == "npm" else str(name).lower()) or []
+    if not entries:
+        return None
+    directory = posixpath.dirname(near_path or "")
+
+    def distance(entry: dict) -> tuple:
+        manifest_dir = posixpath.dirname(entry["manifest_path"])
+        inside = not manifest_dir or directory == manifest_dir or directory.startswith(manifest_dir + "/")
+        runtime = entry["section"] in {"dependencies", "requirements", "install_requires", "peerDependencies"}
+        return (not inside, -len(manifest_dir) if inside else len(manifest_dir), not runtime, entry["manifest_line"])
+    return sorted(entries, key=distance)[0]
+
+
+def all_packages(index: dict) -> list[tuple[str, dict]]:
+    """``(import name, dependency)`` for every declared package, once each."""
+    found: dict[tuple[str, str], dict] = {}
+    for ecosystem in ("npm", "python"):
+        for name, entries in (index.get(ecosystem) or {}).items():
+            if entries:
+                found.setdefault((ecosystem, name), declared_package(index, ecosystem, name) or entries[0])
+    return [(name, entry) for (_, name), entry in found.items()]
+
+
+def describe_package(dependency: dict) -> str:
+    """``router ^2.2.0 (package.json:57)``."""
+    version = f" {dependency['version']}" if dependency.get("version") else ""
+    return f"{dependency['name']}{version} ({dependency['manifest_path']}:{dependency['manifest_line']})"
+
+
+def package_reference(dependency: dict) -> dict:
+    """The fields an answer reference or import map carries for a package."""
+    return {
+        "package": dependency["name"], "version": dependency.get("version"), "ecosystem": dependency.get("ecosystem"),
+        "manifest_path": dependency["manifest_path"], "manifest_line": dependency["manifest_line"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Where a repository imports a package
+# ---------------------------------------------------------------------------
+
+_FTS_WORD = re.compile(r"[^\W_]+")
+MAX_IMPORT_SCAN_ROWS = 300
+
+
+def _import_phrases(ecosystem: str, name: str) -> list[str]:
+    tokens = " ".join(_FTS_WORD.findall(name.lower()))
+    if not tokens:
+        return []
+    if ecosystem == "npm":
+        return [f"require {tokens}", f"from {tokens}", f"import {tokens}"]
+    return [f"import {tokens}", f"from {tokens}"]
+
+
+def _package_of_statement(path: str, statement: dict) -> tuple[str, str] | None:
+    kind, package = classify_specifier(path, statement["specifier"])
+    if kind != "package" or not package:
+        return None
+    return ("npm" if language_of(path) == "js" else "python"), (package if language_of(path) == "js" else package.lower())
+
+
+async def package_import_sites(store, repo_id: str, packages: list[tuple[str, str]], *,
+                               staging_prefix: str | None = None, limit_rows: int = MAX_IMPORT_SCAN_ROWS) -> list[dict]:
+    """Lines of indexed code that import the given ``(ecosystem, package)`` pairs.
+
+    Returns ``{file_path, line, last_line, package, ecosystem, bindings,
+    text, row}`` in file and line order (``row`` is the chunk holding the
+    line, for cutting a window). The full-text index narrows the sections
+    (``require('router')`` is indexed as "require router"); the statement
+    parser confirms each line.
+    """
+    from retrieval.code_search import evidence_candidate_rows
+
+    wanted = {(ecosystem, name if ecosystem == "npm" else name.lower()) for ecosystem, name in packages}
+    needles = [phrase for ecosystem, name in wanted for phrase in _import_phrases(ecosystem, name)]
+    if not needles:
+        return []
+    rows, _ = await evidence_candidate_rows(store, repo_id, needles, staging_prefix=staging_prefix, limit=limit_rows)
+    sites: list[dict] = []
+    seen: set[tuple[str, int]] = set()
+    for row in rows:
+        path = str(row.get("file_path") or "")
+        if language_of(path) is None:
+            continue
+        start = int(row.get("start_line") or 1)
+        numbered = list(enumerate(str(row.get("content") or "").split("\n"), start))
+        for statement in import_statements(path, numbered):
+            found = _package_of_statement(path, statement)
+            if not found or found not in wanted or (path, statement["first_line"]) in seen:
+                continue
+            seen.add((path, statement["first_line"]))
+            sites.append({
+                "file_path": path, "line": statement["first_line"], "last_line": statement["last_line"],
+                "ecosystem": found[0], "package": found[1], "bindings": statement["bindings"],
+                "text": statement["text"], "row": row,
+            })
+    return sorted(sites, key=lambda site: (site["file_path"], site["line"]))
+
+
+# ---------------------------------------------------------------------------
+# Matching words and paths to declared packages
+# ---------------------------------------------------------------------------
+
+_STEM_SUFFIXES = ("ings", "ing", "ers", "er", "ed", "es", "s")
+# Path segments that name a layout, never a package.
+_LAYOUT_SEGMENTS = frozenset({
+    "lib", "libs", "src", "source", "app", "apps", "index", "main", "core", "utils", "util", "test", "tests", "spec",
+    "dist", "build", "packages", "package", "internal", "public", "private", "common", "shared", "init", "__init__",
+    "mod", "module", "modules", "node_modules", "site-packages", "vendor",
+})
+
+
+def word_stem(word: str) -> str:
+    """A crude stem shared by a word's forms: routing, router, route -> "rout"."""
+    text = str(word or "").lower()
+    for suffix in _STEM_SUFFIXES:
+        if text.endswith(suffix) and len(text) - len(suffix) >= 4:
+            text = text[: -len(suffix)]
+            break
+    if text.endswith("e") and len(text) > 4:
+        text = text[:-1]
+    return text
+
+
+def path_package_candidates(path: str) -> list[str]:
+    """Folder names and the file stem of a path that could name a package, nearest the file first."""
+    parts = [part for part in str(path or "").strip("/").split("/") if part]
+    if not parts:
+        return []
+    stem = parts[-1].split(".", 1)[0]
+    candidates = [stem, *reversed(parts[:-1])]
+    if "node_modules" in parts[:-1]:
+        # ``node_modules/router/index.js`` and ``node_modules/@scope/pkg/x.js``
+        position = parts.index("node_modules")
+        rest = parts[position + 1:]
+        if rest:
+            candidates.insert(0, "/".join(rest[:2]) if rest[0].startswith("@") and len(rest) > 1 else rest[0])
+    return [item for item in dict.fromkeys(candidates) if item and item.lower() not in _LAYOUT_SEGMENTS]
+
+
+def match_package_name(index: dict, word: str, *, near_path: str | None = None) -> dict | None:
+    """The declared package named exactly ``word`` (npm name or Python import name)."""
+    return declared_package(index, "npm", word, near_path) or declared_package(index, "python", word, near_path)
+
+
+async def packages_for_paths(store, repo_id: str, paths: list[str], *, index: dict | None = None,
+                             staging_prefix: str | None = None, sites: list[dict] | None = None) -> tuple[dict[str, dict], list[dict]]:
+    """The declared package each path that is not in the index most likely names.
+
+    ``lib/router/index.js`` names the ``router`` package (a folder or file
+    name equal to a declared package); ``lib/static.js`` names
+    ``serve-static`` when the repository imports that package as ``static``
+    (``exports.static = require('serve-static')``). Returns ``({path:
+    {dependency, matched, imported_as, site}}, import sites read)``; a path
+    that matches nothing is left out, so it stays "not in the index".
+    """
+    if index is None:
+        index = await dependency_index(store, repo_id, staging_prefix=staging_prefix)
+    found: dict[str, dict] = {}
+    if not index.get("npm") and not index.get("python"):
+        return found, sites or []
+    unmatched: list[str] = []
+    for path in paths:
+        for candidate in path_package_candidates(path):
+            dependency = match_package_name(index, candidate)
+            if dependency:
+                found[path] = {"dependency": dependency, "matched": "name", "imported_as": None, "site": None}
+                break
+        else:
+            unmatched.append(path)
+    # Only a code path can be what the repository imports a package as
+    # (``lib/static.js``); ``CONTRIBUTING.md`` never is.
+    unmatched = [path for path in unmatched if language_of(path)]
+    if unmatched and sites is None:
+        runtime = [(entry["ecosystem"], name) for name, entry in all_packages(index) if entry["section"] in _RUNTIME_SECTIONS]
+        sites = await package_import_sites(store, repo_id, runtime[:80], staging_prefix=staging_prefix) if runtime else []
+    for path in unmatched:
+        candidates = {item.lower() for item in path_package_candidates(path)}
+        for site in sites or []:
+            local = next((local for local, _ in site["bindings"]
+                          if local not in {"default", "*"} and local.lower() in candidates), None)
+            if not local:
+                continue
+            dependency = declared_package(index, site["ecosystem"], site["package"], site["file_path"])
+            if dependency:
+                found[path] = {"dependency": dependency, "matched": "import", "imported_as": local,
+                               "site": f"{site['file_path']}:{site['line']}"}
+                break
+    return found, sites or []
+
+
+_RUNTIME_SECTIONS = frozenset({"dependencies", "requirements", "install_requires", "peerDependencies"})
+
+
+def is_runtime_dependency(dependency: dict) -> bool:
+    return dependency.get("section") in _RUNTIME_SECTIONS

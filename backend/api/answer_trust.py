@@ -142,6 +142,9 @@ def answer_code_names(answer: str) -> list[dict]:
             found[text] = {"text": text, "names": list(dict.fromkeys(parts))}
             if len(segments) > 1 and segments[0] in _PLATFORM_MODULES:
                 found[text]["module"] = segments[0]
+            elif len(segments) > 1:
+                # ``werkzeug.routing.MapAdapter``: maybe a declared package.
+                found[text]["root"] = segments[0]
     return list(found.values())
 
 
@@ -219,6 +222,31 @@ async def _repository_names(store, repo_id: str, candidates: list[dict], known_p
     return [item for item in candidates if not item.get("module") or item["module"] in indexed]
 
 
+async def _without_package_names(store, repo_id: str, candidates: list[dict], known_paths: str = "") -> list[dict]:
+    """Drop names called through an external package the manifests declare.
+
+    ``werkzeug.routing.MapAdapter`` is werkzeug's code, which is never in the
+    index, so it is not reported as invented (as ``asyncio.create_task`` is
+    not), unless the repository has a module of that name itself.
+    """
+    roots = list(dict.fromkeys(item["root"] for item in candidates if item.get("root")))
+    if not roots:
+        return candidates
+    from retrieval import provenance
+
+    try:
+        index = await provenance.dependency_index(store, repo_id)
+    except Exception as error:
+        logger.debug("Dependency manifests unavailable (%s)", type(error).__name__)
+        return candidates
+    packages = [root for root in roots if provenance.match_package_name(index, root)]
+    if not packages:
+        return candidates
+    local = await _indexed_modules(store, repo_id, packages, known_paths)
+    external = set(packages) - local
+    return [item for item in candidates if item.get("root") not in external]
+
+
 async def _names_missing_from_index(store, repo_id: str, names: list[str]) -> set[str] | None:
     """Names that occur nowhere in the repository's indexed code, or None when the lookup failed.
 
@@ -266,6 +294,7 @@ async def find_unverified_identifiers(store, repo_id: str | None, answer: str, e
     }
     candidates = [item for item in candidates if not all(shown[name] for name in item["names"])]
     candidates = await _repository_names(store, repo_id, candidates, evidence_paths)
+    candidates = await _without_package_names(store, repo_id, candidates, evidence_paths)
     unknown = list(dict.fromkeys(name for item in candidates for name in item["names"] if not shown[name]))
     missing = await _names_missing_from_index(store, repo_id, unknown[:_MAX_NAMES])
     if not missing:

@@ -338,11 +338,16 @@ class NamedFileSectionTests(unittest.TestCase):
             imports = [item for item in result if item["file_path"] == "httpx/_api.py"]
             self.assertEqual([(item["start_line"], item["content"]) for item in imports], [(3, "from ._client import Client")])
             self.assertTrue(covers(result[0], "httpx/_client.py", 2))  # "import" lines lead the named file
-        # The file's own imports are not a question about its importers.
+        # The file's own imports are not a question about its importers: the
+        # graph is read for what the file imports (its outgoing edges), never
+        # for the files that import it.
         store = FakeStore([("AS focus_score FROM chunks", HTTPX_CLIENT)])
         with patch.object(retriever, "embed_query", side_effect=EmbeddingUnavailableError("offline")):
             run(retriever.retrieve_context(store, "r", "What does httpx/_client.py import?", top_k=8))
-        self.assertFalse(any("repo_dependencies" in sql for sql, _ in store.executed))
+        graph_reads = [sql for sql, _ in store.executed if "repo_dependencies" in sql]
+        self.assertTrue(graph_reads)
+        self.assertFalse(any("target_file IN" in sql for sql in graph_reads))
+        self.assertTrue(all("source_file IN" in sql for sql in graph_reads))
 
     def test_usage_question_adds_callers_from_other_files(self):
         app = chunk("src/flask/app.py", 1260, "class Flask:\n    def make_response(self, rv):\n        return rv",

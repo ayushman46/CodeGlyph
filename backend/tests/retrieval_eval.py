@@ -235,11 +235,82 @@ CASES = [
         "question": "How does the trace extension work in httpx?",
         "expect": [("httpx/_main.py", 492)],
     },
+    # Round 4: what a named file imports, one hop, and where its packages come
+    # from (targets checked against the indexed source: the import line, the
+    # definition it loads, and the manifest line of an external package).
+    {
+        "id": "R4 express root index loads",
+        "user": "sim-onboard", "repo": "express", "workflow": "onboarding",
+        "question": "What does the root index.js file load?",
+        "expect": [("index.js", 11), ("lib/express.js", 36)],
+    },
+    {
+        "id": "R4 express lib/express.js loads",
+        "user": "sim-onboard", "repo": "express", "workflow": "general",
+        "question": "What does lib/express.js load and what does createApplication mix in?",
+        "expect": [("lib/express.js", 19), ("lib/application.js", 59), ("package.json", 57)],
+    },
+    {
+        "id": "R4 express routing lives where (missing path)",
+        "user": "sim-onboard", "repo": "express", "workflow": "general",
+        "question": "An old tutorial says routing lives in lib/router/index.js and lib/router/route.js. "
+                    "Where does routing live in this version?",
+        "expect": [("lib/application.js", 26), ("package.json", 57)],
+    },
+    {
+        "id": "R4 express routing + index load",
+        "user": "sim-onboard", "repo": "express", "workflow": "onboarding",
+        "question": "Where is routing implemented, and what does index.js load?",
+        "expect": [("index.js", 11), ("lib/express.js", 36), ("lib/application.js", 26)],
+    },
+    {
+        "id": "R4 flask __init__ re-export",
+        "user": "sim-lead", "repo": "flask", "workflow": "general",
+        "question": "src/flask/__init__.py re-exports Flask; show me the class it re-exports.",
+        "expect": [("src/flask/__init__.py", 2), ("src/flask/app.py", 108)],
+    },
+    {
+        "id": "R4 click __init__ Command",
+        "user": "sim-first", "repo": "click", "workflow": "general",
+        "question": "What does src/click/__init__.py export, and where is the Command class it exports defined?",
+        "expect": [("src/click/__init__.py", 11), ("src/click/core.py", 989)],
+    },
+    {
+        "id": "R4 requests __init__ get",
+        "user": "sim-maint", "repo": "requests", "workflow": "general",
+        "question": "Where is requests.get defined? src/requests/__init__.py imports it from somewhere.",
+        "expect": [("src/requests/__init__.py", 171), ("src/requests/api.py", 74)],
+    },
+    {
+        "id": "R4 requests api.request one hop",
+        "user": "sim-maint", "repo": "requests", "workflow": "general",
+        "question": "In src/requests/api.py, what does request() call, and where is that defined?",
+        "expect": [("src/requests/api.py", 71), ("src/requests/sessions.py", 395)],
+    },
+    {
+        "id": "R4 httpx _api imports Client",
+        "user": "sim-dev", "repo": "httpx", "workflow": "general",
+        "question": "What does httpx/_api.py import from _client.py, and where is that class defined?",
+        "expect": [("httpx/_api.py", 6), ("httpx/_client.py", 594)],
+    },
+    {
+        "id": "R4 ky index imports Ky",
+        "user": "sim-admin", "repo": "ky-http", "workflow": "general",
+        "question": "What does source/index.ts import from ./core/Ky.js, and where is it defined?",
+        "expect": [("source/index.ts", 3), ("source/core/Ky.ts", 348)],
+    },
+    {
+        "id": "R4 httpx __init__ imports from _client.py",
+        "user": "sim-dev", "repo": "httpx", "workflow": "general",
+        "question": "What does httpx/__init__.py import from _client.py?",
+        "expect": [("httpx/__init__.py", None), ("httpx/_client.py", 594)],
+    },
 ]
 
 
 def _covers(source: dict, path: str, line: int | None) -> bool:
-    if str(source.get("file_path")) != path:
+    # Generated evidence (a listing, an import map) has no source lines.
+    if source.get("synthetic") or str(source.get("file_path")) != path:
         return False
     if line is None:
         return True
@@ -249,7 +320,7 @@ def _covers(source: dict, path: str, line: int | None) -> bool:
 async def evaluate(database: str, only: str | None = None) -> dict:
     from unittest.mock import patch
 
-    from api.query_router import build_context_with_coverage
+    from api.query_router import build_context_with_coverage, ensure_import_graph
     from config import settings
     from database import TursoStore
     from ingest.embedder import EmbeddingUnavailableError
@@ -267,13 +338,16 @@ async def evaluate(database: str, only: str | None = None) -> dict:
             if not rows:
                 results.append({"id": case["id"], "error": "repository not found", "found": 0, "total": len(case["expect"])})
                 continue
+            # As in production: a question naming a file first brings an
+            # outdated import graph up to date.
+            await ensure_import_graph(store, {"id": rows[0]["id"]}, case["question"], case["workflow"])
             chunks = await retriever.retrieve_context(
                 store, rows[0]["id"], case["question"], top_k=settings.retrieval_top_k, workflow=case["workflow"],
             )
             _, shown = build_context_with_coverage(chunks)
             sources = [
                 {"file_path": item.get("file_path"), "start_line": item.get("start_line"), "end_line": item.get("end_line"),
-                 "methods": item.get("_retrieval_methods") or []}
+                 "methods": item.get("_retrieval_methods") or [], "synthetic": item.get("_synthetic")}
                 for item in shown
             ]
             hits = [
@@ -335,7 +409,9 @@ def main() -> int:
               + (f"  missing: {', '.join(missing)}" if missing else "") + extra)
         if args.verbose:
             for source in result.get("sources", []):
-                print(f"      {source['file_path']}:{source['start_line']}-{source['end_line']}  {','.join(source['methods'])}")
+                generated = f"  (generated {source['synthetic']})" if source.get("synthetic") else ""
+                print(f"      {source['file_path']}:{source['start_line']}-{source['end_line']}  "
+                      f"{','.join(source['methods'])}{generated}")
     print(f"\nTarget recall {report['found']}/{report['total']} = {report['recall']:.0%}; "
           f"cases fully passing {report['cases_passed']}/{report['cases']}")
     if args.json:
