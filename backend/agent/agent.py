@@ -129,7 +129,7 @@ Citations are the most important part of the answer:
 - Never invent files, folders, symbols, endpoints, relationships, or line numbers. Use the repository map only to describe structure; facts about behaviour must come from the evidence.
 - Before you write a function, method, class, subclass, import, or variable name in backticks, check that the exact name appears in the evidence. Never name a method, subclass, or import you did not see there. Every backticked name is looked up in the indexed code, and names that are not found are flagged to the user.
 - Earlier answers in this conversation can be wrong. Never repeat a name, file, or claim from them unless the current evidence shows it.
-- Every line range you write must lie inside the lines shown for that file in the evidence. If the code you need (a definition, a caller, a test) is not in the evidence, name the file without a line range, or say it was not retrieved; never guess a range. Every reference is checked against the evidence and unverifiable ones are flagged to the user.
+- Every line range you write must lie inside the lines shown for that file in the evidence. If the code you need (a definition, a caller, a test) is not in the evidence, name the file without a line range, or say it was not retrieved; never guess a range. When you say where a class or function is defined, cite the range that starts at its declaration line as shown in the evidence; never cite a file's whole shown span as the place where several names are defined. Every reference is checked against the evidence and unverifiable ones are flagged to the user.
 - Copy the full path from the evidence header. Two files can share a name in different folders; never shorten or re-root a path.
 - Only state that A calls, triggers, or uses B when the evidence shows the call. Do not infer call chains from names.
 - Code of an external dependency (a package declared in package.json, pyproject.toml or requirements) is not in the index. When the evidence shows that something comes from such a package (a generated import map or package note labels it "external package"), say it comes from that package and cite its manifest line; never name a file path for that package's code. A package note that says a package may be what the question means is only a name match: present it as a possibility, not as fact. An import the map calls "unresolved" is not known to be absent from this repository; do not say it is. A generated import map or package note is a reading aid: cite the source and manifest lines it points to, never the map itself.
@@ -211,6 +211,28 @@ The selected workflow is **{plan.get('label', workflow)}**. Its focus is: {workf
         notes.append("Paths in the question that are import specifiers: " + "; ".join(
             f"`{request}` resolves to `{target}`" for request, target in list(plan["requested_imports"].items())[:4]
         ) + ".")
+    importers = plan.get("importers") or {}
+    if importers.get("targets"):
+        targets = ", ".join(f"`{path}`" for path in importers["targets"])
+        total, shown = int(importers.get("total") or 0), int(importers.get("shown") or 0)
+        tests = int(importers.get("test_files") or 0)
+        tests_note = f" ({tests} more test files import it; they were not asked about)" if tests else ""
+        if total:
+            notes.append(
+                f"The resolved import graph lists {total} files that import {targets}{tests_note}; the evidence shows the "
+                f"import statements of {shown} of them (retrieval reason \"Imports\"). List every one of those files with "
+                "its citation. Where the evidence shows the declaration of a name they import (retrieval reason "
+                "\"Declaration of\"), cite that declaration line; never give one range for several declarations."
+            )
+            omitted = [str(path) for path in importers.get("omitted") or []]
+            if int(importers.get("omitted_count") or 0):
+                notes.append(
+                    f"The list is partial: {importers['omitted_count']} more importing files were left out for length"
+                    + (": " + ", ".join(f"`{path}`" for path in omitted) + " (name them without line numbers)" if omitted else "")
+                    + ". Say how many were left out and never call the shown list complete."
+                )
+        else:
+            notes.append(f"The resolved import graph lists no file that imports {targets}{tests_note}.")
     if plan.get("directory_listing"):
         notes.append(
             f"The evidence starts with a generated listing of {plan['directory_listing']} from the repository file index. "

@@ -7,6 +7,8 @@
   questions stay untouched.
 * A question naming an import's module (``../utils``, ``content-disposition``)
   follows that import, not the file's first imports.
+* "Which modules import X?" shows every importer (or says how many were
+  left out) and the declarations of the names they import.
 * An imported definition window reaches the declaration's end when that is
   only a little past the usual window.
 
@@ -16,6 +18,7 @@ chunker (see test_import_following.py). No network.
 
 import unittest
 
+from agent.agent import build_answer_messages
 from retrieval.retriever import (
     follows_imports,
     name_matches_concepts,
@@ -140,6 +143,25 @@ EXPRESS_LIKE = {
     ),
 }
 
+_IMPORTER_NAMES = ["api", "auth", "client", "config", "exceptions", "main", "types"]
+HTTPX_LIKE = {
+    "pkg/_models.py": (
+        '"""Models."""\n\n\n'
+        "class Headers:\n"
+        "    pass\n\n\n"
+        + "".join(f"# filler line {index}\n" for index in range(40)) +
+        "\n\nclass Request:\n"
+        "    def __init__(self, method):\n"
+        "        self.method = method\n\n\n"
+        "class Response:\n"
+        "    status_code = 200\n"
+    ),
+    **{f"pkg/_{name}.py": f"from ._models import Request, Response\n\n\ndef use_{name}():\n    return Request\n"
+       for name in _IMPORTER_NAMES},
+    "tests/test_models.py": "from pkg._models import Headers\n",
+}
+
+
 class ProvenanceWordingTests(ImportFollowingStoreCase):
     async def test_where_a_file_gets_a_described_thing_from_follows_its_import(self):
         repo_id = await self.add_repo(REQUESTS_LIKE)
@@ -236,6 +258,43 @@ class NamedModuleTests(ImportFollowingStoreCase):
         definition = _covering(chunks, "lib/view.js", first)
         self.assertTrue(definition)
         self.assertEqual((definition[0]["start_line"], definition[0]["end_line"]), (first, last))
+
+
+class ImporterListTests(ImportFollowingStoreCase):
+    async def test_every_importer_is_shown_with_the_declarations_they_import(self):
+        repo_id = await self.add_repo(HTTPX_LIKE)
+        chunks = await self.retrieve(repo_id, "Which modules import pkg/_models.py?")
+        for name in _IMPORTER_NAMES:
+            covering = _covering(chunks, f"pkg/_{name}.py", 1)
+            self.assertTrue(covering, name)
+            self.assertEqual(covering[0]["_retrieval_methods"], ["dependency"])
+        plan = chunks[0]["_evidence_plan"]
+        self.assertEqual(plan["importers"]["total"], len(_IMPORTER_NAMES))
+        self.assertEqual(plan["importers"]["shown"], len(_IMPORTER_NAMES))
+        self.assertEqual(plan["importers"]["omitted_count"], 0)
+        self.assertEqual(plan["importers"]["test_files"], 1)
+        models = HTTPX_LIKE["pkg/_models.py"]
+        for declaration in ("class Request:", "class Response:"):
+            covering = _covering(chunks, "pkg/_models.py", _line_of(models, declaration))
+            self.assertTrue(covering, declaration)
+        self.assertFalse(_methods(chunks) & {"imported_definition", "import_map"})
+
+    def test_the_prompt_says_how_many_importers_exist_and_when_the_list_is_partial(self):
+        plan = {"label": "General", "importers": {
+            "targets": ["pkg/_models.py"], "total": 13, "shown": 10, "omitted": ["pkg/_types.py", "pkg/_main.py", "pkg/x.py"],
+            "omitted_count": 3, "test_files": 2,
+        }}
+        content = build_answer_messages("Which modules import pkg/_models.py?", "evidence", [], "general", plan, "")[-1]["content"]
+        self.assertIn("lists 13 files that import `pkg/_models.py` (2 more test files", content)
+        self.assertIn("shows the import statements of 10 of them", content)
+        self.assertIn("The list is partial: 3 more importing files were left out", content)
+        self.assertIn("`pkg/_types.py`", content)
+        self.assertIn("never call the shown list complete", content)
+        complete = dict(plan, importers={**plan["importers"], "shown": 13, "omitted": [], "omitted_count": 0})
+        content = build_answer_messages("q", "evidence", [], "general", complete, "")[-1]["content"]
+        self.assertNotIn("The list is partial", content)
+        system = build_answer_messages("q", "evidence", [], "general", plan, "")[0]["content"]
+        self.assertIn("starts at its declaration line", system)
 
 
 if __name__ == "__main__":

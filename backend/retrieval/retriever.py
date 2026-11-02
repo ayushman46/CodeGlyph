@@ -1457,6 +1457,82 @@ async def importer_windows(
     return ordered[: max(1, limit)]
 
 
+# "Which modules import X?" shows this many importers' import statements.
+IMPORTER_LIST_LIMIT = 16
+IMPORTED_NAME_DECLARATIONS = 4
+
+
+async def importer_files(store, repo_id: str, target_paths: list[str]) -> list[str]:
+    """Every file the resolved import graph says imports one of the targets."""
+    paths = list(dict.fromkeys(str(path) for path in target_paths if path))
+    if not paths:
+        return []
+    placeholders = ",".join("?" for _ in paths)
+    rows = await store.fetch_all(
+        f"SELECT DISTINCT source_file FROM repo_dependencies WHERE repo_id = ? AND target_file IN ({placeholders}) "
+        "AND line_number > 0 ORDER BY source_file LIMIT 500",
+        [repo_id, *paths],
+    )
+    return [str(row["source_file"]) for row in rows if row.get("source_file") and str(row["source_file"]) not in paths]
+
+
+def note_importers(evidence_plan: dict, targets: list[str], files: list[str], shown: list[Dict], include_tests: bool) -> None:
+    """Record how many files import the named files and how many are shown,
+    so the answer says when its list of importers is partial."""
+    listed = [path for path in files if include_tests or not is_test_path(path)]
+    shown_paths = list(dict.fromkeys(str(row.get("file_path")) for row in shown))
+    omitted = [path for path in listed if path not in shown_paths]
+    evidence_plan["importers"] = {
+        "targets": targets[:2],
+        "total": len(listed),
+        "shown": len(shown_paths),
+        "omitted": omitted[:40],
+        "omitted_count": len(omitted),
+        "test_files": 0 if include_tests else sum(1 for path in files if is_test_path(path)),
+    }
+
+
+async def imported_name_declarations(store, repo_id: str, targets: list[str], importers: list[Dict],
+                                     evidence_plan: dict, *, staging_prefix: str | None = None) -> list[Dict]:
+    """The declaration lines (in the named file) of the names its importers
+    import, most imported first: "``Request`` is declared at _models.py:382"
+    is then a fact from the evidence, not a guess from the import lines."""
+    from retrieval import provenance
+    from retrieval.code_search import indexed_file_lines
+
+    counts: dict[str, int] = {}
+    for row in importers:
+        path = str(row.get("file_path") or "")
+        start = int(row.get("start_line") or 1)
+        numbered = list(enumerate(str(row.get("content") or "").split("\n"), start=start))
+        for statement in provenance.import_statements(path, numbered):
+            for _, imported in statement["bindings"]:
+                if imported not in {"default", "*", ""}:
+                    counts[imported] = counts.get(imported, 0) + 1
+    if not counts:
+        return []
+    files = await indexed_file_lines(store, repo_id, targets[:2], staging_prefix=staging_prefix)
+    windows: list[Dict] = []
+    for name in sorted(counts, key=lambda item: (-counts[item], item)):
+        if len(windows) >= IMPORTED_NAME_DECLARATIONS:
+            break
+        for target in targets[:2]:
+            lines = files.get(target) or {}
+            line = _declaration_line(lines, name) if lines else None
+            if not line:
+                continue
+            importer_count = counts[name]
+            window = _evidence_window(
+                target, lines, line, min(line + 2, max(lines)), language=None, label=name, method="requested_file",
+                reason=f"Declaration of `{name}`, which {importer_count} of the importers shown import from {target}",
+                evidence_plan=evidence_plan,
+            )
+            if window:
+                windows.append(window)
+            break
+    return windows
+
+
 _TEST_NAME_MARKERS = {"test", "tests", "spec", "specs", "e2e"}
 # Only executable test code pairs with source; a stylesheet or template under
 # tests/ is a fixture.
@@ -2638,10 +2714,14 @@ async def _named_file_evidence(
         )
     if names and USAGE_QUESTION_PATTERN.search(query):
         jobs["callers"] = symbol_call_sites(store, repo_id, names[:2], limit=6, staging_prefix=staging_prefix)
-    if is_impact_question(query) or IMPORTER_QUESTION_PATTERN.search(query):
+    importer_question = bool(IMPORTER_QUESTION_PATTERN.search(query))
+    if is_impact_question(query) or importer_question:
         jobs["importers"] = importer_windows(
-            store, repo_id, actual_paths, limit=4, include_tests=wants_tests, staging_prefix=staging_prefix,
+            store, repo_id, actual_paths, limit=IMPORTER_LIST_LIMIT if importer_question else 4,
+            include_tests=wants_tests, staging_prefix=staging_prefix,
         )
+    if importer_question:
+        jobs["importer_files"] = importer_files(store, repo_id, actual_paths)
     unresolved = list(evidence_plan.get("missing_files") or [])
     if follows_imports(query, rows, actual_paths, unresolved):
         # The sections of the named files that will be shown (as selected
@@ -2691,11 +2771,21 @@ async def _named_file_evidence(
         if window:
             called = next((name for name in names[:2] if re.search(rf"(?<![\w$]){re.escape(name)}\s*\(", window["content"])), names[0])
             companions.append(_companion(window, "symbol_usage", f"Calls `{called}` outside the named file", evidence_plan))
-    for row in results.get("importers", []):
-        companions.append(_companion(
-            row, "dependency", f"Imports {row.get('_imports') or named} (resolved import graph)", evidence_plan,
+    importers = [
+        _companion(row, "dependency", f"Imports {row.get('_imports') or named} (resolved import graph)", evidence_plan)
+        for row in results.get("importers", [])
+    ]
+    if importer_question:
+        # "Which modules import X?" is answered by the importers: all of them
+        # (up to a bound), never a sample presented as the list, plus the
+        # declarations of the names they import from X.
+        companions = [*companions[:NAMED_FILE_COMPANIONS], *importers]
+        note_importers(evidence_plan, actual_paths, results.get("importer_files", []), importers, wants_tests)
+        companions.extend(await imported_name_declarations(
+            store, repo_id, actual_paths, importers, evidence_plan, staging_prefix=staging_prefix,
         ))
-    companions = companions[:NAMED_FILE_COMPANIONS]
+    else:
+        companions = [*companions, *importers][:NAMED_FILE_COMPANIONS]
     # What the named file imports (and where its packages come from) comes
     # right after its best sections: it is what the question asked for.
     imported = list(results.get("imports", []))
