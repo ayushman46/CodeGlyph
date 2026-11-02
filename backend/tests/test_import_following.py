@@ -402,6 +402,52 @@ class ExternalDependencyReferenceTests(ImportFollowingStoreCase):
         self.assertEqual([item["text"] for item in flagged], ["demo_helper_invented()"])
 
 
+class ProvenanceParsingRegressionTests(unittest.TestCase):
+    def test_setup_py_extras_keys_are_not_packages(self):
+        # Finding 3.
+        setup = ('from setuptools import setup\nsetup(\n    name="mylib",\n    install_requires=["click>=8"],\n'
+                 '    extras_require={\n        "dev": ["pytest", "black"],\n        "docs": ["sphinx"],\n'
+                 '        "server": ["uvicorn"],\n    },\n)')
+        deps = provenance.parse_manifest("setup.py", setup)
+        self.assertEqual([item["name"] for item in deps], ["click", "pytest", "black", "sphinx", "uvicorn"])
+
+    def test_comments_in_a_parenthesised_python_import(self):
+        # Finding 8.
+        statements = provenance.import_statements(
+            "a.py", list(enumerate("from .core import (\n    Foo,  # noqa: F401\n    Bar,\n    Baz,\n)".split("\n"), 1)))
+        self.assertEqual(statements[0]["bindings"], [("Foo", "Foo"), ("Bar", "Bar"), ("Baz", "Baz")])
+        statements = provenance.import_statements(
+            "a.py", list(enumerate("from .core import (Foo,  # see (docs)\n    Bar)\nfrom .x import y".split("\n"), 1)))
+        self.assertEqual([(item["specifier"], item["bindings"]) for item in statements],
+                         [(".core", [("Foo", "Foo"), ("Bar", "Bar")]), (".x", [("y", "y")])])
+
+    def test_a_local_export_list_does_not_swallow_the_next_import(self):
+        # Finding 9.
+        source = "export {\n  a,\n  b\n}\nimport c from './c'\nimport d from './d'"
+        statements = provenance.import_statements("a.js", list(enumerate(source.split("\n"), 1)))
+        self.assertEqual([(item["first_line"], item["specifier"], item["bindings"]) for item in statements],
+                         [(5, "./c", [("c", "default")]), (6, "./d", [("d", "default")])])
+        source = "export {\n  a,\n  b as c\n}\nfrom './m'"
+        statements = provenance.import_statements("a.js", list(enumerate(source.split("\n"), 1)))
+        self.assertEqual([(item["specifier"], item["bindings"], item["reexport"]) for item in statements],
+                         [("./m", [("a", "a"), ("c", "b")], True)])
+
+    def test_a_multi_line_destructured_require(self):
+        # Finding 11.
+        source = "const {\n  a,\n  b: c,\n} = require('./m')"
+        statements = provenance.import_statements("a.js", list(enumerate(source.split("\n"), 1)))
+        self.assertEqual([(item["first_line"], item["last_line"], item["bindings"]) for item in statements],
+                         [(1, 4, [("a", "a"), ("c", "b")])])
+
+    def test_requirements_folder_files_are_manifests(self):
+        # Finding 12.
+        self.assertTrue(provenance.is_manifest_path("requirements/prod.txt"))
+        self.assertTrue(provenance.is_manifest_path("requirements/base.txt"))
+        self.assertFalse(provenance.is_manifest_path("docs/requirements/notes.md"))
+        self.assertEqual([item["name"] for item in provenance.parse_manifest("requirements/prod.txt", "-r base.txt\ngunicorn==22\n")],
+                         ["gunicorn"])
+
+
 class ProvenanceUnitTests(unittest.TestCase):
     def test_manifests_give_each_dependency_its_line(self):
         deps = provenance.parse_manifest("package.json", EXPRESS["package.json"])

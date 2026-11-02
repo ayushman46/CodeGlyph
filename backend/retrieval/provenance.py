@@ -62,12 +62,17 @@ _PYTHON_IMPORT_ALIASES = {
 
 
 def is_manifest_path(path: str) -> bool:
-    """Whether ``path`` is a dependency manifest this module reads."""
+    """Whether ``path`` is a dependency manifest this module reads
+    (``requirements/prod.txt`` is a requirements file too)."""
     parts = str(path or "").split("/")
     if any(part in _IGNORED_MANIFEST_DIRS for part in parts[:-1]):
         return False
     name = parts[-1]
-    return name in _MANIFEST_NAMES or bool(_REQUIREMENTS_NAME.match(name))
+    return name in _MANIFEST_NAMES or bool(_REQUIREMENTS_NAME.match(name)) or _in_requirements_folder(parts)
+
+
+def _in_requirements_folder(parts: list[str]) -> bool:
+    return len(parts) >= 2 and parts[-2].lower() == "requirements" and parts[-1].lower().endswith(".txt")
 
 
 def normalise_python_name(name: str) -> str:
@@ -120,9 +125,13 @@ def _package_json_dependencies(path: str, lines: list[str]) -> list[dict]:
     return found
 
 
-def _quoted_requirements(text: str) -> list[tuple[str, str]]:
+def _quoted_requirements(text: str, *, skip_keys: bool = False) -> list[tuple[str, str]]:
+    """Requirements in the quoted strings of ``text``; with ``skip_keys`` a
+    string followed by ``:`` is a dict key (``extras_require={"dev": [...]}``)."""
     found = []
     for match in _QUOTED.finditer(text):
+        if skip_keys and text[match.end():].lstrip().startswith(":"):
+            continue
         requirement = _requirement(match.group(1) if match.group(1) is not None else match.group(2))
         if requirement:
             found.append(requirement)
@@ -224,7 +233,7 @@ def _setup_py_dependencies(path: str, lines: list[str]) -> list[dict]:
             section = start.group(1)
             code = code[start.end() - 1:]
             depth = 0
-        for name, version in _quoted_requirements(code):
+        for name, version in _quoted_requirements(code, skip_keys=True):
             found.append(_dependency(name, version, path, number, section, "python"))
         outside = _outside_quotes(code)
         depth += outside.count("[") + outside.count("{") - outside.count("]") - outside.count("}")
@@ -252,7 +261,7 @@ def parse_manifest(path: str, text: str) -> list[dict]:
             return _setup_cfg_dependencies(path, lines)
         if name == "setup.py":
             return _setup_py_dependencies(path, lines)
-        if _REQUIREMENTS_NAME.match(name):
+        if _REQUIREMENTS_NAME.match(name) or _in_requirements_folder(str(path).split("/")):
             return _requirements_dependencies(path, lines)
     except Exception:  # A malformed manifest never breaks an answer.
         logger.debug("Manifest %s could not be read", path, exc_info=True)
@@ -386,13 +395,27 @@ def _js_statements(numbered: list[tuple[int, str]]) -> list[dict]:
                                    "bindings": [], "reexport": False, "text": stripped})
                 continue
             text, last = line, number
-            # ``import {\n  a,\n  b,\n} from './x'`` ends at its ``from`` line.
+            # ``import {\n  a,\n  b,\n} from './x'`` ends at its ``from`` line;
+            # a local ``export {\n  a,\n}`` ends at its closing brace, never
+            # in the next statement.
             if not _JS_FROM.search(text) and _JS_OPEN_BRACES.match(text):
                 for extra in range(index, min(len(numbered), index + 60)):
-                    text += " " + numbered[extra][1].strip()
+                    following = numbered[extra][1]
+                    if _JS_STATEMENT_START.match(following):
+                        index = extra
+                        break
+                    text += " " + following.strip()
                     last = numbered[extra][0]
-                    if _JS_FROM.search(numbered[extra][1]) or ";" in numbered[extra][1]:
+                    if _JS_FROM.search(following) or ";" in following:
                         index = extra + 1
+                        break
+                    if "}" in following:
+                        index = extra + 1
+                        # ``}`` with ``from './x'`` on the line after it.
+                        if index < len(numbered) and _JS_FROM_LINE.match(numbered[index][1]):
+                            text += " " + numbered[index][1].strip()
+                            last = numbered[index][0]
+                            index += 1
                         break
             source = _JS_FROM.search(text)
             if source:
@@ -407,12 +430,36 @@ def _js_statements(numbered: list[tuple[int, str]]) -> list[dict]:
                 continue
         for pattern in (_JS_REQUIRE, _JS_DYNAMIC):
             for match in pattern.finditer(line):
+                first, text = number, stripped
                 bindings, reexport = (
                     _require_bindings(line[: match.start()], line[match.end():]) if pattern is _JS_REQUIRE else ([], False)
                 )
-                statements.append({"first_line": number, "last_line": number, "specifier": match.group(1),
-                                   "bindings": bindings, "reexport": reexport, "text": stripped})
+                if pattern is _JS_REQUIRE and not bindings and line[: match.start()].lstrip().startswith("}"):
+                    # ``const {\n  a,\n  b: c,\n} = require('./m')``
+                    opened = _destructure_start(numbered, index - 1)
+                    if opened is not None:
+                        head = " ".join(item.strip() for _, item in numbered[opened:index - 1])
+                        bindings, reexport = _require_bindings(f"{head} {line[: match.start()].strip()}", line[match.end():])
+                        if bindings:
+                            first, text = numbered[opened][0], " ".join(f"{head} {stripped}".split())
+                statements.append({"first_line": first, "last_line": number, "specifier": match.group(1),
+                                   "bindings": bindings, "reexport": reexport, "text": text})
     return statements
+
+
+def _destructure_start(numbered: list[tuple[int, str]], position: int) -> int | None:
+    """Index of the ``const {`` line a ``} = require(...)`` line at ``position`` closes."""
+    for back in range(position - 1, max(-1, position - 40), -1):
+        text = numbered[back][1]
+        if _DESTRUCTURE_OPEN.search(text):
+            return back
+        if "{" in text or "}" in text or ";" in text:
+            return None
+    return None
+
+
+_DESTRUCTURE_OPEN = re.compile(r"\b(?:const|let|var)\s*\{[^}]*$")
+_JS_FROM_LINE = re.compile(r"""^\s*from\s*['"]""")
 
 
 def _python_names(text: str) -> list[tuple[str, str]]:
@@ -440,11 +487,13 @@ def _python_statements(numbered: list[tuple[int, str]]) -> list[dict]:
         if open_quote is None and "import" in line:
             from_match = _PY_FROM.match(line)
             if from_match:
-                names_text, last = from_match.group(2), number
+                # A comment ends each physical line (``Foo,  # noqa``), so it
+                # is dropped line by line, before the lines are joined.
+                names_text, last = from_match.group(2).split("#", 1)[0], number
                 # ``from x import (\n a,\n b,\n)`` and backslash continuations.
                 while (names_text.count("(") > names_text.count(")") or names_text.rstrip().endswith("\\")) \
                         and index < len(numbered) and last - number < 80:
-                    names_text += " " + numbered[index][1]
+                    names_text += " " + numbered[index][1].split("#", 1)[0]
                     last = numbered[index][0]
                     index += 1
                 statements.append({
