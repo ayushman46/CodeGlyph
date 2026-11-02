@@ -268,6 +268,7 @@ class ModuleImportTests(ImportFollowingStoreCase):
             self.assertTrue(windows, needle)
             self.assertEqual(windows[0]["_retrieval_methods"], ["imported_definition"])
             self.assertIn("loaded by src/clk/core.py:5 (`.`)", windows[0]["_retrieval_reasons"][0])
+            self.assertIn(f"uses it as `types.{needle.split()[1]}`", windows[0]["_retrieval_reasons"][0])
         # Classes asked about: the convert_type function and the unused FloatParamType are not.
         self.assertFalse(_covering(chunks, "src/clk/types.py", _declaration(CLICK_LIKE, "src/clk/types.py", "def convert_type")))
         self.assertFalse(_covering(chunks, "src/clk/types.py", _declaration(CLICK_LIKE, "src/clk/types.py", "class FloatParamType")))

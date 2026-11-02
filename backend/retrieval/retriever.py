@@ -3621,6 +3621,9 @@ async def import_following_evidence(
         if (defined_in, line) in shown or any(_covers_line(chunk, defined_in, line) for chunk in covered):
             continue
         defined_lines = files.get(defined_in) or (await helper.read([defined_in])).get(defined_in) or {}
+        if item.get("via_module"):
+            # ``from . import types`` imports the module, not the name.
+            detail += f"; the module is imported, and {statement['path']} uses it as `{item['via_module']}.{name}`"
         reason = (f"Imported definition: {label}, loaded by {statement['path']}:{statement['first_line']} "
                   f"(`{statement['specifier']}`){detail}")
         window = _evidence_window(defined_in, defined_lines, line, last, language=None, label=name,
@@ -3730,7 +3733,8 @@ def _expand_module_members(chosen: list[dict], files: dict[str, dict[int, str]],
             members = [member for member in members if _type_like(member)]
         order = {member: position for position, member in enumerate(members)}
         members.sort(key=lambda member: (member not in tokens, -group_match_score(member, group), order[member]))
-        expanded.extend({**item, "name": member, "how": "member"} for member in members[:MULTI_NAME_DEFINITION_SECTIONS])
+        expanded.extend({**item, "name": member, "how": "member", "via_module": item["local"]}
+                        for member in members[:MULTI_NAME_DEFINITION_SECTIONS])
     return expanded
 
 
