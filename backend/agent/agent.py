@@ -37,6 +37,28 @@ def _names(values) -> str:
     return ", ".join(f"`{value}`" for value in values or []) or "the name"
 
 
+def _line_numbers(numbers: list) -> str:
+    return ", ".join(f"L{number}" for number in numbers[:12]) + (", ..." if len(numbers) > 12 else "")
+
+
+def _match_counts(by_file: list[dict]) -> str:
+    """Exact per-file counts of an exact search: calls, declarations,
+    comment or docstring mentions, other references."""
+    if not by_file:
+        return ""
+    parts: list[str] = []
+    for kind, label in (("calls", "calls"), ("declarations", "declarations"),
+                        ("comments", "mentions in comments or docstrings"), ("other", "other references")):
+        files = [item for item in by_file if item.get(kind)]
+        if not files:
+            continue
+        total = sum(len(item[kind]) for item in files)
+        parts.append(f"{label}: {total} in {len(files)} file{'s' if len(files) != 1 else ''} ("
+                     + "; ".join(f"`{item['path']}` {len(item[kind])}: {_line_numbers(item[kind])}" for item in files) + ")")
+    return ("Counts of those matching lines, computed from the code (quote these numbers per file and never add them up "
+            "differently; a declaration or a comment is not a call): " + "; ".join(parts) + ".")
+
+
 def exact_search_notes(plan: dict) -> list[str]:
     """Prompt notes for exact-search and change-impact evidence in the plan."""
     notes: list[str] = []
@@ -50,12 +72,24 @@ def exact_search_notes(plan: dict) -> list[str]:
             "retrieval reason starts with \"Exact search\" (each window header names the declaration it is in). "
             "List every one of those places with its citation, grouped by file, and say what each does."
         )
+        counts = _match_counts(usage.get("by_file") or [])
+        if counts:
+            notes.append(counts)
         if omitted or at_least:
             notes.append(
                 f"The list is partial: {omitted} matching lines{' (or more)' if at_least else ''} were left out for length. "
                 f"Say plainly that the list is partial and that {omitted} more matching lines exist, and never call it complete."
             )
-    elif usage:
+    docs_left_out = usage.get("docs_left_out") or {}
+    if docs_left_out.get("lines"):
+        files = ", ".join(f"`{item['path']}` ({item['lines']} line{'s' if item['lines'] != 1 else ''})"
+                          for item in docs_left_out.get("files") or [])
+        notes.append(
+            f"{docs_left_out['lines']} more matching lines are in documentation files, which are not in the evidence: "
+            f"{files}. Say that the documentation also mentions it there, naming those files without line numbers, "
+            "and keep them out of the code counts."
+        )
+    if usage and not usage.get("matches"):
         notes.append(f"An exact search of the indexed code for {_names(usage.get('names'))} found no matching line.")
     subclasses = plan.get("subclass_search") or {}
     if subclasses.get("bases"):

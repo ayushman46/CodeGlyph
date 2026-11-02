@@ -4964,7 +4964,8 @@ async def exhaustive_usage_evidence(store, repo_id: str, query: str, evidence_pl
     rows, capped = await evidence_candidate_rows(store, repo_id, [*names, *words], staging_prefix=staging_prefix)
     rows = exclude_staged(rows, staging_prefix)
     allowed = _evidence_scope(evidence_plan)
-    matches = {path: found for path, found in matching_lines(rows, pattern).items() if allowed(path)}
+    every_match = matching_lines(rows, pattern)
+    matches = {path: found for path, found in every_match.items() if allowed(path)}
     file_lines: dict[str, dict[int, str]] = {}
     languages: dict[str, str] = {}
     for row in rows:
@@ -4982,6 +4983,27 @@ async def exhaustive_usage_evidence(store, repo_id: str, query: str, evidence_pl
         "names": names or words, "kind": "identifier" if names else "setting", "matches": total,
         "files": len(matches), "shown": 0, "omitted": total, "candidates_capped": capped,
     }
+    if names and matches:
+        # Counted here, per file, so an answer quotes counts instead of
+        # adding up windows ("11 places ... core.py (4 calls)" for 3 calls,
+        # a declaration and a comment). Whole files, so a docstring that
+        # starts before a section is still known as one.
+        from retrieval.code_search import indexed_file_lines
+
+        try:
+            whole = await indexed_file_lines(store, repo_id, sorted(matches)[:CLASSIFIED_MATCH_FILES],
+                                             staging_prefix=staging_prefix)
+        except Exception as error:
+            logger.debug("Exact evidence file text unavailable (%s)", type(error).__name__)
+            whole = {}
+        summary["by_file"] = _classify_matches(matches, {**file_lines, **whole}, names)
+    # Documentation lines that match but are outside the evidence scope are
+    # counted, so the answer can say they were left out.
+    left_out = {path: sorted(found) for path, found in every_match.items()
+                if path not in matches and is_doc_path(path) and not is_overview_file(path)}
+    if left_out:
+        summary["docs_left_out"] = {"lines": sum(len(found) for found in left_out.values()),
+                                    "files": [{"path": path, "lines": len(found)} for path, found in sorted(left_out.items())][:6]}
     evidence_plan["exact_search"] = summary
     if not total:
         return []
@@ -5038,6 +5060,38 @@ async def exhaustive_usage_evidence(store, repo_id: str, query: str, evidence_pl
             shown += len(matched)
     summary.update(shown=shown, omitted=total - shown)
     return windows
+
+
+CLASSIFIED_MATCH_FILES = 40
+
+
+def _classify_matches(matches: dict[str, dict[int, str]], file_lines: dict[str, dict[int, str]],
+                      names: list[str]) -> list[dict]:
+    """Per file, which matching lines call a name, declare it, mention it in
+    a comment or docstring, or refer to it otherwise (sources before tests)."""
+    calls = re.compile("|".join(rf"(?<![\w$]){re.escape(name)}\s*(?:\(|$)" for name in names))
+    declarations = [_definition_regex(name) for name in names]
+    result: list[dict] = []
+    for path in sorted(matches, key=lambda item: (is_test_path(item) or is_doc_path(item), item)):
+        lines = file_lines.get(path) or {}
+        numbers = sorted(lines)
+        ordered = [lines.get(number, "") for number in range(numbers[0], numbers[-1] + 1)] if numbers else []
+        mask = _code_line_mask(ordered) if ordered else []
+        entry = {"path": path, "calls": [], "declarations": [], "comments": [], "other": []}
+        for number in sorted(matches[path]):
+            text = matches[path][number]
+            position = number - numbers[0] if numbers else -1
+            is_code = 0 <= position < len(mask) and mask[position]
+            if any(pattern.search(text) for pattern in declarations):
+                entry["declarations"].append(number)
+            elif not is_code and not text.lstrip().startswith(("import ", "from ")):
+                entry["comments"].append(number)
+            elif calls.search(text):
+                entry["calls"].append(number)
+            else:
+                entry["other"].append(number)
+        result.append(entry)
+    return result
 
 
 async def subclass_evidence(store, repo_id: str, query: str, evidence_plan: dict, *,
