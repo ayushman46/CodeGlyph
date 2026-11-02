@@ -272,6 +272,16 @@ class ModuleImportTests(ImportFollowingStoreCase):
         self.assertFalse(_covering(chunks, "src/clk/types.py", _declaration(CLICK_LIKE, "src/clk/types.py", "class FloatParamType")))
         self.assertFalse([chunk for chunk in chunks if chunk.get("file_path") == "src/clk/utils.py"])
 
+    async def test_an_aliased_module_import_is_followed_the_same_way(self):
+        files = {**CLICK_LIKE, "src/clk/core.py": CLICK_LIKE["src/clk/core.py"].replace(
+            "from . import types\n", "import clk.types as types\n")}
+        repo_id = await self.add_repo(files)
+        chunks = await self.retrieve(repo_id, "Where are the parameter type classes that src/clk/core.py imports defined?")
+        line = _declaration(CLICK_LIKE, "src/clk/types.py", "class BoolParamType")
+        windows = _covering(chunks, "src/clk/types.py", line)
+        self.assertTrue(windows)
+        self.assertIn("loaded by src/clk/core.py:5 (`clk.types`)", windows[0]["_retrieval_reasons"][0])
+
 
 class MultiNameImportTests(ImportFollowingStoreCase):
     async def test_every_name_of_the_named_module_is_resolved_and_counted(self):
