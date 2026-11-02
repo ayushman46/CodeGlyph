@@ -443,3 +443,42 @@ test('the sources under an answer show badges, a correct absence is worded as su
   await expect(viewer.getByRole('button', { name: 'Package manifest' })).toBeVisible();
   await expect(viewer.getByRole('button', { name: 'Cited lines' })).toHaveCount(0);
 });
+
+test('on a phone the sources keep their line ranges, and a guessed line says where the name really is (round 5)', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockApi(page);
+  const longPath = 'packages/features/bookings/lib/handleConfirmation/internal/confirmation-errors.ts';
+  const answer = [
+    '## Direct answer',
+    `\`BookingError\` is defined in \`${longPath}:L40-L52\`.`,
+    `- \`${longPath}:L1\` — \`ConfirmationError\``,
+  ].join('\n');
+  await routeStream(page, () => [['done', done({
+    answer,
+    citations: [{
+      file_path: longPath, start_line: 40, end_line: 52, language: 'typescript', content: '', symbols: [],
+      cited_in_answer: true, retrieval_methods: ['imported_definition'],
+      retrieval_reasons: ['Imported definition: `BookingError`, loaded by packages/features/bookings/index.ts:3'],
+      github_url: `https://github.com/calcom/cal.com/blob/${SHA}/${longPath}#L40-L52`,
+    }],
+    answer_references: [
+      { text: `${longPath}:L40-L52`, file_path: longPath, start_line: 40, end_line: 52, valid: true },
+      { text: `${longPath}:L1`, file_path: longPath, start_line: 1, end_line: 1, valid: false,
+        reason: 'range_outside_evidence', declared_at: { name: 'ConfirmationError', line: 61 } },
+    ],
+  })]]);
+  await page.goto('/app/r/cal.com');
+  await ask(page, 'Where are the booking error classes defined?');
+
+  await page.locator('[data-slot="streaming-text-sources-trigger"]').last().click();
+  const list = page.locator('[data-slot="streaming-text-sources"]').last();
+  const range = list.locator('[data-slot="source-range"]').first();
+  await expect(range).toHaveText(':L40–52');
+  await expect(range).toBeVisible();
+  const box = await range.boundingBox();
+  expect(box.x + box.width).toBeLessThanOrEqual(390);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+  const check = page.locator('[data-slot="answer-check"]').last();
+  await expect(check).toContainText('wrong lines: ConfirmationError is declared at line 61 of this file');
+});

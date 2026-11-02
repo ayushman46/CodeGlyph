@@ -244,6 +244,10 @@ export function citationsToSources(citations, { onSelect, hrefFor } = {}) {
     return {
       id: `${citation.file_path}:${citation.start_line || 0}-${citation.end_line || 0}:${citation.index}`,
       title: range ? `${citation.file_path}:${range}` : String(citation.file_path || ''),
+      // Shown apart from the path, so a narrow screen truncates the path and
+      // never the line range.
+      path: String(citation.file_path || ''),
+      range: range || undefined,
       domain,
       // The same badge and reason as the Sources panel ("Imported
       // definition: `View`, loaded by lib/application.js:18").

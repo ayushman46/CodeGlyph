@@ -112,6 +112,19 @@ function ActionButton({ label, isPressed, className, children, onClick }) {
   );
 }
 
+/** The source's name: the path truncates first, its line range always stays visible. */
+function SourceTitle({ source }) {
+  if (!source.path || !source.range) {
+    return <span className="min-w-0 truncate underline decoration-line-strong underline-offset-2">{source.title}</span>;
+  }
+  return (
+    <span data-slot="source-title" className="flex min-w-0 underline decoration-line-strong underline-offset-2" title={source.title}>
+      <span className="min-w-0 truncate">{source.path}</span>
+      <span data-slot="source-range" className="shrink-0">:{source.range}</span>
+    </span>
+  );
+}
+
 function SourceLink({ source }) {
   const { href, onSelect, target, rel } = source;
   const className = cn('flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-ink no-underline!', 'motion-safe:transition-interactive hover:bg-surface-3');
@@ -119,13 +132,13 @@ function SourceLink({ source }) {
     <>
       {source.detail ? (
         <span className="flex min-w-0 flex-col">
-          <span className="min-w-0 truncate underline decoration-line-strong underline-offset-2">{source.title}</span>
+          <SourceTitle source={source} />
           <span data-slot="source-detail" className="min-w-0 truncate text-[11px] leading-4 text-ink-3" title={source.detail}>
             {source.detail.replace(/`/g, '')}
           </span>
         </span>
       ) : (
-        <span className="min-w-0 truncate underline decoration-line-strong underline-offset-2">{source.title}</span>
+        <SourceTitle source={source} />
       )}
       {source.badge && (
         <span data-slot="source-badge" className="ms-auto shrink-0 rounded-md border border-line bg-surface px-1.5 text-[10.5px] leading-4 text-ink-2">

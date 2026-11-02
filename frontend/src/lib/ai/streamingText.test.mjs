@@ -234,3 +234,14 @@ test('the sources under an answer carry the same badge and reason as the Sources
   assert.equal(plain.badge, undefined);
   assert.equal(plain.detail, undefined);
 });
+
+test('a source keeps its line range apart from its path, so a phone truncates only the path (round 5)', () => {
+  const [source, bare] = citationsToSources([
+    { file_path: 'httpx/_auth.py', start_line: 126, end_line: 142, cited_in_answer: true },
+    { file_path: 'README.md', cited_in_answer: true },
+  ]);
+  assert.equal(source.path, 'httpx/_auth.py');
+  assert.equal(source.range, 'L126–142');
+  assert.equal(source.title, 'httpx/_auth.py:L126–142');
+  assert.equal(bare.range, undefined);
+});
