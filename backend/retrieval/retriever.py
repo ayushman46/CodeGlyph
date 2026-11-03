@@ -4145,6 +4145,21 @@ def _binding_names(path: str, statements: list[Dict]) -> tuple[set[str], set[str
     return local, package
 
 
+def _star_bound_question_names(query: str, path: str, statements: list[Dict], bound: set[str],
+                               declared: set[str]) -> list[str]:
+    """Code names of the question that only a star import of this repository
+    can bind in ``path``: written as code, not declared by the file, not
+    imported by name, and the file has a local ``*`` import or re-export."""
+    from retrieval import provenance
+
+    if not any(local == "*" and (statement.get("kind") or provenance.classify_specifier(
+            path, statement["specifier"])[0]) in {"local", "relative", "alias"} for statement in statements
+               for local, _ in statement["bindings"]):
+        return []
+    return [name for name in _code_written_names(query)
+            if name not in declared and name not in bound and _identifier_shaped(name)]
+
+
 def _declared_names(lines: dict[int, str], path: str) -> set[str]:
     from retrieval.code_search import file_outline
 
@@ -4211,6 +4226,12 @@ def follows_imports(query: str, rows: list[Dict], actual_paths: list[str], unres
         # A package's binding counts when the question says import/export
         # or writes it like code; "the React hooks" alone is not about imports.
         if tokens & local or any(_identifier_shaped(token) or IMPORT_WORDING.search(query) for token in tokens & package):
+            return True
+        # ``from .wsgi import *`` / ``export * from './x'`` binds names the
+        # file never spells out: a name the question writes as code that the
+        # file neither declares nor imports by name comes through such an
+        # import ("Where are `WSGITransport` and `MockTransport` defined?").
+        if _star_bound_question_names(query, path, statements, local | package, declared):
             return True
         # "the parameter type classes core.py imports": a group of imported names.
         if _file_group(query, local, declared):
