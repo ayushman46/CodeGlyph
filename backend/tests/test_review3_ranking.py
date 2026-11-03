@@ -24,6 +24,9 @@
   (``src/flask/aplication.py``) gets that folder's listing and stays
   flagged, even when an example's manifest declares a package of the
   folder's name.
+* A dynamic import is found after a string holding ``//`` or ``#`` (a URL is
+  not a comment), and a nested call is its whole argument
+  (``require(path.join(dir, name))``).
 * Keyword-less method signatures are a JavaScript/TypeScript shape; in Java,
   Rust, PHP or Python files ``synchronized (lock) {`` or ``match (a, b) {``
   is control flow, not a declaration.
@@ -35,7 +38,7 @@ chunker (see test_import_following.py). No network.
 import unittest
 
 from api.query_router import build_context_with_coverage, validate_answer_references
-from retrieval import retriever
+from retrieval import provenance, retriever
 from retrieval.code_search import file_outline, line_declaration
 from test_import_following import ImportFollowingStoreCase, _covering, _line_of
 
@@ -290,6 +293,25 @@ class OwnFolderTypoTests(ImportFollowingStoreCase):
             self.store, repo_id, "It is defined in `src/demo/aplication.py`.", chunks)
         self.assertEqual(references[0]["reason"], "not_in_index")
         self.assertNotIn("package", references[0])
+
+
+class DynamicImportParsingTests(unittest.TestCase):
+    def test_strings_are_not_comments_and_nested_calls_are_whole(self):
+        found = provenance.dynamic_imports("lib/view.js", [
+            (1, "var url = 'http://example.com'; var fn = require(mod);"),
+            (2, "const engine = require(path.join(__dirname, 'engines', name));"),
+            (3, "require('./static'); // require(nope)"),
+            (4, "const locale = import(`./locale/${lang}.js`);"),
+        ])
+        self.assertEqual([(item["line"], item["text"]) for item in found], [
+            (1, "require(mod)"), (2, "require(path.join(__dirname, 'engines', name))"),
+            (4, "import(`./locale/${lang}.js`)"),
+        ])
+        found = provenance.dynamic_imports("pkg/loader.py", [
+            (1, "TAG = '#plugins'; module = importlib.import_module(name)"),
+            (2, "importlib.import_module('json')  # import_module(x)"),
+        ])
+        self.assertEqual([(item["line"], item["text"]) for item in found], [(1, "importlib.import_module(name)")])
 
 
 class KeywordlessMethodLanguageTests(unittest.TestCase):

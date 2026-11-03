@@ -542,15 +542,64 @@ def import_statements(path: str, numbered: list[tuple[int, str]]) -> list[dict]:
 
 # ``require(mod)``, ``import(name)``, ``importlib.import_module(name)``,
 # ``__import__(name)``: an import whose module is computed at run time.
-_JS_DYNAMIC_CALL = re.compile(r"""(?<![\w$.])(require|import)\(\s*(?!['"`]|\))([^)\n]{1,80})\)""")
-_PY_DYNAMIC_CALL = re.compile(r"""(?<![\w.])((?:importlib\.)?import_module|__import__)\(\s*(?!['"])([^)\n]{1,80})\)""")
+_JS_DYNAMIC_CALL = re.compile(r"(?<![\w$.])(require|import)\(")
+_PY_DYNAMIC_CALL = re.compile(r"(?<![\w.])((?:importlib\.)?import_module|__import__)\(")
+# A module written as one plain string (``require('./x')``, ``import(`./x`)``)
+# is a static import; anything else (``require(mod)``,
+# ``require(path.join(dir, name))``, ``'pkg.' + name``) is an expression.
+_STATIC_ARGUMENT = re.compile(r"""\s*(?:'[^'\\\n]*'|"[^"\\\n]*"|`[^`$\\\n]*`)\s*(?:,|$)""", re.DOTALL)
+
+
+def _code_part(line: str, marker: str, quotes: str) -> str:
+    """``line`` up to a comment ``marker`` that is outside string literals
+    (``'http://x'`` and ``'# tag'`` are strings, not comments)."""
+    quote = None
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if quote:
+            if char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+        elif char in quotes:
+            quote = char
+        elif line.startswith(marker, index):
+            return line[:index]
+        index += 1
+    return line
+
+
+def _call_argument(code: str, start: int) -> str | None:
+    """The text between the parenthesis at ``start`` and its match (nested
+    calls and strings included), or None when it does not close on the line."""
+    depth, quote = 0, None
+    for index in range(start, min(len(code), start + 400)):
+        char = code[index]
+        if quote:
+            if char == "\\":
+                continue
+            if char == quote and code[index - 1] != "\\":
+                quote = None
+            continue
+        if char in "'\"`":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return code[start + 1:index]
+    return None
 
 
 def dynamic_imports(path: str, numbered: list[tuple[int, str]]) -> list[dict]:
     """Imports whose module is an expression (``require(mod)`` in
     lib/view.js loading a template engine): ``{line, text}``. Their target
     cannot be resolved statically, so no graph edge exists for them.
-    Comments, docstrings and block comments are skipped."""
+    Comments, docstrings and block comments are skipped; comment markers
+    inside strings (``'http://x'``) are not comments."""
     language = language_of(path)
     pattern = _JS_DYNAMIC_CALL if language == "js" else _PY_DYNAMIC_CALL if language == "python" else None
     if pattern is None:
@@ -569,7 +618,7 @@ def dynamic_imports(path: str, numbered: list[tuple[int, str]]) -> list[dict]:
                 continue
             if not stripped or stripped.startswith(("//", "*")):
                 continue
-            code = line.split("//", 1)[0]
+            code = _code_part(line, "//", "'\"`")
         else:
             if open_quote is not None or not stripped or stripped.startswith("#"):
                 if '"""' in line or "'''" in line:
@@ -577,10 +626,15 @@ def dynamic_imports(path: str, numbered: list[tuple[int, str]]) -> list[dict]:
                 continue
             if '"""' in line or "'''" in line:
                 open_quote = triple_quote_state(line, open_quote)
-            code = line.split("#", 1)[0]
-        match = pattern.search(code)
-        if match:
-            found.append({"line": number, "text": f"{match.group(1)}({match.group(2).strip()})"})
+            code = _code_part(line, "#", "'\"")
+        for match in pattern.finditer(code):
+            argument = _call_argument(code, match.end() - 1)
+            if argument is None or not argument.strip() or _STATIC_ARGUMENT.match(argument):
+                continue
+            text = " ".join(argument.split())
+            text = text if len(text) <= 80 else text[:79] + "…"
+            found.append({"line": number, "text": f"{match.group(1)}({text})"})
+            break
     return found[:12]
 
 
