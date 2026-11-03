@@ -177,8 +177,8 @@ class AuxiliaryCandidateTests(ImportFollowingStoreCase):
     def test_release_history_wording_is_narrow(self):
         for question in ("Which version of the p-retry package does source/core/Ky.ts use?",
                          "How does the pool release connections?", "What does version_option add?"):
-            self.assertFalse(retriever.RELEASE_HISTORY_QUESTION_PATTERN.search(question), question)
-        self.assertTrue(retriever.RELEASE_HISTORY_QUESTION_PATTERN.search("What changed in the 0.28.0 release?"))
+            self.assertFalse(retriever.is_release_history_question(question), question)
+        self.assertTrue(retriever.is_release_history_question("What changed in the 0.28.0 release?"))
 
 
 TUTORIAL_LIKE = {

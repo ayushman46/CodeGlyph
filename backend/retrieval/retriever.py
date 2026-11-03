@@ -591,8 +591,10 @@ def build_evidence_plan(query: str, workflow: str = "general") -> dict:
         "tests_requested": question_wants_tests(query),
         "docs_requested": question_wants_docs(query),
         # A release-history question is answered by the changelog, an
-        # orientation file otherwise kept out (see is_overview_file).
-        "changelog_allowed": is_release_history_question(query),
+        # orientation file otherwise kept out (see is_overview_file); only
+        # a history question ranks it up (changelog_boost).
+        "changelog_allowed": changelog_admitted(query),
+        "changelog_boost": is_release_history_question(query),
         "tests_excluded": question_excludes_tests(query),
         "docs_excluded": question_excludes_docs(query),
     }
@@ -2049,29 +2051,55 @@ def question_wants_tests(query: str) -> bool:
 
 
 # "Which version removed app.del?", "What changed in the 0.28.0 release?":
-# release history, which a changelog (History.md, CHANGES.rst) records.
-_HISTORY_VERB = r"(?:remov|add|introduc|deprecat|chang|drop|replac|renam|fix)\w*"
-# Passive "when was X removed?" is about a release; "when does X change"
-# is not, so the passive form only, without "change"/"fix".
-_HISTORY_PARTICIPLE = r"(?:removed|added|introduced|deprecated|dropped|replaced|renamed)"
+# release history, which a changelog (History.md, CHANGES.rst) records. The
+# history is a past event about a named thing (removed/added/changed), or the
+# question names the changelog, release notes or a release by number. "Which
+# Python versions does httpx support and where would I change that?" asks
+# what the project supports now: the manifest answers it, not the changelog.
+_HISTORY_PAST = r"(?:removed|added|introduced|deprecated|dropped|replaced|renamed|changed|fixed)"
+_HISTORY_VERB = r"(?:remove|add|introduce|deprecate|drop|replace|rename|change|fix)"
+EXPLICIT_HISTORY_PATTERN = re.compile(
+    r"\brelease\s+notes?\b|\bchange-?logs?\b|\bv?\d+\.\d+(?:\.\d+)?\s+release\b",
+    re.IGNORECASE,
+)
 RELEASE_HISTORY_QUESTION_PATTERN = re.compile(
-    rf"\b(?:which|what)\s+(?:[\w.-]+\s+)?(?:version|release)s?\b[^?]*?\b{_HISTORY_VERB}"
-    rf"|\b{_HISTORY_VERB}\b[^?]*?\b(?:in|since)\s+(?:the\s+)?(?:version\s+|release\s+)?v?\d+\.\d+"
-    rf"|\bwhen\s+(?:was|were)\b[^?]*?\b{_HISTORY_PARTICIPLE}\b"
-    r"|\bv?\d+\.\d+(?:\.\d+)?\s+release\b|\brelease\s+notes?\b|\bchange-?logs?\b",
+    rf"\b(?:which|what)\s+(?:[\w.-]+\s+)?(?:version|release)s?\b[^?]*?\b{_HISTORY_PAST}\b"
+    rf"|\b{_HISTORY_PAST}\b[^?]*?\b(?:in|since)\s+(?:the\s+)?(?:version\s+|release\s+)?v?\d+\.\d+"
+    rf"|\bwhen\s+(?:was|were)\b[^?]*?\b{_HISTORY_PAST}\b"
+    rf"|\bwhen\s+did\b[^?]*?\b{_HISTORY_VERB}\b",
+    re.IGNORECASE,
+)
+# What the project supports or requires now ("which versions does it
+# support", "the minimum", "the pin", "the engines field"): not history.
+CURRENT_SUPPORT_PATTERN = re.compile(
+    r"\b(?:does|do|is|are|will|can)\b[^?]*?\b(?:support(?:s|ed)?|requir(?:e|es|ed)|needs?|needed)\b"
+    r"|\b(?:minimum|pin(?:s|ned)?|engines?)\b",
     re.IGNORECASE,
 )
 VERSION_NUMBER_PATTERN = re.compile(r"(?<![\w.])v?(\d+\.\d+(?:\.\d+)?)(?![\w.]*\w)")
 
 
 def is_release_history_question(query: str) -> bool:
-    return bool(RELEASE_HISTORY_QUESTION_PATTERN.search(NEGATED_SCOPE_PATTERN.sub(" ", query or "")))
+    """A question about release history: the changelog is evidence for it
+    and is ranked like a file the question names."""
+    text = NEGATED_SCOPE_PATTERN.sub(" ", query or "")
+    if EXPLICIT_HISTORY_PATTERN.search(text):
+        return True
+    return bool(RELEASE_HISTORY_QUESTION_PATTERN.search(text)) and not CURRENT_SUPPORT_PATTERN.search(text)
+
+
+def changelog_admitted(query: str) -> bool:
+    """The changelog may be evidence (not ranked up): a release-history
+    question, or one that writes a version number ("does 0.28 still accept
+    proxies="), where a release entry can answer it."""
+    text = NEGATED_SCOPE_PATTERN.sub(" ", query or "")
+    return is_release_history_question(text) or bool(VERSION_NUMBER_PATTERN.search(text))
 
 
 def question_wants_docs(query: str) -> bool:
     text = NEGATED_SCOPE_PATTERN.sub(" ", query or "")
     return (bool(DOC_QUESTION_PATTERN.search(text)) or is_explicit_overview_request(text)
-            or bool(RELEASE_HISTORY_QUESTION_PATTERN.search(text)))
+            or is_release_history_question(text))
 
 
 def question_excludes_tests(query: str) -> bool:
@@ -5781,6 +5809,7 @@ async def _retrieve_context(
     include_overview_files = include_overview or question_requests_overview_files(query, requested_paths)
     evidence_plan["overview_files_allowed"] = include_overview_files
     changelog_allowed = bool(evidence_plan.get("changelog_allowed"))
+    changelog_boost = changelog_allowed and bool(evidence_plan.get("changelog_boost"))
     editing_mode = workflow == "editing"
     issue_request = bool(evidence_plan.get("issue_reference"))
     previously_cited = {str(path) for path in (boost_paths or []) if path}
@@ -6300,7 +6329,7 @@ async def _retrieve_context(
         #    the same way ("which release added zstd": CHANGELOG.md).
         if (path_hints and path_matches_hints(path, path_hints)) or any(
             path.startswith(directory + "/") for directory in directory_candidates
-        ) or (changelog_allowed and _CHANGELOG_NAME.search(path)):
+        ) or (changelog_boost and _CHANGELOG_NAME.search(path)):
             scores[chunk_id] = scores.get(chunk_id, 0.0) + PATH_HINT_BOOST
         for pattern, penalty in noise_penalties:
             if pattern.search(lowered_path) and chunk_id not in titled_docs:
