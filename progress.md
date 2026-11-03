@@ -289,3 +289,14 @@ Checkpoint: final blind measurement round next (no tuning on it).
 
 ### Final measurement setup (round 10)
 Blind A/B: the same 18 self-written questions asked of the build at the start of the night (bb40637, worktree in scratchpad, API on :8222, own DB copy) and the current build (151dca4, :8000/:5180), Fast model, scored with identical rules. Nothing from this round is used for tuning.
+
+### Final blind A/B measurement (round 10, 18 self-written questions per build, Fast)
+| | Current build (151dca4) | Start of night (bb40637) |
+|---|---|---|
+| Correct / partially / wrong | 15 / 3 / 0 | 13 / 5 / 0 |
+| Citations correct | 131 / 133 | 122 / 122 |
+| False existence claims | 0 | 0 |
+| Expected facts missed | 5 | 10 |
+| False flags from the reference check | 6 | 4 |
+By kind (correct/partially): import/provenance 6/0 vs 3/3; ordinary named-file 5/0 vs 5/0; whole-app 3/1 vs 3/1; traps 1/2 vs 2/1. The new build follows imports to definitions and manifests (ky constants.ts, httpx default timeout _config.py:246, chardet optional extra pyproject.toml:56) where the old one could not; it maps TS `.js` specifiers to `.ts` (the old build falsely flagged them). Regressions found: the new import-claim check falsely flags relative module imports (`..globals`, `.provider`, `./core/constants.js`, `._config`) as "not imported", and `flask.json` was labelled an external package via examples/celery/pyproject.toml:7 (an example subproject's manifest), producing a not-in-index banner on a correct answer. 2 stray citations in one answer. Evaluator file: sim/round10/round10.json.
+Checkpoint: small fix agent for the two false-flag bugs (measured result above stands as measured); then final verification and report.
