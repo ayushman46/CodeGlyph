@@ -1048,10 +1048,8 @@ def callable_term_names(content: str, terms: list[str], conventions: frozenset[s
     if not wanted:
         return found
     # A method of a class the question names, whose own name carries another
-    # question word (``Choice.shell_complete`` for "completion of Choice
-    # values"), holds both words as one qualified name. The method's word may
-    # be the verb of the question's noun ("complete" for "completion").
-    nouns = {_noun_stem(term): term for term in terms if len(term) >= 3 and _noun_stem(term)}
+    # question word (``Choice.shell_complete`` for "Choice's shell completion"),
+    # holds both words as one qualified name.
     owner: tuple[str, int, list[str]] | None = None
     for line in str(content or "").split("\n"):
         stripped = line.lstrip()
@@ -1078,21 +1076,12 @@ def callable_term_names(content: str, terms: list[str], conventions: frozenset[s
             if term:
                 found.setdefault(term, set()).add(declaration[0])
         if owner and owner[2] and indent > owner[1]:
-            own = {wanted.get(provenance.word_stem(word)) or nouns.get(provenance.word_stem(word)) for word in words} - {None}
+            own = {wanted.get(provenance.word_stem(word)) for word in words} - {None}
             if own - set(owner[2]):
                 qualified = f"{owner[0]}.{declaration[0]}"
                 for term in {*own, *owner[2]}:
                     found.setdefault(term, set()).add(qualified)
     return found
-
-
-def _noun_stem(term: str) -> str | None:
-    """The verb stem of a noun made with -ion ("completion" -> "complet",
-    the stem of "complete"), or None."""
-    from retrieval import provenance
-
-    match = re.match(r"^([a-z]{4,})ions?$", term.lower())
-    return provenance.word_stem(match.group(1) + "e") if match else None
 
 
 # Words that open accessor, predicate and dispatcher names in every
@@ -2153,93 +2142,6 @@ def docs_dominate_keywords(rows: list[Dict]) -> bool:
 # How many times the best code's BM25 strength the best document must reach
 # for the documents to answer the question (``docs_dominate_keywords``).
 DOCS_DOMINANCE = 2.0
-
-_MARKDOWN_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
-_RST_UNDERLINE = re.compile(r"^([=\-~^\"'*+#`:.])\1{2,}\s*$")
-
-
-def document_headings(chunk: Dict) -> list[str]:
-    """Section titles in a documentation chunk: Markdown ``#`` headings and
-    reStructuredText titles (a line underlined with ``===``/``---``)."""
-    lines = str(chunk.get("content") or "").split("\n")
-    headings: list[str] = []
-    in_fence = False
-    for position, line in enumerate(lines):
-        if line.lstrip().startswith(("```", "~~~")):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        found = _MARKDOWN_HEADING.match(line)
-        if found:
-            headings.append(found.group(1))
-        elif position + 1 < len(lines) and line.strip() and _RST_UNDERLINE.match(lines[position + 1]) \
-                and len(lines[position + 1].strip()) >= len(line.strip()) - 1 and not _RST_UNDERLINE.match(line):
-            headings.append(line.strip())
-    return headings
-
-
-DOCS_ONLY_TERM_SECTIONS = 2
-
-
-def docs_only_term_sections(rows: list[Dict], terms: list[str], query: str = "") -> set[str]:
-    """Ids of the documentation sections that hold a question word no code
-    or test among the keyword candidates uses ("backoff" for "how do I turn
-    on retries with backoff?": only docs/user/advanced.rst's Automatic
-    Retries section has it), when at most DOCS_ONLY_TERM_SECTIONS do: the
-    word is the documentation's, so those sections are where it is answered.
-
-    The word must be part of what is asked, not of a framing clause before
-    it ("In practice, how does ...", "Roughly speaking, ..."), and the
-    section must also hold another of the question's words: a word that
-    occurs once in some prose is not, on its own, the question's topic."""
-    framing = set(framing_words(query))
-    content = [term for term in terms if len(term) >= 4 and term not in framing]
-    found: set[str] = set()
-    for term in content:
-        pattern = _term_regex(term)
-        docs = [row for row in rows if is_doc_path(str(row.get("file_path") or ""))
-                and pattern.search(str(row.get("content") or "").lower())]
-        if not docs or len(docs) > DOCS_ONLY_TERM_SECTIONS:
-            continue
-        if any(pattern.search(str(row.get("content") or "").lower()) for row in rows
-               if not is_doc_path(str(row.get("file_path") or ""))):
-            continue
-        others = [_term_regex(other) for other in content if other != term]
-        found.update(str(row.get("id")) for row in docs
-                     if any(other.search(str(row.get("content") or "").lower()) for other in others))
-    return found
-
-
-# "In practice, how does ...", "Out of curiosity, what ...": a clause before
-# the question proper, set off by a comma.
-_FRAMING_CLAUSE = re.compile(
-    r"^\s*([^,?.;:]{1,40}),\s*(?=(?:how|what|why|where|when|which|who|whose|does|do|did|is|are|was|were|can|could|"
-    r"should|would|will|in\s+which)\b)",
-    re.IGNORECASE,
-)
-
-
-def framing_words(query: str) -> list[str]:
-    """The lowercase words of a framing clause the question opens with."""
-    match = _FRAMING_CLAUSE.match(str(query or ""))
-    return [word.lower() for word in re.findall(r"[A-Za-z]+", match.group(1))] if match else []
-
-
-def heading_matches_question(chunk: Dict, terms: list[str]) -> bool:
-    """Whether a documentation section is titled with the question's topic:
-    one of its headings has two or more content words and every one of them
-    is a word of the question ("Custom Type Completion" for "how do I give
-    my custom parameter type tab completion?")."""
-    if not terms or not is_doc_path(str(chunk.get("file_path") or "")):
-        return False
-    for heading in document_headings(chunk):
-        words = [word for word in _name_words(re.sub(r"[{}`:~<>\[\]()]", " ", heading))
-                 if len(word) >= 3 and word not in QUERY_STOPWORDS]
-        if len(words) >= 2 and all(any(_word_matches(word, term) for term in terms) for word in words):
-            return True
-    return False
-
 
 def _path_noise_penalties(query: str, docs_dominant: bool = False) -> list[tuple[re.Pattern, float]]:
     """Demote evidence that matches many questions but rarely answers them.
@@ -3479,17 +3381,6 @@ async def _named_file_evidence(
     file_count = max(1, len(actual_paths))
     per_file_limit = max(2, (section_limit - len(companions) - sum(1 for row in imported if not row.get("_synthetic"))) // file_count)
     leading, rest = select_named_sections(ranked, per_file_limit, NAMED_FILE_LEADING_SECTIONS)
-    # A section that ends inside a declaration the question is about
-    # (``#calculateRetryDelay`` for "the retry decision logic") runs to the
-    # declaration's end when the whole declaration is not long.
-    extended = await extend_cut_declarations(store, repo_id, leading, [*names, *(focus.get("terms") or [])],
-                                             staging_prefix=staging_prefix)
-    if extended:
-        # The lines an extension took are not shown twice: a later section
-        # of the same file starts after them (or goes, when they hold it all).
-        rest = _trim_overlaps(extended, rest)
-        leading = [kept for section in leading for kept in (
-            [section] if any(section is item for item in extended) else _trim_overlaps(extended, [section]))]
     for section in [*leading, *rest]:
         section.pop("_section_score", None)
         section.pop("_section_named", None)
@@ -3507,74 +3398,6 @@ async def _named_file_evidence(
             evidence_plan["absent_terms"] = list(dict.fromkeys([*(evidence_plan.get("absent_terms") or []), *(
                 name for name in unretrieved if name.lower() in absent)]))
     return evidence
-
-
-def _trim_overlaps(extended: list[Dict], sections: list[Dict]) -> list[Dict]:
-    """``sections`` without the lines an extended section of the same file
-    now covers: an overlapping section starts after it, or is dropped."""
-    kept: list[Dict] = []
-    for section in sections:
-        start, end = int(section.get("start_line") or 0), int(section.get("end_line") or 0)
-        for other in extended:
-            if other.get("file_path") != section.get("file_path"):
-                continue
-            first, last = int(other["start_line"]), int(other["end_line"])
-            if first <= start <= last:
-                start = last + 1
-        if start > end:
-            continue
-        if start != int(section.get("start_line") or 0):
-            lines = str(section.get("content") or "").split("\n")
-            offset = start - int(section["start_line"])
-            section = {**section, "start_line": start, "content": "\n".join(lines[offset:])}
-        kept.append(section)
-    return kept
-
-
-async def extend_cut_declarations(store, repo_id: str, sections: list[Dict], words: list[str], *,
-                                  staging_prefix: str | None = None) -> list[Dict]:
-    """Extend, in place, each code section that ends inside a declaration
-    whose name carries one of ``words`` (a question word or code name) to
-    that declaration's end, when the declaration is at most
-    WHOLE_DECLARATION_LINES long. The reason says it was extended. Returns
-    the sections extended."""
-    from retrieval.code_search import indexed_file_lines, line_declaration
-
-    words = [word for word in words if word and word.lower() not in NAMING_CONVENTION_VERBS]
-    candidates = [section for section in sections if not section.get("_synthetic")
-                  and not is_doc_path(str(section.get("file_path") or ""))
-                  and not str(section.get("language") or "") in {"markdown", "text"}]
-    if not words or not candidates:
-        return []
-    extended: list[Dict] = []
-    paths = list(dict.fromkeys(str(section["file_path"]) for section in candidates))
-    files = await indexed_file_lines(store, repo_id, paths, staging_prefix=staging_prefix)
-    for section in candidates:
-        path = str(section["file_path"])
-        lines = files.get(path) or {}
-        start, end = int(section.get("start_line") or 0), int(section.get("end_line") or 0)
-        if not lines or end >= max(lines):
-            continue
-        best, best_name = end, ""
-        for number in range(start, end + 1):
-            found = line_declaration(lines.get(number, ""), path)
-            if not found:
-                continue
-            name_words = _name_words(found[0])
-            if found[0] not in words and not any(
-                    _word_matches(word, wanted.lower()) for word in name_words for wanted in words):
-                continue
-            extent = _declaration_extent(lines, number)
-            if end < extent <= number + WHOLE_DECLARATION_LINES - 1 and extent > best and all(
-                    line in lines for line in range(end + 1, extent + 1)):
-                best, best_name = extent, found[0]
-        if best > end:
-            section["content"] = "\n".join(lines[line] for line in range(start, best + 1))
-            section["end_line"] = best
-            section["_retrieval_reasons"] = [*(section.get("_retrieval_reasons") or []),
-                                             f"Extended to line {best}, the end of `{best_name}`"]
-            extended.append(section)
-    return extended
 
 
 def _code_written_names(query: str) -> list[str]:
@@ -6208,16 +6031,8 @@ async def _retrieve_context(
     # A question about tests is answered by tests, however the docs match.
     noise_penalties = _path_noise_penalties(query, docs_dominant=not editing_mode and not wants_tests
                                             and docs_dominate_keywords(sparse_chunks))
-    # A documentation section titled with the question's topic competes with
-    # the code instead of being demoted as restated vocabulary.
-    titled_docs = set() if editing_mode or wants_tests else {
-        str(chunk.get("id")) for chunk in [*sparse_chunks, *dense_chunks]
-        if heading_matches_question(chunk, question_terms)
-    } | docs_only_term_sections(sparse_chunks, question_terms, query)
 
     def demoted(chunk_or_path) -> bool:
-        if not isinstance(chunk_or_path, str) and str(chunk_or_path.get("id")) in titled_docs:
-            return False
         path = chunk_or_path if isinstance(chunk_or_path, str) else str(chunk_or_path.get("file_path") or "")
         lowered = path.lower()
         return any(pattern.search(lowered) for pattern, _ in noise_penalties)
@@ -6381,7 +6196,7 @@ async def _retrieve_context(
         ) or (changelog_boost and _CHANGELOG_NAME.search(path)):
             scores[chunk_id] = scores.get(chunk_id, 0.0) + PATH_HINT_BOOST
         for pattern, penalty in noise_penalties:
-            if pattern.search(lowered_path) and chunk_id not in titled_docs:
+            if pattern.search(lowered_path):
                 scores[chunk_id] = scores.get(chunk_id, 0.0) - penalty
                 break
         if path in previously_cited:

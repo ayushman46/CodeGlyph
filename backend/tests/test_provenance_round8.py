@@ -448,21 +448,6 @@ class DocsAndChangelogTests(ImportFollowingStoreCase):
         plain = await self.retrieve(repo_id, "How is zstd decoding done?")
         self.assertFalse([chunk for chunk in plain if chunk.get("file_path") == "CHANGELOG.md"])
 
-    def test_document_headings_are_read_from_markdown_and_rst(self):
-        chunk = {"file_path": "docs/a.md", "content": "# Title\n\n```\n# not a heading\n```\n\n## Custom Type Completion\n"}
-        self.assertEqual(retriever.document_headings(chunk), ["Title", "Custom Type Completion"])
-        rst = {"file_path": "docs/a.rst", "content": "Application Factories\n=====================\n\ntext\n"}
-        self.assertEqual(retriever.document_headings(rst), ["Application Factories"])
-        terms = retriever.search_terms("How do I give my custom parameter type tab completion?")
-        self.assertTrue(retriever.heading_matches_question(chunk, terms))
-        self.assertFalse(retriever.heading_matches_question(rst, terms))
-
-    async def test_a_docs_section_titled_with_the_question_competes_with_code(self):
-        repo_id = await self.add_repo(DOCS)
-        chunks = await self.retrieve(repo_id, "How do I give my custom parameter type tab completion?")
-        _, shown = build_context_with_coverage(chunks)
-        line = _line_of(DOCS["docs/shell-completion.md"], "## Custom Type Completion")
-        self.assertTrue(_covering(shown, "docs/shell-completion.md", line))
 
 
 KY_LIKE = {
@@ -500,33 +485,6 @@ TESTS_LIKE = {
 
 
 class WindowTests(ImportFollowingStoreCase):
-    async def test_a_section_that_cuts_a_declaration_the_question_is_about_runs_to_its_end(self):
-        repo_id = await self.add_repo(KY_LIKE)
-        text = KY_LIKE["source/core/Ky.ts"]
-        lines = text.split("\n")
-        start, decision = _line_of(text, "#calculateRetryDelay"), _line_of(text, "Retry-After decision")
-        end = decision + 2
-
-        def section(first: int, last: int) -> dict:
-            # As an index built before keyword-less methods were boundaries cut it.
-            return {"id": f"s{first}", "file_path": "source/core/Ky.ts", "start_line": first, "end_line": last,
-                    "language": "ts", "content": "\n".join(lines[first - 1:last]), "_retrieval_reasons": ["named"]}
-
-        cut, later = section(start - 20, start + 30), section(start + 31, end + 20)
-        extended = await retriever.extend_cut_declarations(self.store, repo_id, [cut], ["refactor", "retry", "decision"])
-        self.assertEqual(extended, [cut])
-        self.assertEqual(cut["end_line"], end)
-        self.assertEqual(cut["content"].split("\n")[-1], lines[end - 1])
-        self.assertIn(f"Extended to line {end}, the end of `calculateRetryDelay`", cut["_retrieval_reasons"][-1])
-        # The next section no longer repeats those lines.
-        trimmed = retriever._trim_overlaps(extended, [later])
-        self.assertEqual(trimmed[0]["start_line"], end + 1)
-        self.assertEqual(trimmed[0]["content"].split("\n")[0], lines[end])
-        # A declaration the question is not about stays cut.
-        other = section(start - 20, start + 30)
-        self.assertEqual(await retriever.extend_cut_declarations(self.store, repo_id, [other], ["timeout"]), [])
-        self.assertEqual(other["end_line"], start + 30)
-
     async def test_which_tests_cover_a_name_shows_the_best_named_tests_and_lists_the_rest(self):
         repo_id = await self.add_repo(TESTS_LIKE)
         chunks = await self.retrieve(repo_id, "Which tests cover blueprints registered with a url_prefix?")
