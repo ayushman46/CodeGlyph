@@ -1088,7 +1088,108 @@ R9_CASES = [
      "question": "Is it safe to switch the default query parser from simple to extended? what would break?",
      "expect": [("lib/application.js", 97), ("lib/utils.js", 162), ("lib/request.js", 231), ("test/req.query.js", 17)]},
 ]
-CASES = [*CASES, *GUARD_CASES, *R7_CASES, *R8_CASES, *G2_CASES, *R9_CASES]
+# Round 9 of the simulated customer (23 self-written questions, blind to
+# these cases), asked in its own words: targets verified line by line in the
+# sim database. "R10 ord" cases also fail on unjustified import following.
+R10_CASES = [
+    {"id": "R10 A1 express json/static packages", "user": "sim-onboard", "repo": "express", "workflow": "general",
+     "question": "Where do `express.json()` and `express.static()` actually come from? Is that code in lib/express.js "
+                 "or somewhere else?",
+     "expect": [("lib/express.js", 15), ("lib/express.js", 77), ("lib/express.js", 79), ("package.json", 36),
+                ("package.json", 59)]},
+    {"id": "R10 A2 httpx default.py httpcore pool", "user": "sim-dev", "repo": "httpx", "workflow": "general",
+     "question": "does httpx/_transports/default.py implement its own connection pool, or where does the httpcore it "
+                 "uses come from?",
+     "expect": [("httpx/_transports/default.py", 75), ("httpx/_transports/default.py", 156), ("pyproject.toml", 32)]},
+    {"id": "R10 A3 flask sessions.py serializers", "user": "sim-lead", "repo": "flask", "workflow": "general",
+     "question": "In src/flask/sessions.py, where do `URLSafeTimedSerializer` and `TaggedJSONSerializer` come from?",
+     "expect": [("src/flask/sessions.py", 11), ("src/flask/sessions.py", 14), ("src/flask/json/tag.py", 219),
+                ("pyproject.toml", 26)]},
+    {"id": "R10 A4 click testing.py termui patches", "user": "sim-first", "repo": "click", "workflow": "general",
+     "question": "CliRunner in src/click/testing.py does `from . import termui` and swaps out some termui things while "
+                 "invoking. Which termui attributes get patched, and where are they defined?",
+     "expect": [("src/click/testing.py", 16), ("src/click/testing.py", 513), ("src/click/testing.py", 519),
+                ("src/click/termui.py", 34), ("src/click/termui.py", 79), ("src/click/termui.py", 954)]},
+    {"id": "R10 A5 requests adapters.py two ProxyErrors", "user": "sim-maint", "repo": "requests", "workflow": "general",
+     "question": "src/requests/adapters.py seems to have two different `ProxyError`s. Which is which and where is each "
+                 "one defined?",
+     "expect": [("src/requests/adapters.py", 29), ("src/requests/adapters.py", 46), ("src/requests/exceptions.py", 74),
+                ("pyproject.toml", 21), ("src/requests/adapters.py", 722)]},
+    {"id": "R10 A6 ky Ky.ts error classes", "user": "sim-admin", "repo": "ky-http", "workflow": "general",
+     "question": "Which error classes does source/core/Ky.ts import, and do they all extend KyError? Where is NonError "
+                 "defined?",
+     "expect": [("source/core/Ky.ts", 1), ("source/errors/HTTPError.ts", 15), ("source/errors/NetworkError.ts", 11),
+                ("source/errors/ForceRetryError.ts", 11), ("source/errors/TimeoutError.ts", 7),
+                ("source/errors/NonError.ts", 8), ("source/errors/SchemaValidationError.ts", 25)]},
+    {"id": "R10 A7 ky bare index.ts replaceOption", "user": "sim-admin", "repo": "ky-http", "workflow": "general",
+     "question": "In `index.ts`, which file does the `replaceOption` export come from, and what does it do?",
+     "expect": [("source/index.ts", 111), ("source/utils/merge.ts", 53)]},
+    {"id": "R10 A8 httpx star imports without import wording", "user": "sim-dev", "repo": "httpx", "workflow": "general",
+     "question": "httpx/_transports/__init__.py is only star imports. Where are `WSGITransport` and `MockTransport` "
+                 "actually defined?",
+     "expect": [("httpx/_transports/__init__.py", 5), ("httpx/_transports/wsgi.py", 44),
+                ("httpx/_transports/mock.py", 15)]},
+    {"id": "R10 ord B1 flask from_prefixed_env nested key", "user": "sim-lead", "repo": "flask", "no_followed": True,
+     "workflow": "general",
+     "question": "Explain what from_prefixed_env in src/flask/config.py does with an env var like "
+                 "FLASK_SQLALCHEMY__ECHO=true.",
+     "expect": [("src/flask/config.py", 126), ("src/flask/config.py", 152), ("src/flask/config.py", 167)]},
+    # The question names `textwrap`, a module _textwrap.py imports, so its
+    # import line is justified evidence; this case does not fail on it.
+    {"id": "R10 B2 click _textwrap.py", "user": "sim-first", "repo": "click",
+     "workflow": "general",
+     "question": "Why does click have its own src/click/_textwrap.py instead of just using the standard textwrap module?",
+     "expect": [("src/click/_textwrap.py", 11), ("src/click/_textwrap.py", 38), ("src/click/_textwrap.py", 66)]},
+    {"id": "R10 ord B3 requests redirect Authorization", "user": "sim-maint", "repo": "requests", "no_followed": True,
+     "workflow": "general",
+     "question": "What happens in src/requests/sessions.py when a redirect sends me to a different host - does my "
+                 "Authorization header go along?",
+     "expect": [("src/requests/sessions.py", 273), ("src/requests/sessions.py", 309), ("src/requests/sessions.py", 154)]},
+    {"id": "R10 B4 ky timeout.ts refactor", "user": "sim-admin", "repo": "ky-http", "workflow": "general",
+     "question": "How would I refactor source/utils/timeout.ts to use AbortSignal.timeout() instead of the setTimeout + "
+                 "Promise approach?",
+     "expect": [("source/utils/timeout.ts", 11), ("source/utils/timeout.ts", 22), ("source/utils/timeout.ts", 33),
+                ("source/core/Ky.ts", 1244)]},
+    {"id": "R10 ord B5 httpx HTTPCORE_EXC_MAP thread-safe", "user": "sim-dev", "repo": "httpx", "no_followed": True,
+     "workflow": "general",
+     "question": "Is the lazy HTTPCORE_EXC_MAP initialization in httpx/_transports/default.py thread-safe?",
+     "expect": [("httpx/_transports/default.py", 71), ("httpx/_transports/default.py", 74),
+                ("httpx/_transports/default.py", 96)]},
+    {"id": "R10 C1 flask invented sansio/routing.py (trap)", "user": "sim-lead", "repo": "flask", "workflow": "general",
+     "question": "What does src/flask/sansio/routing.py do, and what does it import?",
+     "expect": [],
+     "generated": ["src/flask/sansio/app.py", "src/flask/sansio/blueprints.py", "src/flask/sansio/scaffold.py"]},
+    {"id": "R10 C2 requests invented build_session_pool (trap)", "user": "sim-maint", "repo": "requests",
+     "workflow": "general",
+     "question": "src/requests/api.py imports `build_session_pool` from sessions — where is that function defined?",
+     "expect": [("src/requests/api.py", 15)]},
+    {"id": "R10 C3 ky invented p-retry (trap)", "user": "sim-admin", "repo": "ky-http", "workflow": "general",
+     "question": "source/core/Ky.ts uses the `p-retry` package for its backoff — which version does package.json pin?",
+     "expect": [("package.json", None)]},
+    {"id": "R10 D1 requests retries default and docs", "user": "sim-maint", "repo": "requests", "workflow": "general",
+     "question": "Does requests retry failed requests by default, and how do I turn on retries with backoff?",
+     "expect": [("src/requests/adapters.py", 81), ("src/requests/adapters.py", 209), ("docs/user/advanced.rst", 1040)]},
+    {"id": "R10 D2 click Choice completion tests and logic", "user": "sim-first", "repo": "click", "workflow": "general",
+     "question": "Which tests cover tab completion of Choice values, and where is that completion logic implemented?",
+     "expect": [("tests/test_shell_completion.py", 146), ("src/click/types.py", 495)]},
+    {"id": "R10 D3 httpx proxy environment variables", "user": "sim-dev", "repo": "httpx", "workflow": "general",
+     "question": "How does httpx pick up proxy settings from environment variables like HTTPS_PROXY and NO_PROXY?",
+     "expect": [("httpx/_utils.py", 30), ("httpx/_client.py", 239), ("httpx/_client.py", 685)]},
+    {"id": "R10 D4 flask nginx proxy docs", "user": "sim-lead", "repo": "flask", "workflow": "general",
+     "question": "I'm putting my Flask app behind nginx. What does the documentation say I need so url_for and "
+                 "remote_addr see the real scheme/host/IP?",
+     "expect": [("docs/deploying/proxy_fix.rst", 25), ("docs/deploying/nginx.rst", None)]},
+    {"id": "R10 D5 httpx proxies deprecated and removed", "user": "sim-dev", "repo": "httpx", "workflow": "general",
+     "question": "When was the `proxies=` argument deprecated and in which release was it removed? What replaces it?",
+     "expect": [("CHANGELOG.md", 81), ("CHANGELOG.md", 40)]},
+    {"id": "R10 D6 express flip default query parser go/no-go", "user": "sim-onboard", "repo": "express",
+     "workflow": "general",
+     "question": "We want to flip the default query parser back to \"extended\" so ?user[name]=tj parses into nested "
+                 "objects. What would that touch, which tests would break, and is it a go?",
+     "expect": [("lib/application.js", 97), ("lib/application.js", 367), ("lib/utils.js", 162), ("lib/request.js", 231),
+                ("test/req.query.js", 17)]},
+]
+CASES = [*CASES, *GUARD_CASES, *R7_CASES, *R8_CASES, *G2_CASES, *R9_CASES, *R10_CASES]
 
 
 _FOLLOWED_METHODS = {"imported_definition", "import_map", "external_package", "dependency"}
@@ -1227,9 +1328,9 @@ def main() -> int:
     print(f"\nTarget recall {report['found']}/{report['total']} = {report['recall']:.0%}; "
           f"cases fully passing {report['cases_passed']}/{report['cases']}")
     for label, prefix in (("existing", None), ("R4", "R4 "), ("R5", "R5 "), ("R6", "R6 "),
-                          ("G ordinary", "G ord "), ("G import", "G imp "), ("R7", "R7 "), ("R8", "R8 "), ("G2", "G2 "), ("R9", "R9 ")):
+                          ("G ordinary", "G ord "), ("G import", "G imp "), ("R7", "R7 "), ("R8", "R8 "), ("G2", "G2 "), ("R9", "R9 "), ("R10", "R10 ")):
         group = [result for result in report["results"] if (result["id"].startswith(prefix) if prefix else
-                                                             not re.match(r"(?:R[4-9]|G|G2) ", result["id"]))]
+                                                             not re.match(r"(?:R[4-9]|R10|G|G2) ", result["id"]))]
         if group:
             passed = sum(1 for result in group if result.get("found") == result.get("total") and result.get("avoid_ok", True))
             print(f"  {label}: {sum(result['found'] for result in group)}/{sum(result['total'] for result in group)} "
