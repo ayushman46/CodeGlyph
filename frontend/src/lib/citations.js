@@ -197,6 +197,43 @@ export const identifierIssueLabel = (item) => (
       : 'not found in the indexed code'
 );
 
+/**
+ * Where in `markdown` each "not imported by" flag applies: the spans of the
+ * sentence that lists the name as an import (`{text, sentence}` from the
+ * server), keyed by the name. The same name written elsewhere in the answer
+ * is not the claim. A name whose sentence cannot be found has no entry and
+ * stays marked everywhere.
+ */
+export const importClaimSpans = (markdown, items) => {
+  const spans = new Map();
+  const text = String(markdown || '');
+  for (const item of Array.isArray(items) ? items : []) {
+    const name = String(item?.text || '').trim();
+    const sentence = String(item?.sentence || '').trim();
+    if (!name || !item?.not_imported_by || !sentence) continue;
+    const found = [];
+    // The shown markdown wraps plain paths in backticks; so does the sentence.
+    for (const written of new Set([sentence, normaliseCitationMarkdown(sentence)])) {
+      for (let at = text.indexOf(written); at >= 0; at = text.indexOf(written, at + 1)) {
+        found.push([at, at + written.length]);
+      }
+    }
+    if (!found.length) {
+      spans.set(name, null);
+    } else if (spans.get(name) !== null) {
+      spans.set(name, [...(spans.get(name) || []), ...found]);
+    }
+  }
+  return spans;
+};
+
+/** Whether a name at `offset` of the markdown is inside one of its claim spans (no spans: everywhere). */
+export const withinClaimSpans = (spans, name, offset) => {
+  const found = spans.get(name);
+  if (!found) return true;
+  return typeof offset === 'number' && found.some(([start, end]) => offset >= start && offset < end);
+};
+
 /** Why a missing name written only among the answer's next steps may be new. */
 export const SUGGESTED_ONLY_NOTE = 'named only under “Where to start”: a new name the answer proposes, or a mistake';
 

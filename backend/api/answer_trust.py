@@ -417,12 +417,17 @@ async def _names_not_in_index(store, repo_id: str, answer: str, evidence_chunks:
 # imports `httpcore` and `ssl`": a list of names the answer says a file
 # imports, written right after the claim.
 _IMPORT_CLAIM = re.compile(
-    r"\b(?:imports?|imported\s+modules?|requires?)\b(?:\s+(?:are|is|include|includes|only|just|also|both))*\s*:?\s*"
-    r"((?:`[^`\n]+`(?:\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or)\s+)?)+)",
+    r"\b(?:imports?|imported\s+modules?|(requires?))\b(?:\s+(?:are|is|include|includes|only|just|also|both))*\s*:?\s*"
+    r"((?:`[^`\n]+`(?:\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or)\s+)?)+)"
+    r"(?:\s+from\s+`([^`\n]+)`)?",
     re.IGNORECASE,
 )
 _NEGATION = re.compile(r"\b(?:no|not|nothing|never|none|neither|nor|without)\b|n't\b", re.IGNORECASE)
 _MODULE_NAME = re.compile(r"^[A-Za-z_$][\w$-]*(?:[./][A-Za-z_$][\w$-]*)*$")
+# "requires" is prose ("requires `secret_key` to be set") except for a
+# JavaScript file naming a package or file the way ``require()`` does:
+# ``body-parser``, ``node:events``, ``@scope/pkg``, ``./application``.
+_REQUIRED_MODULE = re.compile(r"^(?:node:)?(?:@[a-z0-9][\w.-]*/)?[a-z0-9][a-z0-9._-]*(?:/[a-z0-9._-]+)*$|^\.{1,2}/")
 
 
 async def find_unimported_names(store, repo_id: str, answer: str, evidence_chunks: list[dict], *,
@@ -433,7 +438,7 @@ async def find_unimported_names(store, repo_id: str, answer: str, evidence_chunk
     `contextlib`, `typing`, `traceback`") in a sentence that names one file
     of the evidence is checked, against that file's import statements in the
     index (modules, their parts, and the names they bind, lazy imports
-    included). Returns ``[{text, names, not_imported_by}]``; an absence claim
+    included). Returns ``[{text, names, not_imported_by, sentence}]``; an absence claim
     ("no `threading` import") is never flagged.
     """
     from api.query_router import extract_answer_references
@@ -442,7 +447,7 @@ async def find_unimported_names(store, repo_id: str, answer: str, evidence_chunk
 
     evidence_paths = list(dict.fromkeys(
         str(chunk.get("file_path") or "") for chunk in evidence_chunks if chunk.get("file_path")))
-    claims: list[tuple[str, list[str]]] = []
+    claims: list[tuple[str, list[str], str]] = []
     for line in _FENCED.sub(" ", str(answer or "")).split("\n"):
         for sentence in _SENTENCE_BREAK.split(line):
             matches = list(_IMPORT_CLAIM.finditer(sentence))
@@ -455,13 +460,21 @@ async def find_unimported_names(store, repo_id: str, answer: str, evidence_chunk
                 continue
             listed: list[str] = []
             for match in matches:
+                if match.group(1) and (provenance.language_of(files[0]) != "js" or not all(
+                        _REQUIRED_MODULE.match(name.group(1).strip()) for name in _INLINE_CODE.finditer(match.group(2)))):
+                    continue
                 # "nothing imports `threading`", "no `threading` import": an absence, not a list.
                 clause_head = sentence[max(sentence.rfind(";", 0, match.start()), sentence.rfind("(", 0, match.start()),
                                            sentence.rfind(",", 0, match.start())) + 1:match.start()]
                 if _NEGATION.search(clause_head):
                     continue
-                for name_match in _INLINE_CODE.finditer(match.group(1)):
-                    start = match.start(1) + name_match.start(1)
+                # "imports `ParamType` and `Choice` from `types`": members of
+                # a module; the claim holds when the file imports the module.
+                if match.group(3):
+                    listed.append(match.group(3).strip())
+                    continue
+                for name_match in _INLINE_CODE.finditer(match.group(2)):
+                    start = match.start(2) + name_match.start(1)
                     clause_start = max(sentence.rfind(";", 0, start), sentence.rfind("(", 0, start)) + 1
                     clause = sentence[clause_start:]
                     text = name_match.group(1).strip()
@@ -469,23 +482,59 @@ async def find_unimported_names(store, repo_id: str, answer: str, evidence_chunk
                                                                           start - clause_start + len(text))):
                         listed.append(text)
             if listed:
-                claims.append((files[0], list(dict.fromkeys(listed))))
+                claims.append((files[0], list(dict.fromkeys(listed)), sentence.strip()))
     if not claims:
         return []
-    lines_by_file = await indexed_file_lines(store, repo_id, [path for path, _ in claims], staging_prefix=staging_prefix)
+    lines_by_file = await indexed_file_lines(store, repo_id, [path for path, _, _ in claims], staging_prefix=staging_prefix)
     flagged: list[dict] = []
-    for path, names in claims:
+    for path, names, sentence in claims:
         lines = lines_by_file.get(path) or {}
         if not lines:
             continue
         imported: set[str] = set()
-        for statement in provenance.import_statements(path, sorted(lines.items())):
-            imported.update(part for part in re.split(r"[./]+", str(statement["specifier"])) if part)
+        statements = provenance.import_statements(path, sorted(lines.items()))
+        for statement in statements:
+            specifier = _NODE_PREFIX.sub("", str(statement["specifier"]))
+            imported.update(part for part in re.split(r"[./]+", specifier) if part)
             imported.update(name for binding in statement["bindings"] for name in binding if name not in {"*", "default", ""})
+        imported.update(await _star_imported_names(store, repo_id, path, statements, staging_prefix=staging_prefix))
         for name in names:
-            if not any(part in imported for part in [name, *re.split(r"[./]+", name)[:1]]):
-                flagged.append({"text": name, "names": [name], "not_imported_by": path})
+            plain = _NODE_PREFIX.sub("", name)
+            if not any(part in imported for part in [plain, *re.split(r"[./]+", plain)[:1]]):
+                # The sentence that makes the claim: the name is marked
+                # there, not wherever else the answer writes it.
+                flagged.append({"text": name, "names": [name], "not_imported_by": path, "sentence": sentence})
     return flagged
+
+
+_NODE_PREFIX = re.compile(r"^node:")
+
+
+async def _star_imported_names(store, repo_id: str, path: str, statements: list[dict], *,
+                               staging_prefix: str | None = None) -> set[str]:
+    """The names a file's local star imports bring in (``from ._client import
+    *``): each target's ``__all__`` or ``export`` declarations, or every name
+    it declares when it has neither."""
+    from retrieval.code_search import indexed_file_lines, outline_from_lines
+    from retrieval.retriever import _exported_names, _statement_targets
+
+    stars = [statement for statement in statements if any(local == "*" for local, _ in statement["bindings"])]
+    if not stars:
+        return set()
+    edges = await store.fetch_all(
+        "SELECT target_file, line_number, import_name FROM repo_dependencies WHERE repo_id = ? AND source_file = ?",
+        [repo_id, path],
+    )
+    targets = list(dict.fromkeys(target for statement in stars for target in _statement_targets(statement, edges, statements)
+                                 if target))
+    if not targets:
+        return set()
+    files = await indexed_file_lines(store, repo_id, targets, staging_prefix=staging_prefix)
+    names: set[str] = set()
+    for target, target_lines in files.items():
+        exported = _exported_names(target, target_lines)
+        names.update(exported or (str(item["name"]).rsplit(".", 1)[-1] for item in outline_from_lines(target_lines, target)))
+    return names
 
 
 # The answer template's section for next steps ("## Where to start"): what

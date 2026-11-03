@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   answerLinkTarget, citationTarget, commitFromCitations, compactPath, githubBlobUrl, groupByDirectory, looksLikePath, markdownWithPermalinks,
-  externalPackageLabel, identifierIssueLabel, manifestReference, retrievalMethodLabel, viewerTargetLabel, matchCitation, normaliseCitationMarkdown, parseReference,
+  externalPackageLabel, identifierIssueLabel, importClaimSpans, manifestReference, retrievalMethodLabel, viewerTargetLabel, matchCitation, normaliseCitationMarkdown, parseReference,
   parseRepository, partialDeclaration, referenceReasonLabel, resolveReference,
-  summariseReferences,
+  summariseReferences, withinClaimSpans,
 } from './citations.js';
 
 test('looksLikePath accepts repository paths and rejects prose', () => {
@@ -372,4 +372,20 @@ test('resolveReference: a reference resolved through an import path keeps its te
   assert.equal(resolved.reference.path, 'source/utils/timeout.ts');
   assert.equal(resolved.note, 'written as the import path source/utils/timeout.js; resolves to source/utils/timeout.ts');
   assert.equal(resolveReference('lib/express.js', { answerReferences }).note, undefined);
+});
+
+test('a name listed as an import a file lacks is marked in that sentence only', () => {
+  const sentence = 'The only imports of `httpx/_transports/default.py` are `contextlib` and `traceback`.';
+  const markdown = `Use \`traceback\` to print the stack.\n\n${sentence}\n\nLater \`traceback\` again.`;
+  const spans = importClaimSpans(markdown, [
+    { text: 'traceback', names: ['traceback'], not_imported_by: 'httpx/_transports/default.py', sentence },
+  ]);
+  const claim = markdown.indexOf(sentence) + sentence.indexOf('`traceback`');
+  assert.equal(withinClaimSpans(spans, 'traceback', claim), true);
+  assert.equal(withinClaimSpans(spans, 'traceback', markdown.indexOf('`traceback`')), false);
+  assert.equal(withinClaimSpans(spans, 'traceback', markdown.lastIndexOf('`traceback`')), false);
+  // A name not found in the index, or a claim whose sentence is not found, is marked everywhere.
+  assert.equal(withinClaimSpans(spans, 'made_up', 3), true);
+  const lost = importClaimSpans(markdown, [{ text: 'traceback', not_imported_by: 'a.py', sentence: 'Not in the answer.' }]);
+  assert.equal(withinClaimSpans(lost, 'traceback', 0), true);
 });

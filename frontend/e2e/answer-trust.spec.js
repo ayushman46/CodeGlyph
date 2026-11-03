@@ -150,6 +150,24 @@ test('code names and references the index does not back are flagged with the act
   await expect(search.getByRole('list', { name: 'Partial matches' }).getByRole('button', { name: /extensions\.md:1/ })).toBeVisible();
 });
 
+test('a name listed as an import a file lacks is marked in that sentence only (review 4)', async ({ page }) => {
+  await mockApi(page);
+  const claim = 'The only imports of `httpx/_transports/default.py` are `contextlib` and `traceback`.';
+  const answer = ['## Direct answer', 'Errors keep their `traceback` for the caller.', '', claim].join('\n');
+  await routeStream(page, () => [['done', done({
+    answer,
+    unverified_identifiers: [{ text: 'traceback', names: ['traceback'], not_imported_by: 'httpx/_transports/default.py', sentence: claim }],
+  })]]);
+  await page.goto('/app/r/cal.com');
+  await ask(page, 'What does httpx/_transports/default.py import?');
+
+  const prose = page.locator('.prose-answer').last();
+  await expect(prose.locator('code', { hasText: 'traceback' })).toHaveCount(2);
+  const marked = prose.locator('code[data-identifier-status="not-imported"]');
+  await expect(marked).toHaveCount(1);
+  await expect(marked.locator('xpath=..')).toContainText('The only imports of');
+});
+
 test('an answer that says it did not retrieve a name offers a one-click code search', async ({ page }) => {
   await mockApi(page);
   await routeStream(page, () => [['done', done({

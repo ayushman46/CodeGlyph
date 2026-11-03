@@ -11,7 +11,7 @@ import { citationsToSources, shouldPaceReply } from '../../lib/ai/streamingText'
 import { absenceTerms, markdownSection, pathsStatedAbsent, searchName, splitSearchMatches, termsNotInEvidence, unbackedPaths, withoutInterruptionNote } from '../../lib/answerText';
 import {
   answerLinkTarget, basename, citationExcerpt, citationTarget, compactPath, formatLines, groupByDirectory, markdownWithPermalinks,
-  SUGGESTED_ONLY_NOTE, identifierIssueLabel, manifestReference, matchCitation, normaliseCitationMarkdown, referenceReasonLabel, resolveReference, summariseReferences,
+  SUGGESTED_ONLY_NOTE, identifierIssueLabel, importClaimSpans, manifestReference, matchCitation, normaliseCitationMarkdown, referenceReasonLabel, resolveReference, summariseReferences, withinClaimSpans,
 } from '../../lib/citations';
 import { highlightLines } from '../../lib/prism';
 import useStore from '../../store/useStore';
@@ -706,6 +706,11 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
       .filter((item) => item?.text && item.not_imported_by)
       .map((item) => [String(item.text).trim(), identifierIssueLabel(item)]),
   ), [message.unverified_identifiers]);
+  // A name listed as an import a file lacks is marked in that sentence only.
+  const claimSpans = useMemo(
+    () => importClaimSpans(markdown, message.unverified_identifiers),
+    [markdown, message.unverified_identifiers],
+  );
   const suggestedOnly = useMemo(() => new Set(
     (Array.isArray(message.unverified_identifiers) ? message.unverified_identifiers : [])
       .filter((item) => item?.text && item.suggested_only)
@@ -785,7 +790,7 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
         );
       }
       const missing = missingNames.get(text.trim());
-      if (missing) {
+      if (missing && withinClaimSpans(claimSpans, text.trim(), node?.position?.start?.offset)) {
         // A code name that occurs nowhere in the indexed code, or that the
         // answer lists as an import of a file that does not import it.
         const issue = nameIssues.get(text.trim());
@@ -824,7 +829,7 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
       </div>
     ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [citations, message.answer_references, message.id, repoName, openFile, openReference, missingNames, nameIssues, suggestedOnly, canCopySections, getSection]);
+  }), [citations, message.answer_references, message.id, repoName, openFile, openReference, missingNames, nameIssues, claimSpans, suggestedOnly, canCopySections, getSection]);
 
   // The Sources disclosure: cited sections first, each opening the file
   // viewer at its lines (a modified or middle click follows the GitHub
