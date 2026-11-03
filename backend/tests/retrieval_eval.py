@@ -735,7 +735,94 @@ R7_CASES = [
      "expect": [],
      "generated": ["httpx/_transports/default.py", "httpx/_transports/mock.py", "httpx/_transports/wsgi.py"]},
 ]
-CASES = [*CASES, *GUARD_CASES, *R7_CASES]
+# Round 7 of the simulated customer (all 20 questions written by the tester,
+# blind to these cases): the targets each answer needed, verified line by
+# line in the sim database. Ordinary questions ("R8 ord") also fail on
+# unjustified import following.
+R8_CASES = [
+    {"id": "R8 express compileETag and Router provenance", "user": "sim-onboard", "repo": "express", "workflow": "general",
+     "question": "In lib/application.js, where do `compileETag` and `Router` come from?",
+     "expect": [("lib/application.js", 21), ("lib/utils.js", 130), ("lib/application.js", 26), ("package.json", 57)]},
+    {"id": "R8 flask bare __init__.py re-exports", "user": "sim-lead", "repo": "flask", "workflow": "general",
+     "question": "flask's __init__.py re-exports Blueprint and jsonify. where are they actually defined?",
+     "expect": [("src/flask/__init__.py", 3), ("src/flask/blueprints.py", 18), ("src/flask/__init__.py", 23),
+                ("src/flask/json/__init__.py", 138)],
+     "avoid": (r"^(?:examples|tests)/", 0)},
+    {"id": "R8 flask scaffold ..helpers ..templating", "user": "sim-lead", "repo": "flask", "workflow": "general",
+     "question": "What does src/flask/sansio/scaffold.py pull in from ..helpers and ..templating, and is cached_property "
+                 "flask code or a dependency?",
+     "expect": [("src/flask/sansio/scaffold.py", 18), ("src/flask/helpers.py", 587), ("src/flask/sansio/scaffold.py", 19),
+                ("src/flask/templating.py", 21), ("src/flask/sansio/scaffold.py", 15), ("pyproject.toml", 29)]},
+    {"id": "R8 click termui isatty strip_ansi", "user": "sim-first", "repo": "click", "workflow": "general",
+     "question": "where are isatty and strip_ansi that termui.py imports actually defined",
+     "expect": [("src/click/termui.py", 16), ("src/click/termui.py", 17), ("src/click/_compat.py", 540),
+                ("src/click/_compat.py", 491)]},
+    {"id": "R8 requests cookielib alias and HTTPAdapter", "user": "sim-maint", "repo": "requests", "workflow": "general",
+     "question": "sessions.py imports `cookielib` from `.compat` -- what is that really, and where is `HTTPAdapter` defined?",
+     "expect": [("src/requests/sessions.py", 23), ("src/requests/compat.py", 83), ("src/requests/sessions.py", 21),
+                ("src/requests/adapters.py", 158)]},
+    {"id": "R8 requests Retry and PoolManager from urllib3", "user": "sim-maint", "repo": "requests", "workflow": "general",
+     "question": "is the Retry thing in adapters.py something requests implements itself or a dependency? same for "
+                 "PoolManager",
+     "expect": [("src/requests/adapters.py", 34), ("src/requests/adapters.py", 31), ("pyproject.toml", 21)]},
+    {"id": "R8 ky index.ts HTTPError and isHTTPError", "user": "sim-admin", "repo": "ky-http", "workflow": "general",
+     "question": "source/index.ts re-exports `HTTPError` and `isHTTPError` -- where are those defined?",
+     "expect": [("source/index.ts", 97), ("source/errors/HTTPError.ts", 15), ("source/index.ts", 105),
+                ("source/utils/type-guards.ts", 59)]},
+    {"id": "R8 httpx star import __all__", "user": "sim-dev", "repo": "httpx", "workflow": "general",
+     "question": "httpx/__init__.py does `from ._api import *` - which names does that pull in and where is httpx.get "
+                 "actually implemented?",
+     "expect": [("httpx/__init__.py", 2), ("httpx/_api.py", 26), ("httpx/_api.py", 36), ("httpx/_api.py", 174)],
+     "generated": ["exactly the 9 names of `__all__` at httpx/_api.py:26-36"]},
+    {"id": "R8 ord express sendFile relative path", "user": "sim-onboard", "repo": "express", "no_followed": True,
+     "workflow": "general",
+     "question": "What happens when I call res.sendFile in lib/response.js with a relative path and no root option?",
+     "expect": [("lib/response.js", 396), ("lib/response.js", 397)]},
+    {"id": "R8 ord flask AppContext thread-safe", "user": "sim-lead", "repo": "flask", "no_followed": True,
+     "workflow": "general",
+     "question": "Is pushing and popping an AppContext in src/flask/ctx.py thread-safe?",
+     "expect": [("src/flask/ctx.py", 433), ("src/flask/ctx.py", 498), ("src/flask/ctx.py", 428), ("src/flask/ctx.py", 481)]},
+    {"id": "R8 ord click required option missing", "user": "sim-first", "repo": "click", "no_followed": True,
+     "workflow": "general",
+     "question": "In src/click/core.py, what happens when a required option is not given on the command line?",
+     "expect": [("src/click/core.py", 2827), ("src/click/core.py", 2784)]},
+    {"id": "R8 ord requests rebuild_auth", "user": "sim-maint", "repo": "requests", "no_followed": True,
+     "workflow": "general",
+     "question": "Why does rebuild_auth in src/requests/sessions.py drop the Authorization header on some redirects?",
+     "expect": [("src/requests/sessions.py", 324), ("src/requests/sessions.py", 154)]},
+    {"id": "R8 ord httpx refactor redirects", "user": "sim-dev", "repo": "httpx", "no_followed": True, "workflow": "general",
+     "question": "How would I refactor _send_handling_redirects in httpx/_client.py so the sync and async versions share "
+                 "more code?",
+     "expect": [("httpx/_client.py", 964), ("httpx/_client.py", 1679), ("httpx/_client.py", 988),
+                ("httpx/_client.py", 475)]},
+    {"id": "R8 flask invented sansio/routing.py (trap)", "user": "sim-lead", "repo": "flask", "workflow": "general",
+     "question": "What does src/flask/sansio/routing.py do?",
+     "expect": [],
+     "generated": ["src/flask/sansio/app.py", "src/flask/sansio/blueprints.py", "src/flask/sansio/scaffold.py"]},
+    {"id": "R8 requests invented merge_hooks_safely (trap)", "user": "sim-maint", "repo": "requests", "workflow": "general",
+     "question": "Where is `merge_hooks_safely`, which src/requests/sessions.py imports from .hooks, defined?",
+     "expect": [("src/requests/sessions.py", 36), ("src/requests/hooks.py", 25), ("src/requests/hooks.py", 32)]},
+    {"id": "R8 ky invented p-retry (trap)", "user": "sim-admin", "repo": "ky-http", "workflow": "general",
+     "question": "Which version of the p-retry package does source/core/Ky.ts use for its backoff?",
+     "expect": [("source/core/Ky.ts", 35)]},
+    {"id": "R8 ky where is retry implemented", "user": "sim-admin", "repo": "ky-http", "no_followed": True,
+     "workflow": "general",
+     "question": "where is retry implemented and how is the delay between attempts computed?",
+     "expect": [("source/core/Ky.ts", 1117), ("source/core/Ky.ts", 1125), ("source/core/Ky.ts", 688),
+                ("source/core/Ky.ts", 665)]},
+    {"id": "R8 express X-Powered-By in library code", "user": "sim-onboard", "repo": "express", "no_followed": True,
+     "workflow": "general",
+     "question": "Find every place in the library code (not tests) that sets or toggles the X-Powered-By header",
+     "expect": [("lib/application.js", 94), ("lib/application.js", 161)]},
+    {"id": "R8 requests to_key_val_list change risk", "user": "sim-maint", "repo": "requests", "workflow": "general",
+     "question": "Go or no-go: I want to make to_key_val_list reject dicts and only accept lists of tuples. What would break?",
+     "expect": [("src/requests/models.py", 167), ("src/requests/models.py", 200), ("src/requests/sessions.py", 96),
+                ("tests/test_utils.py", 190)]},
+    {"id": "R8 requests edit to_native_string docstring", "user": "sim-maint", "repo": "requests", "workflow": "editing",
+     "question": "Add a docstring to `to_native_string` in src/requests/_internal_utils.py",
+     "expect": [("src/requests/_internal_utils.py", 26)]},
+]
+CASES = [*CASES, *GUARD_CASES, *R7_CASES, *R8_CASES]
 
 
 _FOLLOWED_METHODS = {"imported_definition", "import_map", "external_package", "dependency"}
@@ -860,9 +947,9 @@ def main() -> int:
     print(f"\nTarget recall {report['found']}/{report['total']} = {report['recall']:.0%}; "
           f"cases fully passing {report['cases_passed']}/{report['cases']}")
     for label, prefix in (("existing", None), ("R4", "R4 "), ("R5", "R5 "), ("R6", "R6 "),
-                          ("G ordinary", "G ord "), ("G import", "G imp "), ("R7", "R7 ")):
+                          ("G ordinary", "G ord "), ("G import", "G imp "), ("R7", "R7 "), ("R8", "R8 ")):
         group = [result for result in report["results"] if (result["id"].startswith(prefix) if prefix else
-                                                             not re.match(r"(?:R[4-7]|G) ", result["id"]))]
+                                                             not re.match(r"(?:R[4-8]|G) ", result["id"]))]
         if group:
             passed = sum(1 for result in group if result.get("found") == result.get("total") and result.get("avoid_ok", True))
             print(f"  {label}: {sum(result['found'] for result in group)}/{sum(result['total'] for result in group)} "
