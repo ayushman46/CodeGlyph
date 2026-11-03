@@ -23,6 +23,9 @@
   shortens (MAX for maximum), a plural, one unstated part before the last
   (DEFAULT_MAX_REDIRECTS for "the default for redirects",
   DEFAULT_TIMEOUT_CONFIG for "the default timeout"), never two.
+* A question word only documentation uses keeps those sections from
+  demotion only when it is part of what is asked (not a framing clause:
+  "In practice, ...") and the section holds another question word.
 * ``setup.cfg`` mentioned in a comment or a string of the evidence is not a
   member of shown code: an invented file named without lines stays flagged.
 
@@ -257,6 +260,28 @@ class DefaultConstantWordingTests(ImportFollowingStoreCase):
     async def test_at_most_one_part_of_the_name_goes_unstated(self):
         self.assertEqual(await self.constants("What is the default expiry?"), "")
         self.assertNotIn("DEFAULT_POOL_TIMEOUT", await self.constants("What is the default for redirects?"))
+
+
+class DocsOnlyWordTests(unittest.TestCase):
+    ROWS = [
+        {"id": "code", "file_path": "src/click/utils.py", "content": "def _detect_program_name(path=None):\n    name = path\n"},
+        {"id": "commands", "file_path": "docs/commands.md", "content": "In practice, groups nest commands.\n"},
+        {"id": "retries", "file_path": "docs/user/advanced.rst",
+         "content": "Automatic Retries\n-----------------\nRetries with backoff use urllib3's Retry.\n"},
+    ]
+
+    def ids(self, question: str) -> set[str]:
+        return retriever.docs_only_term_sections(self.ROWS, retriever.search_terms(question), question)
+
+    def test_a_framing_word_does_not_lift_documentation(self):
+        self.assertEqual(retriever.framing_words("In practice, how does click detect the program name?"),
+                         ["in", "practice"])
+        self.assertEqual(self.ids("In practice, how does click detect the program name?"), set())
+
+    def test_a_documentation_word_of_the_question_still_lifts_its_section(self):
+        self.assertEqual(self.ids("How do I turn on retries with backoff?"), {"retries"})
+        # The word alone, with none of the question's other words beside it, is not the topic.
+        self.assertEqual(self.ids("How do I configure backoff for the program?"), set())
 
 
 class MemberReferenceTests(ImportFollowingStoreCase):

@@ -2166,16 +2166,21 @@ def document_headings(chunk: Dict) -> list[str]:
 DOCS_ONLY_TERM_SECTIONS = 2
 
 
-def docs_only_term_sections(rows: list[Dict], terms: list[str]) -> set[str]:
+def docs_only_term_sections(rows: list[Dict], terms: list[str], query: str = "") -> set[str]:
     """Ids of the documentation sections that hold a question word no code
     or test among the keyword candidates uses ("backoff" for "how do I turn
     on retries with backoff?": only docs/user/advanced.rst's Automatic
     Retries section has it), when at most DOCS_ONLY_TERM_SECTIONS do: the
-    word is the documentation's, so those sections are where it is answered."""
+    word is the documentation's, so those sections are where it is answered.
+
+    The word must be part of what is asked, not of a framing clause before
+    it ("In practice, how does ...", "Roughly speaking, ..."), and the
+    section must also hold another of the question's words: a word that
+    occurs once in some prose is not, on its own, the question's topic."""
+    framing = set(framing_words(query))
+    content = [term for term in terms if len(term) >= 4 and term not in framing]
     found: set[str] = set()
-    for term in terms:
-        if len(term) < 4:
-            continue
+    for term in content:
         pattern = _term_regex(term)
         docs = [row for row in rows if is_doc_path(str(row.get("file_path") or ""))
                 and pattern.search(str(row.get("content") or "").lower())]
@@ -2184,8 +2189,25 @@ def docs_only_term_sections(rows: list[Dict], terms: list[str]) -> set[str]:
         if any(pattern.search(str(row.get("content") or "").lower()) for row in rows
                if not is_doc_path(str(row.get("file_path") or ""))):
             continue
-        found.update(str(row.get("id")) for row in docs)
+        others = [_term_regex(other) for other in content if other != term]
+        found.update(str(row.get("id")) for row in docs
+                     if any(other.search(str(row.get("content") or "").lower()) for other in others))
     return found
+
+
+# "In practice, how does ...", "Out of curiosity, what ...": a clause before
+# the question proper, set off by a comma.
+_FRAMING_CLAUSE = re.compile(
+    r"^\s*([^,?.;:]{1,40}),\s*(?=(?:how|what|why|where|when|which|who|whose|does|do|did|is|are|was|were|can|could|"
+    r"should|would|will|in\s+which)\b)",
+    re.IGNORECASE,
+)
+
+
+def framing_words(query: str) -> list[str]:
+    """The lowercase words of a framing clause the question opens with."""
+    match = _FRAMING_CLAUSE.match(str(query or ""))
+    return [word.lower() for word in re.findall(r"[A-Za-z]+", match.group(1))] if match else []
 
 
 def heading_matches_question(chunk: Dict, terms: list[str]) -> bool:
@@ -6165,7 +6187,7 @@ async def _retrieve_context(
     titled_docs = set() if editing_mode or wants_tests else {
         str(chunk.get("id")) for chunk in [*sparse_chunks, *dense_chunks]
         if heading_matches_question(chunk, question_terms)
-    } | docs_only_term_sections(sparse_chunks, question_terms)
+    } | docs_only_term_sections(sparse_chunks, question_terms, query)
 
     def demoted(chunk_or_path) -> bool:
         if not isinstance(chunk_or_path, str) and str(chunk_or_path.get("id")) in titled_docs:
