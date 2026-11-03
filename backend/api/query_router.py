@@ -1478,7 +1478,7 @@ async def _note_declared_elsewhere(store, repo_id: str, answer: str, references:
             continue
         start, end = int(item["start_line"]), int(item.get("end_line") or item["start_line"])
         for name in names:
-            declared = _declaration_line(lines, name)
+            declared = _declaration_line(lines, name, item["file_path"])
             if declared and not start <= declared <= end:
                 item["declared_at"] = {"name": name, "line": declared}
                 break

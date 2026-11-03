@@ -1619,7 +1619,7 @@ async def imported_name_declarations(store, repo_id: str, targets: list[str], im
             break
         for target in targets[:2]:
             lines = files.get(target) or {}
-            line = _declaration_line(lines, name) if lines else None
+            line = _declaration_line(lines, name, target) if lines else None
             if not line:
                 continue
             importer_count = counts[name]
@@ -3549,7 +3549,7 @@ def _is_thin_entry(lines: dict[int, str], statements: list[Dict]) -> bool:
     return len(code) <= THIN_ENTRY_CODE_LINES and sum(1 for number in code if number in imports) * 2 >= len(code)
 
 
-def _declaration_line(lines: dict[int, str], name: str) -> int | None:
+def _declaration_line(lines: dict[int, str], name: str, path: str | None = None) -> int | None:
     """Where ``name`` is declared in a file: a top-level declaration first, then any."""
     from retrieval.code_search import line_declaration
 
@@ -3557,7 +3557,7 @@ def _declaration_line(lines: dict[int, str], name: str) -> int | None:
     nested = None
     for number in sorted(lines):
         text = lines[number]
-        found = line_declaration(text)
+        found = line_declaration(text, path)
         declared = bool(found and found[0] == name)
         stripped = text.lstrip()
         if not declared and stripped and not text[:1].isspace():
@@ -4318,7 +4318,7 @@ def _expand_module_members(chosen: list[dict], files: dict[str, dict[int, str]],
             continue
         uses = _uses_in_lines(lines, min(lines), max(lines), {item["local"]: (item["statement"], "")})
         members = [member for _, member, _ in uses if member]
-        members = [member for member in dict.fromkeys(members) if _declaration_line(target_lines, member)]
+        members = [member for member in dict.fromkeys(members) if _declaration_line(target_lines, member, item["target"])]
         if group and len(members) < 3:
             members.extend(entry["name"] for entry in file_outline("\n".join(_file_list(target_lines)), item["target"])
                            if group_match_score(entry["name"], group) and entry["name"] not in members
@@ -4461,11 +4461,11 @@ async def _imported_definition(helper: _ImportFollowing, target: str, lines: dic
             return None
         line, exported = export
         if exported:
-            declared = _declaration_line(lines, exported)
+            declared = _declaration_line(lines, exported, target)
             if declared and declared != line:
                 return (target, declared, _declaration_end(lines, declared, limit, whole),
                         f"default export `{exported}`", f"; exported at {target}:{line}")
-            if declared == line and (line_declaration(lines[line]) or ("",))[0] == exported:
+            if declared == line and (line_declaration(lines[line], target) or ("",))[0] == exported:
                 # ``export default async function timeout(...) {``: the
                 # export is the declaration, shown through its end.
                 return target, line, _declaration_end(lines, line, limit, whole), f"default export `{exported}`", ""
@@ -4478,7 +4478,7 @@ async def _imported_definition(helper: _ImportFollowing, target: str, lines: dic
         return target, line, _declaration_end(lines, line, limit, whole), "default export", ""
     if not name:
         return None
-    declared = _declaration_line(lines, name)
+    declared = _declaration_line(lines, name, target)
     if declared:
         return target, declared, _declaration_end(lines, declared, limit, whole), f"`{name}`", ""
     # ``from .app import Flask`` reached a package ``__init__`` that imports
@@ -4500,7 +4500,7 @@ async def _imported_definition(helper: _ImportFollowing, target: str, lines: dic
         # binding lines are its definition, with what they resolve to.
         return _alias_binding(helper, target, name, holders)
     next_lines = (await helper.read([next_target])).get(next_target) or {}
-    declared = _declaration_line(next_lines, name)
+    declared = _declaration_line(next_lines, name, next_target)
     if not declared:
         return None
     return (next_target, declared, _declaration_end(next_lines, declared, limit, whole), f"`{name}`",
@@ -6134,7 +6134,7 @@ async def subclass_evidence(store, repo_id: str, query: str, evidence_plan: dict
     overrides: list[tuple[dict, int, str]] = []
     if methods:
         for entry in declarations:
-            for line, name, _text in member_declarations(entry["rows"], entry["line"], methods):
+            for line, name, _text in member_declarations(entry["rows"], entry["line"], methods, entry["file_path"]):
                 overrides.append((entry, line, name))
         if not bases:
             # No class named: every declaration of the method, with the class it is in.

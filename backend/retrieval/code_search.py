@@ -28,7 +28,7 @@ import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 
-from ingest.chunker import CLASS_METHOD_REGEX, SYMBOL_REGEX
+from ingest.chunker import _JS_LIKE_LANGUAGES, CLASS_METHOD_REGEX, SYMBOL_REGEX
 
 logger = logging.getLogger(__name__)
 
@@ -110,12 +110,25 @@ _ASSIGNED_FUNCTION = re.compile(
 )
 
 
-def line_declaration(line: str) -> tuple[str, str] | None:
+def keywordless_methods(path: str | None) -> bool:
+    """Whether a file's language writes class methods without a keyword
+    (``async #retry() {``): JavaScript/TypeScript-like files, as the chunker
+    decides. Elsewhere that shape is control flow (Java ``synchronized (lock)
+    {``, Rust ``match (a, b) {``, PHP ``elseif``). An unknown path keeps the
+    old behaviour."""
+    if path is None:
+        return True
+    name = str(path).rsplit("/", 1)[-1]
+    return "." in name and name.rsplit(".", 1)[-1].lower() in _JS_LIKE_LANGUAGES
+
+
+def line_declaration(line: str, path: str | None = None) -> tuple[str, str] | None:
     """``(name, kind)`` when ``line`` declares something, else None.
 
     Uses the chunker's declaration pattern, so a name found here is the name
     stored in ``chunks.symbols``. ``kind`` is the declaring keyword (``class``,
-    ``def``, ``function``...) or ``method`` for a bare method signature.
+    ``def``, ``function``...) or ``method`` for a bare method signature, which
+    only JavaScript/TypeScript-like files (``path``) write without a keyword.
     """
     if not line or len(line) > _MAX_DECLARATION_LINE:
         return None
@@ -125,7 +138,7 @@ def line_declaration(line: str) -> tuple[str, str] | None:
         if assigned:
             return assigned.group(1), "function"
         # ``  async #retry(): Promise<void> {``: a keyword-less class method.
-        method = CLASS_METHOD_REGEX.match(line)
+        method = CLASS_METHOD_REGEX.match(line) if keywordless_methods(path) else None
         if method and method.group(1) not in _NOT_NAMES and method.group(1) not in _NOT_METHOD_NAMES:
             return method.group(1), "method"
         return None
@@ -215,7 +228,7 @@ def file_outline(content: str, path: str, *, limit: int = 3000) -> list[dict]:
         return _markdown_outline(lines, limit)
     entries: list[dict] = []
     for index, line in enumerate(lines):
-        found = line_declaration(line)
+        found = line_declaration(line, path)
         if not found:
             continue
         name, kind = found
@@ -487,7 +500,7 @@ def _scan_file(scan: _FileScan, patterns: list[re.Pattern], identifiers: set[str
             if not found:
                 continue
             spans, whole = found
-            declared = line_declaration(line)
+            declared = line_declaration(line, scan.path)
             strength = declaration_strength(declared[0], identifiers) if declared and whole else 0
             text, display_spans = _display(line, spans)
             seen[number] = {
@@ -816,7 +829,7 @@ def symbol_match_tier(name: str, query: str) -> int | None:
     return 4
 
 
-def _container(lines: list[str], index: int) -> str | None:
+def _container(lines: list[str], index: int, path: str | None = None) -> str | None:
     """The declaration a line sits in, within one section (``ParamType`` for its methods)."""
     indent = _indent(lines[index])
     if indent == 0:
@@ -825,7 +838,7 @@ def _container(lines: list[str], index: int) -> str | None:
         text = lines[position]
         if not text.strip() or _indent(text) >= indent:
             continue
-        found = line_declaration(text)
+        found = line_declaration(text, path)
         if found:
             return found[0]
         if _indent(text) == 0:
@@ -849,7 +862,7 @@ async def _declared_inside(store, repo_id: str, path: str, owner_line: int, memb
     for row in rows:
         start = int(row.get("start_line") or 1)
         for index, line in enumerate(str(row.get("content") or "").split("\n")):
-            if owner_line < start + index < member_line and _indent(line) == 0 and line_declaration(line):
+            if owner_line < start + index < member_line and _indent(line) == 0 and line_declaration(line, path):
                 return False
     return True
 
@@ -926,7 +939,7 @@ async def find_symbols(store, repo_id: str, query: str, *, limit: int = 20, stag
         lines = str(row.get("content") or "").split("\n")
         found_any = False
         for index, line in enumerate(lines):
-            declared = line_declaration(line)
+            declared = line_declaration(line, path)
             if not declared or declared[0] != name:
                 continue
             found_any = True
@@ -935,7 +948,7 @@ async def find_symbols(store, repo_id: str, query: str, *, limit: int = 20, stag
                 continue
             seen.add(key)
             results.append({"name": name, "kind": declared[1], "path": path, "line": start + index,
-                            "container": _container(lines, index)})
+                            "container": _container(lines, index, path)})
         if not found_any:
             # The chunker saw a declaration this line-by-line check cannot
             # (it spans lines): point at the first whole-word mention.
@@ -944,7 +957,7 @@ async def find_symbols(store, repo_id: str, query: str, *, limit: int = 20, stag
             if index is not None and (path, start + index) not in seen:
                 seen.add((path, start + index))
                 results.append({"name": name, "kind": "symbol", "path": path, "line": start + index,
-                                "container": _container(lines, index)})
+                                "container": _container(lines, index, path)})
         if len(results) >= limit:
             break
     return results[:limit]
@@ -1123,9 +1136,11 @@ async def find_subclass_declarations(store, repo_id: str, base: str, *, staging_
     return ordered, capped
 
 
-def member_declarations(rows: list[dict], class_line: int, names: list[str]) -> list[tuple[int, str, str]]:
+def member_declarations(rows: list[dict], class_line: int, names: list[str],
+                        path: str | None = None) -> list[tuple[int, str, str]]:
     """``(line, name, text)`` of methods named ``names`` declared in the class body that starts at ``class_line``."""
     wanted = set(names)
+    path = path or next((str(row["file_path"]) for row in rows if row.get("file_path")), None)
     lines: dict[int, str] = {}
     for row in rows:
         start = int(row.get("start_line") or 1)
@@ -1140,7 +1155,7 @@ def member_declarations(rows: list[dict], class_line: int, names: list[str]) -> 
     for number in numbers[1:]:
         if number > end:
             break
-        declared = line_declaration(lines[number])
+        declared = line_declaration(lines[number], path)
         if declared and declared[0] in wanted:
             found.append((number, declared[0], lines[number]))
     return found
