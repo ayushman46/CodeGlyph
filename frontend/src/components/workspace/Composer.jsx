@@ -227,7 +227,7 @@ const WorkflowMenu = ({ value, onChange, disabled }) => {
       <MenuTrigger disabled={disabled} render={<Button variant="link" size="sm" className="max-w-full min-w-0" />}>
         <span className="sr-only">Workflow: </span>
         <Icon aria-hidden="true" />
-        <span className="min-w-0 truncate @max-sm:sr-only">{selected.short}</span>
+        <span className="min-w-0 truncate @max-md:sr-only">{selected.short}</span>
         <ChevronDown aria-hidden="true" className="size-3 text-ink-3" />
       </MenuTrigger>
       <MenuPopup align="start" className="min-w-56">
@@ -263,6 +263,9 @@ const Separator = () => <span aria-hidden="true" className="px-1">·</span>;
  */
 const PROMPT_BAR_LAYOUT = [
   '[&_[data-slot=prompt-bar-actions]]:contents',
+  // One row of controls: the menus truncate before Send wraps onto a row
+  // of its own (a narrow composer beside an open file viewer).
+  '[&_[data-slot=prompt-bar-controls]]:flex-nowrap',
   '[&_[data-slot=prompt-bar-suggestions]_[role=option]>span:last-child]:min-w-0',
   '[&_[data-slot=prompt-bar-suggestions]_[role=option]>span:last-child]:shrink',
   '[&_[data-slot=prompt-bar-suggestions]_[role=option]>span:last-child]:[overflow-wrap:anywhere]',
@@ -496,7 +499,7 @@ const Composer = forwardRef(({ onSubmit, onStop, busy, disabled, disabledReason,
             <Segmented
               size="sm"
               label="Mode"
-              className="shrink-0 @max-sm:[&_svg]:hidden"
+              className="shrink-0 @max-md:[&_svg]:hidden"
               value={editing ? 'edit' : 'ask'}
               onChange={(mode) => {
                 setPreferences((current) => ({ ...current, mode }));

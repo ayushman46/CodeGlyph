@@ -99,7 +99,8 @@ const RepoAccessButton = ({ repo }) => {
           aria-label={count ? `Share ${repo.repo_name} (shared with ${count})` : `Share ${repo.repo_name}`}
           title="Share with teammates"
         >
-          <span className="hidden sm:inline">Share</span>
+          {/* The header's width decides (container query), not the window's. */}
+          <span className="hidden @2xl:inline">Share</span>
           {count > 0 && <span className="font-mono text-[11px] text-ink-3" aria-hidden="true">{count}</span>}
         </Button>
       ) : (
@@ -111,7 +112,7 @@ const RepoAccessButton = ({ repo }) => {
           aria-label={`Shared with you by ${ownerName(repo)}: ${ROLE_LABELS[roleOf(repo)]} access`}
           title={`Shared with you by ${ownerName(repo)}`}
         >
-          <span className="hidden sm:inline">{ROLE_LABELS[roleOf(repo)]}</span>
+          <span className="hidden @2xl:inline">{ROLE_LABELS[roleOf(repo)]}</span>
         </Button>
       )}
       {owner

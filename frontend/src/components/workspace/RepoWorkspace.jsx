@@ -691,29 +691,31 @@ const RepoWorkspace = ({ repo, onRequestDialog }) => {
         aria-hidden={covered ? 'true' : undefined}
         inert={covered ? '' : undefined}
       >
-        {/* Header: one row of controls; status and links underneath. */}
+        {/* Header: one row of controls; status and links underneath. Its
+            breakpoints are the header's own width (container queries), so an
+            open file viewer narrows it the way a small window would. */}
         <div className="@container shrink-0 border-b border-line bg-canvas px-4 py-2.5 sm:px-6 sm:py-3">
           <div className="flex items-center gap-2 sm:gap-3">
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-center gap-2">
                 <h1 className="truncate text-[15px] font-semibold tracking-tight text-ink" title={repo.repo_name}>{repo.repo_name}</h1>
-                <span className="hidden sm:inline-flex"><Badge tone={statusTone(repo)} dot>{phaseLabel(repo)}</Badge></span>
+                <span className="hidden shrink-0 @lg:inline-flex"><Badge tone={statusTone(repo)} dot>{phaseLabel(repo)}</Badge></span>
               </div>
               <div className="mt-0.5 flex min-w-0 items-center gap-x-3 text-[12px] text-ink-3">
-                <Badge tone={statusTone(repo)} dot className="sm:hidden">{phaseLabel(repo)}</Badge>
+                <Badge tone={statusTone(repo)} dot className="shrink-0 @lg:hidden">{phaseLabel(repo)}</Badge>
                 {repository && (
                   <a href={`https://github.com/${repository.fullName}`} target="_blank" rel="noreferrer" className="inline-flex min-w-0 items-center gap-1 hover:text-ink" title={`Open ${repository.fullName} on GitHub`}>
                     <span className="truncate">{repository.fullName}</span> <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" /><span className="sr-only">(opens GitHub)</span>
                   </a>
                 )}
                 {repo.ref && (
-                  <span className="hidden min-w-0 items-center gap-1 font-mono sm:inline-flex" title={`Indexed ${repo.ref_kind || 'ref'} ${repo.ref}`}>
+                  <span className="hidden min-w-0 items-center gap-1 font-mono @xl:inline-flex" title={`Indexed ${repo.ref_kind || 'ref'} ${repo.ref}`}>
                     {repo.ref_kind === 'tag' ? <Tag className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : <GitBranch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
                     <span className="truncate">{repo.ref}</span>
                   </span>
                 )}
                 {repo.commit_sha && (
-                  <span className="hidden shrink-0 items-center gap-1 font-mono md:inline-flex" title={`Indexed commit ${repo.commit_sha}`}>
+                  <span className="hidden shrink-0 items-center gap-1 font-mono @2xl:inline-flex" title={`Indexed commit ${repo.commit_sha}`}>
                     <GitCommitHorizontal className="h-3.5 w-3.5" aria-hidden="true" /> {shortSha(repo.commit_sha)}
                   </span>
                 )}
@@ -734,7 +736,7 @@ const RepoWorkspace = ({ repo, onRequestDialog }) => {
                     onClick={() => setTab(value)}
                     className={`inline-flex h-7 items-center gap-1.5 rounded-[10px] px-2.5 text-[12px] font-medium transition-colors ${tab === value ? 'bg-surface text-ink shadow-sm' : 'text-ink-3 hover:text-ink'}`}
                   >
-                    <Icon className="hidden h-3.5 w-3.5 sm:block" aria-hidden="true" /> {label}
+                    <Icon className="hidden h-3.5 w-3.5 @2xl:block" aria-hidden="true" /> {label}
                   </button>
                 ))}
               </div>

@@ -626,3 +626,43 @@ test('at 375 px a very long file name truncates so its line range stays on scree
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
+
+test('with a file open at 1400 px the chat header keeps its name and status, and Send stays on the controls row (round 8)', async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await mockApi(page);
+  const source = (file_path, start_line, end_line, method, reason) => ({
+    file_path, start_line, end_line, language: 'text', content: '', symbols: [], cited_in_answer: true,
+    retrieval_methods: [method], retrieval_reasons: [reason],
+    github_url: `https://github.com/calcom/cal.com/blob/${SHA}/${file_path}#L${start_line}-L${end_line}`,
+  });
+  await routeStream(page, () => [['done', done({
+    answer: '## Direct answer\nIt is declared in `package.json:L41`.',
+    citations: [source('package.json', 41, 41, 'external_package', 'External package declared in the manifest: debug ^4.4.0 (package.json:41)')],
+    answer_references: [{ text: 'package.json:L41', file_path: 'package.json', start_line: 41, end_line: 41, valid: true }],
+  })]]);
+  await page.goto('/app/r/cal.com');
+  await ask(page, 'Which version of debug is used?');
+  await page.locator('[data-slot="streaming-text-sources-trigger"]').last().click();
+  const list = page.locator('[data-slot="streaming-text-sources"]').last();
+  await list.locator('li', { hasText: 'package.json' }).first().locator('a, button').first().click();
+  await expect(page.getByRole('complementary', { name: 'File package.json' }).first()).toBeVisible();
+
+  // The repository name is whole and the status badge is shown.
+  const title = page.getByRole('heading', { level: 1, name: 'cal.com' });
+  await expect(title).toBeVisible();
+  expect(await title.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  // The status badge (beside the name, or under it in a narrow header) is shown whole.
+  const header = title.locator('xpath=ancestor::div[contains(@class, "@container")][1]');
+  const badges = await header.getByText(/^Ready/).evaluateAll((elements) => elements
+    .filter((element) => element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden')
+    .map((element) => element.scrollWidth <= element.clientWidth + 1 && element.getBoundingClientRect().width > 20));
+  expect(badges.length).toBeGreaterThan(0);
+  expect(badges.every(Boolean)).toBe(true);
+
+  // Send shares a row with the Ask / Edit & PR control.
+  const send = page.getByRole('button', { name: 'Send question' });
+  const askMode = page.getByRole('radio', { name: /Ask/ });
+  const [sendBox, askBox] = [await send.boundingBox(), await askMode.boundingBox()];
+  expect(Math.abs((sendBox.y + sendBox.height / 2) - (askBox.y + askBox.height / 2))).toBeLessThanOrEqual(8);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1400);
+});
