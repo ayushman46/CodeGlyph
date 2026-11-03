@@ -26,6 +26,7 @@ import logging
 import re
 import time
 from collections import OrderedDict, deque
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from ingest.chunker import _JS_LIKE_LANGUAGES, CLASS_METHOD_REGEX, SYMBOL_REGEX, python_module_assignment
@@ -1080,15 +1081,21 @@ async def evidence_candidate_rows(store, repo_id: str, needles: list[str], *, st
     return list(rows[:limit]), len(rows) > limit
 
 
-def matching_lines(rows: list[dict], pattern: re.Pattern) -> dict[str, dict[int, str]]:
-    """``{path: {line: text}}`` for every line of ``rows`` that ``pattern`` matches (overlaps counted once)."""
-    found: dict[str, dict[int, str]] = {}
+def row_lines(rows: list[dict]) -> Iterator[tuple[str, int, str]]:
+    """``(path, line number, text)`` for every line of ``rows`` (sections)."""
     for row in rows:
         path = str(row.get("file_path") or "")
         start = int(row.get("start_line") or 1)
         for offset, line in enumerate(str(row.get("content") or "").split("\n")):
-            if len(line) <= _MAX_DECLARATION_LINE and pattern.search(line):
-                found.setdefault(path, {})[start + offset] = line
+            yield path, start + offset, line
+
+
+def matching_lines(rows: list[dict], pattern: re.Pattern) -> dict[str, dict[int, str]]:
+    """``{path: {line: text}}`` for every line of ``rows`` that ``pattern`` matches (overlaps counted once)."""
+    found: dict[str, dict[int, str]] = {}
+    for path, number, line in row_lines(rows):
+        if len(line) <= _MAX_DECLARATION_LINE and pattern.search(line):
+            found.setdefault(path, {})[number] = line
     return found
 
 

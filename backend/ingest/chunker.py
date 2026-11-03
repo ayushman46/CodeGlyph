@@ -1,4 +1,5 @@
 import os
+import keyword
 import re
 import stat
 from collections.abc import Iterator
@@ -237,18 +238,33 @@ _JS_LIKE_LANGUAGES = frozenset({"js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "
 # ``FLAG_NEEDS_VALUE = object()``, ``UNSET: t.Final = ...``,
 # ``current_app: FlaskProxy = LocalProxy(...)``. An unannotated lowercase
 # assignment (``logger = ...``) and dunders (``__all__``) are not symbols.
-PY_MODULE_ASSIGNMENT_REGEX = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*(:[^=\n]+)?=(?!=)", re.MULTILINE)
+# Any top-level assignment, Python or JavaScript: ``NAME = ...``,
+# ``name: T = ...``, ``export const name = ...``, ``exports.name = ...``.
+# The one pattern for module constants, defaults and assigned names.
+TOP_LEVEL_ASSIGNMENT = re.compile(
+    r"^(?P<prefix>(?:module\.)?exports\.|(?:export\s+)?(?:var|let|const)\s+)?"
+    r"(?P<name>[A-Za-z_$][\w$]*)[ \t]*(?P<annotation>:[^=\n]+)?=(?!=)"
+)
 _PY_CONSTANT_NAME = re.compile(r"_?[A-Z][A-Z0-9_]+")
 _PY_LANGUAGES = frozenset({"py", "pyi"})
+
+
+def top_level_assignment(line: str) -> re.Match | None:
+    """The top-level assignment on ``line`` (groups ``prefix``, ``name``,
+    ``annotation``), else None. ``else: x = 1`` assigns ``x``, not ``else``."""
+    match = TOP_LEVEL_ASSIGNMENT.match(line or "")
+    if not match or (not match.group("prefix") and keyword.iskeyword(match.group("name"))):
+        return None
+    return match
 
 
 def python_module_assignment(line: str) -> tuple[str, str] | None:
     """``(name, kind)`` of a Python module-level constant (``const``) or
     annotated global (``variable``) declared on ``line``, else None."""
-    match = PY_MODULE_ASSIGNMENT_REGEX.match(line or "")
-    if not match:
+    match = top_level_assignment(line)
+    if not match or match.group("prefix") or "$" in match.group("name"):
         return None
-    name, annotation = match.group(1), match.group(2)
+    name, annotation = match.group("name"), match.group("annotation")
     if name.startswith("__") and name.endswith("__"):
         return None
     if _PY_CONSTANT_NAME.fullmatch(name):
@@ -316,8 +332,8 @@ def extract_symbols(content: str, language: str | None = None) -> List[str]:
         if len(symbols) >= _MAX_SYMBOLS:
             return symbols
     if language in _PY_LANGUAGES:
-        for match in PY_MODULE_ASSIGNMENT_REGEX.finditer(content):
-            found = python_module_assignment(match.group(0))
+        for line in content.split("\n"):
+            found = python_module_assignment(line)
             if not found or found[0] in seen:
                 continue
             seen.add(found[0])

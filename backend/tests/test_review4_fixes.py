@@ -26,6 +26,8 @@
 * A question word only documentation uses keeps those sections from
   demotion only when it is part of what is asked (not a framing clause:
   "In practice, ...") and the section holds another question word.
+* One top-level assignment pattern (module constants, defaults, assigned
+  names); ``else: x = 1`` is not a declaration of ``else``.
 * ``setup.cfg`` mentioned in a comment or a string of the evidence is not a
   member of shown code: an invented file named without lines stays flagged.
 
@@ -282,6 +284,21 @@ class DocsOnlyWordTests(unittest.TestCase):
         self.assertEqual(self.ids("How do I turn on retries with backoff?"), {"retries"})
         # The word alone, with none of the question's other words beside it, is not the topic.
         self.assertEqual(self.ids("How do I configure backoff for the program?"), set())
+
+
+class TopLevelAssignmentTests(unittest.TestCase):
+    def test_keywords_are_never_assigned_names(self):
+        from ingest.chunker import extract_symbols, python_module_assignment, top_level_assignment
+
+        for line in ("else: x = 1", "try: y = 2", "finally: z: int = 3"):
+            self.assertIsNone(python_module_assignment(line), line)
+            self.assertIsNone(top_level_assignment(line), line)
+        self.assertNotIn("else", extract_symbols("if a:\n    pass\nelse: x = 1\nLIMIT = 3\n", "py"))
+        self.assertEqual(python_module_assignment("current_app: Proxy = LocalProxy()"), ("current_app", "variable"))
+        for line, name in (("export const DEFAULT_TIMEOUT = 10", "DEFAULT_TIMEOUT"), ("exports.json = parser.json", "json"),
+                           ("let retries: number = 2", "retries")):
+            self.assertEqual(top_level_assignment(line).group("name"), name)
+            self.assertIsNone(python_module_assignment(line), line)
 
 
 class MemberReferenceTests(ImportFollowingStoreCase):

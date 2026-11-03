@@ -3700,11 +3700,6 @@ IMPORT_MAP_LINES = 30
 THIN_ENTRY_CODE_LINES = 40
 
 _QUESTION_TOKEN = re.compile(r"[A-Za-z_$][\w$]*")
-_VALUE_DECLARATION = (
-    r"^(?:export\s+)?(?:var|let|const)\s+{name}\s*[=:]",
-    r"^(?:module\.)?exports\.{name}\s*=",
-    r"^{name}\s*(?::[^=\n]+)?=(?!=)",
-)
 _DEFAULT_EXPORT_NAME = re.compile(
     r"^\s*(?:exports\s*=\s*)?module\.exports\s*=\s*(?:exports\s*=\s*)?([A-Za-z_$][\w$]*)\s*;?\s*$"
     r"|^\s*export\s+default\s+(?:async\s+)?(?:function\*?|class)\s+([A-Za-z_$][\w$]*)"
@@ -4055,7 +4050,8 @@ def _declaration_line(lines: dict[int, str], name: str, path: str | None = None)
     """Where ``name`` is declared in a file: a top-level declaration first, then any."""
     from retrieval.code_search import line_declaration
 
-    value_patterns = [re.compile(pattern.format(name=re.escape(name))) for pattern in _VALUE_DECLARATION]
+    from ingest.chunker import top_level_assignment
+
     nested = None
     for number in sorted(lines):
         text = lines[number]
@@ -4063,7 +4059,8 @@ def _declaration_line(lines: dict[int, str], name: str, path: str | None = None)
         declared = bool(found and found[0] == name)
         stripped = text.lstrip()
         if not declared and stripped and not text[:1].isspace():
-            declared = any(pattern.search(stripped) for pattern in value_patterns)
+            assigned = top_level_assignment(text)
+            declared = bool(assigned and assigned.group("name") == name)
         if not declared:
             continue
         if not text[:1].isspace():
@@ -4073,22 +4070,14 @@ def _declaration_line(lines: dict[int, str], name: str, path: str | None = None)
     return nested
 
 
-_ASSIGNMENT_TARGET = (
-    r"^(?:module\.)?exports\.{name}\s*=(?!=)",
-    r"^(?:export\s+)?(?:var|let|const)\s+{name}\s*=(?!=)",
-    r"^{name}\s*(?::[^=]+)?=(?!=)",
-)
-
-
 def _value_assignment_line(lines: dict[int, str], name: str) -> int | None:
     """The top-level line that assigns ``name`` a value (``exports.json =
     ...``, ``const x = ...``, ``x = ...``), or None."""
-    patterns = [re.compile(pattern.format(name=re.escape(name))) for pattern in _ASSIGNMENT_TARGET]
+    from ingest.chunker import top_level_assignment
+
     for number in sorted(lines):
-        text = lines[number]
-        if text[:1].isspace():
-            continue
-        if any(pattern.match(text) for pattern in patterns):
+        assigned = top_level_assignment(lines[number])
+        if assigned and assigned.group("name") == name:
             return number
     return None
 
@@ -7368,7 +7357,7 @@ async def setting_literal_evidence(store, repo_id: str, query: str, evidence_pla
     and lines that give it a value first, are shown as small windows. What
     sets a default is often one line no ranked section reaches.
     """
-    from retrieval.code_search import enclosing_declaration, evidence_candidate_rows
+    from retrieval.code_search import enclosing_declaration, evidence_candidate_rows, row_lines
 
     phrases = _question_phrases(query)
     if not phrases:
@@ -7384,15 +7373,10 @@ async def setting_literal_evidence(store, repo_id: str, query: str, evidence_pla
     for phrase in phrases:
         pattern = _literal_pattern(phrase)
         hits: dict[str, dict[int, bool]] = {}
-        for row in rows:
-            path = str(row.get("file_path") or "")
-            if not allowed(path) or is_doc_path(path):
-                continue
-            start = int(row.get("start_line") or 1)
-            for offset, line in enumerate(str(row.get("content") or "").split("\n")):
-                match = pattern.search(line) if len(line) <= 300 else None
-                if match:
-                    hits.setdefault(path, {})[start + offset] = _literal_given_value(line, match)
+        for path, number, line in row_lines(rows):
+            match = pattern.search(line) if len(line) <= 300 and allowed(path) and not is_doc_path(path) else None
+            if match:
+                hits.setdefault(path, {})[number] = _literal_given_value(line, match)
         # A literal in a few files, at least one of them code, names one
         # thing; a phrase written in many files is ordinary text.
         # A literal given a value in code (``set('query parser', ...)``) is
@@ -7434,11 +7418,10 @@ async def setting_literal_evidence(store, repo_id: str, query: str, evidence_pla
         found_test = _best_titled_test(files.get(path) or {}, query)
         if found_test and not any(item[0] == path and item[1] <= found_test[0] <= item[2] for item in planned):
             first, last, title = found_test
-            window = _evidence_window(path, files.get(path) or {}, first, last, language=None, label=None,
-                                      method="exact_search", evidence_plan=evidence_plan,
-                                      reason=f"Test in a file that sets {label}, titled like the question: \"{title}\"")
+            window = _reserved_window(path, files.get(path) or {}, first, last,
+                                      f"Test in a file that sets {label}, titled like the question: \"{title}\"",
+                                      evidence_plan)
             if window:
-                window["_reserve_budget"] = True
                 tests.append(window)
                 break
     for path, first, last, matched in planned:
@@ -7448,11 +7431,9 @@ async def setting_literal_evidence(store, repo_id: str, query: str, evidence_pla
         reason = f"Exact search for the string {label}: {_line_list(matched)}" + (
             f" ({_line_list(valued)} give{'s' if len(valued) == 1 else ''} it a value)" if valued else "") + (
             f", inside {', '.join(f'`{name}`' for name in enclosing)}" if enclosing else "")
-        window = _evidence_window(path, files.get(path) or {}, first, last, language=None, label=None,
-                                  method="exact_search", reason=reason, evidence_plan=evidence_plan)
+        window = _reserved_window(path, files.get(path) or {}, first, last, reason, evidence_plan)
         if window:
             window["symbols"] = enclosing
-            window["_reserve_budget"] = True
             windows.append(window)
     windows.extend(tests)
     if windows:
@@ -7460,7 +7441,7 @@ async def setting_literal_evidence(store, repo_id: str, query: str, evidence_pla
     return windows
 
 
-_DEFAULT_CONSTANT = re.compile(r"^([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\s*(?::[^=\n]+)?=(?!=)")
+_CONSTANT_NAME = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
 DEFAULT_CONSTANT_WINDOWS = 3
 
 
@@ -7476,7 +7457,8 @@ async def default_constant_evidence(store, repo_id: str, query: str, evidence_pl
     redirects" is DEFAULT_MAX_REDIRECTS, "the default timeout" is
     DEFAULT_TIMEOUT_CONFIG). Constants naming more of the question come
     first."""
-    from retrieval.code_search import evidence_candidate_rows
+    from ingest.chunker import top_level_assignment
+    from retrieval.code_search import evidence_candidate_rows, row_lines
 
     text = _without_file_paths(strip_answer_instructions(query))
     words = [word.lower() for word in re.findall(r"[A-Za-z][A-Za-z0-9]*", text)]
@@ -7499,22 +7481,18 @@ async def default_constant_evidence(store, repo_id: str, query: str, evidence_pl
         logger.debug("Default constant search failed (%s)", type(error).__name__)
         return []
     candidates: list[tuple[str, int, str, int, set[str], bool]] = []
-    for row in exclude_staged(rows, staging_prefix):
-        path = str(row.get("file_path") or "")
-        if is_test_path(path) or is_doc_path(path) or is_overview_file(path):
+    for path, number, line in row_lines(exclude_staged(rows, staging_prefix)):
+        match = top_level_assignment(line)
+        if (not match or not _CONSTANT_NAME.fullmatch(match.group("name"))
+                or is_test_path(path) or is_doc_path(path) or is_overview_file(path)):
             continue
-        start = int(row.get("start_line") or 1)
-        for offset, line in enumerate(str(row.get("content") or "").split("\n")):
-            match = _DEFAULT_CONSTANT.match(line)
-            if not match:
-                continue
-            parts = match.group(1).lower().split("_")
-            rest = [part for part in parts if part != "default"]
-            words_of = [{source for word in wanted if _names_part(part, word) for source in said[word]} for part in rest]
-            named = sum(1 for sources in words_of if sources)
-            if "default" in parts and named and len(rest) - named <= 1:
-                candidates.append((path, start + offset, match.group(1), 2 * named - len(rest),
-                                   set().union(*words_of), named == len(rest)))
+        parts = match.group("name").lower().split("_")
+        rest = [part for part in parts if part != "default"]
+        words_of = [{source for word in wanted if _names_part(part, word) for source in said[word]} for part in rest]
+        named = sum(1 for sources in words_of if sources)
+        if "default" in parts and named and len(rest) - named <= 1:
+            candidates.append((path, number, match.group("name"), 2 * named - len(rest),
+                               set().union(*words_of), named == len(rest)))
     # A name the question says whole wins over one that leaves a part
     # unstated for the same words (POOLSIZE, not POOL_TIMEOUT, for "pool size").
     complete = set().union(*(item[4] for item in candidates if item[5])) if candidates else set()
@@ -7533,14 +7511,23 @@ async def default_constant_evidence(store, repo_id: str, query: str, evidence_pl
     windows: list[Dict] = []
     for path, first, last, matched in planned:
         names = ", ".join(f"`{found[path][number][0]}`" for number in matched)
-        window = _evidence_window(path, files.get(path) or {}, first, last, language=None, label=None,
-                                  method="exact_search", evidence_plan=evidence_plan,
-                                  reason=f"Declares {names}, the default{'s' if len(matched) > 1 else ''} the question "
-                                         f"asks about ({_line_list(matched)})")
+        window = _reserved_window(path, files.get(path) or {}, first, last,
+                                  f"Declares {names}, the default{'s' if len(matched) > 1 else ''} the question asks "
+                                  f"about ({_line_list(matched)})", evidence_plan)
         if window:
-            window["_reserve_budget"] = True
             windows.append(window)
     return windows
+
+
+def _reserved_window(path: str, lines: dict[int, str], first: int, last: int, reason: str,
+                     evidence_plan: dict) -> Dict | None:
+    """A small exact-search window the context budget keeps (a setting's
+    line, a default constant, the test a changed default breaks)."""
+    window = _evidence_window(path, lines, first, last, language=None, label=None, method="exact_search",
+                              reason=reason, evidence_plan=evidence_plan)
+    if window:
+        window["_reserve_budget"] = True
+    return window
 
 
 def _search_prefix(word: str) -> str:
