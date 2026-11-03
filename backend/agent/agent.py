@@ -42,21 +42,27 @@ def _line_numbers(numbers: list) -> str:
 
 
 def _match_counts(by_file: list[dict]) -> str:
-    """Exact per-file counts of an exact search: calls, declarations,
-    comment or docstring mentions, other references."""
+    """Per-file counts of an exact search: imports, calls, declarations,
+    comment, docstring or string mentions, other references. Files only
+    partly read are marked approximate, never presented as exact."""
     if not by_file:
         return ""
     parts: list[str] = []
-    for kind, label in (("calls", "calls"), ("declarations", "declarations"),
-                        ("comments", "mentions in comments or docstrings"), ("other", "other references")):
+    for kind, label in (("calls", "calls"), ("declarations", "declarations"), ("imports", "imports"),
+                        ("comments", "mentions in comments or docstrings"), ("strings", "mentions in strings"),
+                        ("other", "other references")):
         files = [item for item in by_file if item.get(kind)]
         if not files:
             continue
         total = sum(len(item[kind]) for item in files)
         parts.append(f"{label}: {total} in {len(files)} file{'s' if len(files) != 1 else ''} ("
-                     + "; ".join(f"`{item['path']}` {len(item[kind])}: {_line_numbers(item[kind])}" for item in files) + ")")
+                     + "; ".join(f"`{item['path']}` {len(item[kind])}{' (approximate)' if item.get('partial') else ''}: "
+                                 f"{_line_numbers(item[kind])}" for item in files) + ")")
+    approximate = [item["path"] for item in by_file if item.get("partial")]
+    caveat = (" Files marked approximate were only partly read, so a line there may be misread: give their counts as "
+              "approximate." if approximate else "")
     return ("Counts of those matching lines, computed from the code (quote these numbers per file and never add them up "
-            "differently; a declaration or a comment is not a call): " + "; ".join(parts) + ".")
+            "differently; a declaration, an import or a comment is not a call): " + "; ".join(parts) + "." + caveat)
 
 
 def exact_search_notes(plan: dict) -> list[str]:

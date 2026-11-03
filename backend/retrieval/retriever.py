@@ -4075,17 +4075,24 @@ def _import_counts(path: str, statements: list[Dict]) -> list[str]:
         by_specifier.setdefault(statement["specifier"], []).append(statement)
     for specifier, group in by_specifier.items():
         group = [statement for statement in group if not statement["reexport"]]
+        # ``from .exceptions import *`` is every public name of the module,
+        # not a name called ``*``: counted as a statement of its own.
+        stars = [statement for statement in group if any(local == "*" for local, _ in statement["bindings"])]
         names = list(dict.fromkeys(
             imported if imported not in {"default", "*", ""} else local
-            for statement in group for local, imported in statement["bindings"]
+            for statement in group for local, imported in statement["bindings"] if local != "*"
         ))
         asked = any(statement.get("requested") for statement in group)
-        if names and asked:
+        if (names or stars) and asked:
             where = ", ".join(f"L{statement['first_line']}" + (f"-L{statement['last_line']}"
                               if statement["last_line"] > statement["first_line"] else "") for statement in group)
+            star_note = (f", plus every public name of `{specifier}` through {len(stars)} star import"
+                         f"{'s' if len(stars) != 1 else ''} (L{', L'.join(str(item['first_line']) for item in stars)})"
+                         if stars else "")
             counts.append(f"Count: {path} imports exactly {len(names)} name{'s' if len(names) != 1 else ''} from "
-                          f"`{specifier}` ({len(group)} statement{'s' if len(group) != 1 else ''} at {where}): "
-                          + ", ".join(f"`{name}`" for name in names[:24]) + (" ..." if len(names) > 24 else ""))
+                          f"`{specifier}` ({len(group)} statement{'s' if len(group) != 1 else ''} at {where})"
+                          + (": " + ", ".join(f"`{name}`" for name in names[:24]) + (" ..." if len(names) > 24 else "")
+                             if names else "") + star_note)
     reexports = [statement for statement in statements if statement["reexport"]]
     if reexports:
         names = [local for statement in reexports for local, _ in statement["bindings"] if local not in {"*"}]
@@ -4097,7 +4104,8 @@ def _import_counts(path: str, statements: list[Dict]) -> list[str]:
         split = (f": {len(names) - len(values)} type-only names (`export type ... from`) and {len(values)} values ("
                  + ", ".join(f"`{name}`" for name in values[:24]) + (" ..." if len(values) > 24 else "") + ")"
                  ) if type_only else ""
-        counts.append(f"Count: {path} re-exports {len(names)} names from {len(reexports)} `export ... from` statements"
+        named = sum(1 for statement in reexports if any(local != "*" for local, _ in statement["bindings"]))
+        counts.append(f"Count: {path} re-exports {len(names)} names from {named} `export ... from` statements"
                       + split + (f", plus everything of {stars} `export * from` statements" if stars else "") + ".")
     return counts[:8]
 
@@ -5141,12 +5149,12 @@ async def exhaustive_usage_evidence(store, repo_id: str, query: str, evidence_pl
         from retrieval.code_search import indexed_file_lines
 
         try:
-            whole = await indexed_file_lines(store, repo_id, sorted(matches)[:CLASSIFIED_MATCH_FILES],
+            whole = await indexed_file_lines(store, repo_id, _classification_order(matches)[:CLASSIFIED_MATCH_FILES],
                                              staging_prefix=staging_prefix)
         except Exception as error:
             logger.debug("Exact evidence file text unavailable (%s)", type(error).__name__)
             whole = {}
-        summary["by_file"] = _classify_matches(matches, {**file_lines, **whole}, names)
+        summary["by_file"] = _classify_matches(matches, file_lines, names, whole)
     # Documentation lines that match but are outside the evidence scope are
     # counted, so the answer can say they were left out.
     left_out = {path: sorted(found) for path, found in every_match.items()
@@ -5212,31 +5220,95 @@ async def exhaustive_usage_evidence(store, repo_id: str, query: str, evidence_pl
     return windows
 
 
-CLASSIFIED_MATCH_FILES = 40
+# Files read whole to classify matches: as many as one read returns
+# (code_search.EVIDENCE_LABEL_FILES); the rest are classified from their
+# sections and marked partial.
+CLASSIFIED_MATCH_FILES = 16
+_STRING_LITERAL = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\\n])*`')
 
 
-def _classify_matches(matches: dict[str, dict[int, str]], file_lines: dict[str, dict[int, str]],
-                      names: list[str]) -> list[dict]:
-    """Per file, which matching lines call a name, declare it, mention it in
-    a comment or docstring, or refer to it otherwise (sources before tests)."""
-    calls = re.compile("|".join(rf"(?<![\w$]){re.escape(name)}\s*(?:\(|$)" for name in names))
+def _classification_order(matches: dict[str, dict[int, str]]) -> list[str]:
+    return sorted(matches, key=lambda item: (is_test_path(item) or is_doc_path(item), item))
+
+
+def _comment_mask(lines: list[str], python: bool) -> list[bool]:
+    """Which lines are wholly comment or docstring: ``#``/``//`` lines, block
+    comments (``/* ... */`` over several lines), lines inside a Python
+    docstring, doctest prompts (a list is assumed to start outside them)."""
+    mask: list[bool] = []
+    in_docstring = in_block = False
+    for line in lines:
+        stripped = line.strip()
+        if in_block:
+            mask.append(True)
+            in_block = "*/" not in stripped
+            continue
+        quotes = (stripped.count('"""') + stripped.count("'''")) if python else 0
+        comment = stripped.startswith(("#", "//", "/*", "*", ">>>")) if not python else stripped.startswith(("#", ">>>"))
+        mask.append(in_docstring or bool(quotes) or comment)
+        if quotes % 2:
+            in_docstring = not in_docstring
+        if not python and stripped.startswith("/*") and "*/" not in stripped[2:]:
+            in_block = True
+    return mask
+
+
+def _code_part(text: str, python: bool) -> tuple[str, str]:
+    """``(code, strings)`` of a line: string literals and comments removed
+    from the code; the strings' text kept apart."""
+    strings = " ".join(match.group(0) for match in _STRING_LITERAL.finditer(text))
+    code = _STRING_LITERAL.sub('""', text)
+    code = re.sub(r"/\*.*?\*/", " ", code) if not python else code
+    for marker in ("#",) if python else ("//", "/*"):
+        if marker in code:
+            code = code[: code.index(marker)]
+    return code, strings
+
+
+def _classify_matches(matches: dict[str, dict[int, str]], chunk_lines: dict[str, dict[int, str]],
+                      names: list[str], whole: dict[str, dict[int, str]] | None = None) -> list[dict]:
+    """Per file, which matching lines import a name, call it, declare it,
+    mention it in a comment, docstring or string, or refer to it otherwise
+    (sources before tests).
+
+    ``whole`` holds the files read whole; ``chunk_lines`` (the sections that
+    matched) fill the lines it lacks. A file not read whole from line 1
+    through its last match is ``partial``: a docstring that opens before
+    what was read may be misread, so its counts are approximate."""
+    from retrieval import provenance
+
+    word = re.compile("|".join(rf"(?<![\w$]){re.escape(name)}(?![\w$])" for name in names))
+    call = re.compile("|".join(rf"(?<![\w$]){re.escape(name)}\s*\(" for name in names))
+    trailing = re.compile("|".join(rf"(?<![\w$]){re.escape(name)}\s*$" for name in names))
     declarations = [_definition_regex(name) for name in names]
+    whole = whole or {}
     result: list[dict] = []
-    for path in sorted(matches, key=lambda item: (is_test_path(item) or is_doc_path(item), item)):
-        lines = file_lines.get(path) or {}
-        numbers = sorted(lines)
-        ordered = [lines.get(number, "") for number in range(numbers[0], numbers[-1] + 1)] if numbers else []
-        mask = _code_line_mask(ordered) if ordered else []
-        entry = {"path": path, "calls": [], "declarations": [], "comments": [], "other": []}
+    for path in _classification_order(matches):
+        read_whole = whole.get(path) or {}
+        lines = {**(chunk_lines.get(path) or {}), **read_whole}
+        last_match = max(matches[path]) if matches[path] else 0
+        partial = not read_whole or any(number not in read_whole for number in range(1, last_match + 1))
+        python = provenance.language_of(path) == "python"
+        first = min(lines) if lines else 1
+        ordered = [lines.get(number, "") for number in range(first, max(lines) + 1)] if lines else []
+        comments = _comment_mask(ordered, python) if ordered else []
+        imported = {number for statement in provenance.import_statements(path, sorted(lines.items()))
+                    for number in range(statement["first_line"], statement["last_line"] + 1)}
+        entry = {"path": path, "imports": [], "calls": [], "declarations": [], "comments": [], "strings": [],
+                 "other": [], "partial": partial}
         for number in sorted(matches[path]):
-            text = matches[path][number]
-            position = number - numbers[0] if numbers else -1
-            is_code = 0 <= position < len(mask) and mask[position]
-            if any(pattern.search(text) for pattern in declarations):
-                entry["declarations"].append(number)
-            elif not is_code and not text.lstrip().startswith(("import ", "from ")):
+            text = lines.get(number, matches[path][number])
+            position = number - first
+            code, strings = _code_part(text, python)
+            if 0 <= position < len(comments) and comments[position]:
                 entry["comments"].append(number)
-            elif calls.search(text):
+            elif number in imported:
+                entry["imports"].append(number)
+            elif not word.search(code):
+                entry["strings" if word.search(strings) else "comments"].append(number)
+            elif any(pattern.search(code) for pattern in declarations):
+                entry["declarations"].append(number)
+            elif call.search(code) or (trailing.search(code) and lines.get(number + 1, "").lstrip().startswith("(")):
                 entry["calls"].append(number)
             else:
                 entry["other"].append(number)
