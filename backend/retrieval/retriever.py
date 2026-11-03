@@ -3444,6 +3444,8 @@ class _ImportFollowing:
         self.concepts = question_concepts(query)
         self.provenance_shape = bool(PROVENANCE_QUESTION_PATTERN.search(query))
         self.group: dict | None = None
+        # The repository's declared dependencies, once read.
+        self.index: dict | None = None
 
     async def edges(self, paths: list[str]) -> dict[str, list[Dict]]:
         placeholders = ",".join("?" for _ in paths)
@@ -3668,6 +3670,7 @@ async def import_following_evidence(
         # Unknown, not "undeclared": the import map says the manifests could not be read.
         logger.debug("Dependency manifests unavailable (%s)", type(error).__name__)
         index = {"manifests": [], "npm": {}, "python": {}, "local": {}, "unavailable": True}
+    helper.index = index
     # "What does A import from B?" names both files; only A's imports are followed.
     imported_by_named = {str(edge.get("target_file")) for source in paths for edge in edges.get(source, [])}
     sources = [path for path in paths if path not in imported_by_named] or paths[:1]
@@ -4215,20 +4218,74 @@ async def _imported_definition(helper: _ImportFollowing, target: str, lines: dic
     from retrieval import provenance
 
     statements = provenance.import_statements(target, _numbered(lines))
-    holder = next((statement for statement in statements
-                   if any(local == name for local, _ in statement["bindings"])), None)
-    if not holder:
+    holders = [statement for statement in statements if any(local == name for local, _ in statement["bindings"])]
+    if not holders:
         return None
+    holder = holders[0]
     edges = (await helper.edges([target])).get(target, [])
     next_target = next(iter(_statement_targets(holder, edges, statements)), None)
     if not next_target or next_target == target:
-        return None
+        # ``from .compat import cookielib`` where compat.py has ``from http
+        # import cookiejar as cookielib`` (or ``try: import simplejson as
+        # json / except ImportError: import json``): the name is an alias
+        # bound by an import of a module outside this repository. The
+        # binding lines are its definition, with what they resolve to.
+        return _alias_binding(helper, target, name, holders)
     next_lines = (await helper.read([next_target])).get(next_target) or {}
     declared = _declaration_line(next_lines, name)
     if not declared:
         return None
     return (next_target, declared, _declaration_end(next_lines, declared, limit, whole), f"`{name}`",
             f", re-exported by {target}:{holder['first_line']}")
+
+
+ALIAS_BINDING_SPAN = 15
+
+
+def _bound_module(holder: Dict, name: str) -> str:
+    """The module or attribute an import binds ``name`` to: ``http.cookiejar``
+    for ``from http import cookiejar as cookielib``, ``simplejson`` for
+    ``import simplejson as json``."""
+    imported = next((imported for local, imported in holder["bindings"] if local == name), "")
+    specifier = str(holder.get("specifier") or "")
+    if holder["text"].startswith("from ") and imported not in {"", "*", "default"}:
+        return f"{specifier}.{imported}" if not specifier.endswith(".") else f"{specifier}{imported}"
+    return specifier
+
+
+def _binding_origin(helper: "_ImportFollowing", target: str, holder: Dict) -> str:
+    """Where an import outside this repository comes from, in words."""
+    from retrieval import provenance
+
+    kind, package = provenance.classify_specifier(target, holder["specifier"])
+    if kind == "builtin":
+        return "Python standard library" if provenance.language_of(target) == "python" else "Node.js built-in module"
+    if kind == "package":
+        ecosystem = "npm" if provenance.language_of(target) == "js" else "python"
+        dependency = provenance.declared_package(helper.index or {}, ecosystem, package, target)
+        if dependency:
+            return f"external package {provenance.describe_package(dependency)}; its source is not in this repository"
+        return f"package `{package}`, not declared in the manifests; its source is not in this repository"
+    return "an import the graph does not resolve"
+
+
+def _alias_binding(helper: "_ImportFollowing", target: str, name: str,
+                   holders: list[Dict]) -> tuple[str, int, int, str, str] | None:
+    """``name`` bound in ``target`` by one import, or by alternative imports
+    (``try``/``except ImportError``, ``if``/``else``) close together."""
+    near = [holder for holder in holders if holder["first_line"] - holders[0]["first_line"] <= ALIAS_BINDING_SPAN]
+    first, last = near[0]["first_line"], max(holder["last_line"] for holder in near)
+    parts = [f"L{holder['first_line']} `{holder['text']}` binds it to `{_bound_module(holder, name)}` "
+             f"({_binding_origin(helper, target, holder)})" for holder in near]
+    if len(near) == 1:
+        origin = _binding_origin(helper, target, near[0]).split(";", 1)[0]
+        label = f"`{name}` (an import alias of `{_bound_module(near[0], name)}`: {origin}, not a declaration)"
+        detail = f"; bound by an import in {target}: {parts[0]}"
+    else:
+        label = f"`{name}` (an import alias bound by {len(near)} alternative imports, not a declaration)"
+        detail = (f"; bound by {len(near)} alternative imports in {target} (which one runs depends on the "
+                  f"surrounding try/except or if/else): " + "; ".join(parts))
+    return target, first, last, label, detail
 
 
 def _manifest_windows(externals: dict[str, dict], files: dict[str, dict[int, str]], evidence_plan: dict) -> list[Dict]:
