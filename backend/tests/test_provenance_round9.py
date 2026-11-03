@@ -18,6 +18,7 @@ chunker (see test_import_following.py). No network.
 import unittest
 
 from agent.quality import style_warnings
+from api.answer_trust import find_unverified_identifiers
 from api.query_router import validate_answer_references
 from retrieval import retriever
 from test_import_following import ImportFollowingStoreCase, _covering, _line_of, _methods
@@ -195,6 +196,47 @@ CLICK_TESTING = {
     "src/click/testing.py": _click_testing(),
 }
 
+KY_ERRORS = {
+    "package.json": '{\n  "name": "ky",\n  "type": "module"\n}\n',
+    "source/errors/KyError.ts": "export class KyError extends Error {\n\tname = 'KyError';\n}\n",
+    "source/errors/HTTPError.ts": (
+        "import {KyError} from './KyError.js';\n\n"
+        "export class HTTPError<T = unknown> extends KyError {\n\tdata?: T;\n}\n"
+    ),
+    "source/errors/TimeoutError.ts": (
+        "import {KyError} from './KyError.js';\n\nexport class TimeoutError extends KyError {\n\tname = 'TimeoutError';\n}\n"
+    ),
+    "source/errors/NonError.ts": "export class NonError extends Error {\n\tname = 'NonError';\n}\n",
+    "source/core/Ky.ts": (
+        "import {HTTPError} from '../errors/HTTPError.js';\n"
+        "import {NonError} from '../errors/NonError.js';\n"
+        "import {TimeoutError} from '../errors/TimeoutError.js';\n\n"
+        "export class Ky {\n\tfail() {\n\t\tthrow new TimeoutError();\n\t}\n\n"
+        "\twrap(error: unknown) {\n\t\treturn error instanceof HTTPError ? error : new NonError();\n\t}\n}\n"
+    ),
+}
+
+HTTPX_DEFAULT = {
+    "pyproject.toml": '[project]\nname = "httpx"\ndependencies = [\n    "httpcore==1.*",\n]\n',
+    "httpx/_transports/default.py": (
+        "from __future__ import annotations\n\n"
+        "import contextlib\n"
+        "import typing\n"
+        "from types import TracebackType\n\n"
+        "if typing.TYPE_CHECKING:\n    import ssl\n\n\n"
+        "HTTPCORE_EXC_MAP: dict = {}\n\n\n"
+        "def _load_httpcore_exceptions() -> dict:\n"
+        "    import httpcore\n\n"
+        "    return {httpcore.TimeoutException: TimeoutError}\n\n\n"
+        "@contextlib.contextmanager\n"
+        "def map_httpcore_exceptions() -> typing.Iterator[None]:\n"
+        "    global HTTPCORE_EXC_MAP\n"
+        "    if len(HTTPCORE_EXC_MAP) == 0:\n"
+        "        HTTPCORE_EXC_MAP = _load_httpcore_exceptions()\n"
+        "    yield\n"
+    ),
+}
+
 
 class StarBoundNameTests(ImportFollowingStoreCase):
     async def test_names_written_as_code_are_followed_through_star_imports_without_import_wording(self):
@@ -342,6 +384,35 @@ class NamedModuleUseTests(ImportFollowingStoreCase):
         self.assertTrue(any(window["start_line"] <= line <= window["end_line"] for window in windows))
         # A module the question does not name is not asked about.
         self.assertEqual(retriever._module_use_windows(chosen, {"src/click/testing.py": lines}, [], {"utils"}, {}), [])
+
+
+class CountAndImportClaimTests(ImportFollowingStoreCase):
+    async def test_the_import_map_counts_which_imported_classes_extend_which_base(self):
+        repo_id = await self.add_repo(KY_ERRORS)
+        chunks = await self.retrieve(
+            repo_id, "Which error classes does source/core/Ky.ts import, and do they all extend KyError? Where is "
+                     "NonError defined?")
+        import_map = next(chunk for chunk in chunks if chunk.get("_synthetic") == "import_map")
+        self.assertIn("Count: of the 3 imported names that are classes, 2 extend `KyError` (HTTPError, TimeoutError); "
+                      "1 extends `Error` (NonError).", import_map["content"])
+
+    async def test_a_module_listed_as_an_import_the_file_does_not_have_is_flagged(self):
+        repo_id = await self.add_repo(HTTPX_DEFAULT)
+        evidence = [{"file_path": "httpx/_transports/default.py", "start_line": 1, "end_line": 24,
+                     "content": HTTPX_DEFAULT["httpx/_transports/default.py"]}]
+        answer = ("There is no `threading.Lock` imported or used in the file (the only imports are `contextlib`, "
+                  "`typing`, `traceback`, `ssl` and `httpcore` at `httpx/_transports/default.py:L3-L14`).")
+        flagged = await find_unverified_identifiers(self.store, repo_id, answer, evidence)
+        self.assertEqual([(item["text"], item.get("not_imported_by")) for item in flagged],
+                         [("traceback", "httpx/_transports/default.py")])
+
+    async def test_names_beside_an_import_claim_that_are_not_its_list_are_not_checked(self):
+        repo_id = await self.add_repo(HTTPX_DEFAULT)
+        evidence = [{"file_path": "httpx/_transports/default.py", "start_line": 1, "end_line": 24,
+                     "content": HTTPX_DEFAULT["httpx/_transports/default.py"]}]
+        answer = ("`_load_httpcore_exceptions` in `httpx/_transports/default.py:L14-L17` imports `httpcore` lazily, "
+                  "and `map_httpcore_exceptions` calls it; nothing imports `threading` there.")
+        self.assertEqual(await find_unverified_identifiers(self.store, repo_id, answer, evidence), [])
 
 
 class DocstringQuoteStyleTests(unittest.TestCase):

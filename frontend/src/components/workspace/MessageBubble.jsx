@@ -699,6 +699,13 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
       .filter((item) => item?.text)
       .map((item) => [String(item.text).trim(), item.names || []]),
   ), [message.unverified_identifiers]);
+  // "not imported by httpx/_transports/default.py: ..." for a name listed as
+  // an import the file does not have; the generic label otherwise.
+  const nameIssues = useMemo(() => new Map(
+    (Array.isArray(message.unverified_identifiers) ? message.unverified_identifiers : [])
+      .filter((item) => item?.text && item.not_imported_by)
+      .map((item) => [String(item.text).trim(), identifierIssueLabel(item)]),
+  ), [message.unverified_identifiers]);
   const suggestedOnly = useMemo(() => new Set(
     (Array.isArray(message.unverified_identifiers) ? message.unverified_identifiers : [])
       .filter((item) => item?.text && item.suggested_only)
@@ -779,12 +786,14 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
       }
       const missing = missingNames.get(text.trim());
       if (missing) {
-        // A code name that occurs nowhere in the indexed code.
+        // A code name that occurs nowhere in the indexed code, or that the
+        // answer lists as an import of a file that does not import it.
+        const issue = nameIssues.get(text.trim());
         return (
-          <code {...props} className="unverified-reference decoration-warning!" data-identifier-status="not-found" title={`Not found in the indexed code${suggestedOnly.has(text.trim()) ? ` (${SUGGESTED_ONLY_NOTE})` : ''}: ${missing.join(', ')}`}>
+          <code {...props} className="unverified-reference decoration-warning!" data-identifier-status={issue ? 'not-imported' : 'not-found'} title={issue ? `${issue.charAt(0).toUpperCase()}${issue.slice(1)}` : `Not found in the indexed code${suggestedOnly.has(text.trim()) ? ` (${SUGGESTED_ONLY_NOTE})` : ''}: ${missing.join(', ')}`}>
             <AlertTriangle className="mr-1 inline h-3 w-3 -translate-y-px text-warning" aria-hidden="true" />
             {children}
-            <span className="sr-only"> (not found in the indexed code)</span>
+            <span className="sr-only"> ({issue || 'not found in the indexed code'})</span>
           </code>
         );
       }
@@ -815,7 +824,7 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
       </div>
     ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [citations, message.answer_references, message.id, repoName, openFile, openReference, missingNames, suggestedOnly, canCopySections, getSection]);
+  }), [citations, message.answer_references, message.id, repoName, openFile, openReference, missingNames, nameIssues, suggestedOnly, canCopySections, getSection]);
 
   // The Sources disclosure: cited sections first, each opening the file
   // viewer at its lines (a modified or middle click follows the GitHub

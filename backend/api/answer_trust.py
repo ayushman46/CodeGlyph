@@ -372,8 +372,22 @@ async def find_unverified_identifiers(store, repo_id: str | None, answer: str, e
     source is not indexed); an empty list
     when everything was found or the lookup itself failed (never a guess).
     """
+    if not repo_id:
+        return []
+    try:
+        claims = await find_unimported_names(store, repo_id, answer, evidence_chunks, staging_prefix=staging_prefix)
+    except Exception:
+        logger.warning("Answer import-claim check failed", exc_info=True)
+        claims = []
+    flagged = await _names_not_in_index(store, repo_id, answer, evidence_chunks, staging_prefix=staging_prefix)
+    flagged_texts = {item["text"] for item in flagged}
+    return [*flagged, *(item for item in claims if item["text"] not in flagged_texts)][:_MAX_FLAGS]
+
+
+async def _names_not_in_index(store, repo_id: str, answer: str, evidence_chunks: list[dict], *,
+                              staging_prefix: str | None = None) -> list[dict]:
     candidates = answer_code_names(answer)
-    if not candidates or not repo_id:
+    if not candidates:
         return []
     evidence = "\n".join(str(chunk.get("content") or "") for chunk in evidence_chunks if not chunk.get("_synthetic"))
     evidence_paths = "\n".join(str(chunk.get("file_path") or "") for chunk in evidence_chunks)
@@ -397,6 +411,81 @@ async def find_unverified_identifiers(store, repo_id: str | None, answer: str, e
             flagged.append({"text": item["text"], "names": names, **({"package": item["package"]} if item.get("package") else {}),
                             **({"suggested_only": True} if item["text"] in suggested else {})})
     return flagged[:_MAX_FLAGS]
+
+
+# "The only imports are `contextlib`, `typing`, `traceback`", "default.py
+# imports `httpcore` and `ssl`": a list of names the answer says a file
+# imports, written right after the claim.
+_IMPORT_CLAIM = re.compile(
+    r"\b(?:imports?|imported\s+modules?|requires?)\b(?:\s+(?:are|is|include|includes|only|just|also|both))*\s*:?\s*"
+    r"((?:`[^`\n]+`(?:\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or)\s+)?)+)",
+    re.IGNORECASE,
+)
+_NEGATION = re.compile(r"\b(?:no|not|nothing|never|none|neither|nor|without)\b|n't\b", re.IGNORECASE)
+_MODULE_NAME = re.compile(r"^[A-Za-z_$][\w$-]*(?:[./][A-Za-z_$][\w$-]*)*$")
+
+
+async def find_unimported_names(store, repo_id: str, answer: str, evidence_chunks: list[dict], *,
+                                staging_prefix: str | None = None) -> list[dict]:
+    """Names an answer lists as a file's imports that the file does not import.
+
+    Only a list written right after an import claim ("the only imports are
+    `contextlib`, `typing`, `traceback`") in a sentence that names one file
+    of the evidence is checked, against that file's import statements in the
+    index (modules, their parts, and the names they bind, lazy imports
+    included). Returns ``[{text, names, not_imported_by}]``; an absence claim
+    ("no `threading` import") is never flagged.
+    """
+    from api.query_router import extract_answer_references
+    from retrieval import provenance
+    from retrieval.code_search import indexed_file_lines
+
+    evidence_paths = list(dict.fromkeys(
+        str(chunk.get("file_path") or "") for chunk in evidence_chunks if chunk.get("file_path")))
+    claims: list[tuple[str, list[str]]] = []
+    for line in _FENCED.sub(" ", str(answer or "")).split("\n"):
+        for sentence in _SENTENCE_BREAK.split(line):
+            matches = list(_IMPORT_CLAIM.finditer(sentence))
+            if not matches:
+                continue
+            files = list(dict.fromkeys(
+                path for reference in extract_answer_references(sentence)
+                for path in evidence_paths if path == reference["path"] or path.endswith("/" + reference["path"])))
+            if len(files) != 1 or not provenance.language_of(files[0]):
+                continue
+            listed: list[str] = []
+            for match in matches:
+                # "nothing imports `threading`", "no `threading` import": an absence, not a list.
+                clause_head = sentence[max(sentence.rfind(";", 0, match.start()), sentence.rfind("(", 0, match.start()),
+                                           sentence.rfind(",", 0, match.start())) + 1:match.start()]
+                if _NEGATION.search(clause_head):
+                    continue
+                for name_match in _INLINE_CODE.finditer(match.group(1)):
+                    start = match.start(1) + name_match.start(1)
+                    clause_start = max(sentence.rfind(";", 0, start), sentence.rfind("(", 0, start)) + 1
+                    clause = sentence[clause_start:]
+                    text = name_match.group(1).strip()
+                    if (_MODULE_NAME.match(text) and not _absence_governs(clause, start - clause_start,
+                                                                          start - clause_start + len(text))):
+                        listed.append(text)
+            if listed:
+                claims.append((files[0], list(dict.fromkeys(listed))))
+    if not claims:
+        return []
+    lines_by_file = await indexed_file_lines(store, repo_id, [path for path, _ in claims], staging_prefix=staging_prefix)
+    flagged: list[dict] = []
+    for path, names in claims:
+        lines = lines_by_file.get(path) or {}
+        if not lines:
+            continue
+        imported: set[str] = set()
+        for statement in provenance.import_statements(path, sorted(lines.items())):
+            imported.update(part for part in re.split(r"[./]+", str(statement["specifier"])) if part)
+            imported.update(name for binding in statement["bindings"] for name in binding if name not in {"*", "default", ""})
+        for name in names:
+            if not any(part in imported for part in [name, *re.split(r"[./]+", name)[:1]]):
+                flagged.append({"text": name, "names": [name], "not_imported_by": path})
+    return flagged
 
 
 # The answer template's section for next steps ("## Where to start"): what

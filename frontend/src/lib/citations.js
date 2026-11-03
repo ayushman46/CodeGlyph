@@ -186,7 +186,10 @@ export const referenceReasonLabel = (item) => {
 
 /** The label for a code name not found in the indexed code (`{names, package}` from the server). */
 export const identifierIssueLabel = (item) => (
-  item?.package
+  // Listed as an import of a file whose import statements do not include it.
+  item?.not_imported_by
+    ? `not imported by ${item.not_imported_by}: its import statements do not include this name`
+    : item?.package
     ? `not found in the indexed code; it is called through the external package ${item.package}, whose source is not indexed`
     // Written only under "Where to start": still flagged, never hidden.
     : item?.suggested_only

@@ -217,6 +217,13 @@ test('a missing path named like a package stays unverified, with the package onl
   assert.equal(identifierIssueLabel({ text: 'made_up()', names: ['made_up'] }), 'not found in the indexed code');
 });
 
+test('a name listed as an import the file does not have says which file', () => {
+  assert.equal(
+    identifierIssueLabel({ text: 'traceback', names: ['traceback'], not_imported_by: 'httpx/_transports/default.py' }),
+    'not imported by httpx/_transports/default.py: its import statements do not include this name',
+  );
+});
+
 test('copied answers link every resolvable reference to its commit-pinned GitHub lines (FEAT-09)', () => {
   const sha = '3c7baaa0e6bd31ebbd3f2b0f0f7ec6c2a1b2c3d4';
   const answerReferences = [

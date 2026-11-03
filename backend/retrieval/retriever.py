@@ -4733,6 +4733,9 @@ async def import_following_evidence(
     dynamic_by_path = {path: provenance.dynamic_imports(path, _numbered(named_lines.get(path) or {})) for path in sources}
     import_map = _import_map(sources, statements_by_path, reached, resolved_requests, evidence_plan, followed_ids,
                              omitted=omitted, dynamic_by_path=dynamic_by_path, own_exports=own_exports)
+    base_count = _base_class_count(chosen, files)
+    if import_map and base_count:
+        import_map["content"] = f"{import_map['content']}\n{base_count}"
     return [*import_windows, *star_windows, *hop_windows, *windows, *manifest_windows,
             *([import_map] if import_map else [])]
 
@@ -4937,9 +4940,40 @@ def _module_use_windows(chosen: list[dict], named_lines: dict[str, dict[int, str
     return windows
 
 
+def _base_class_count(chosen: list[dict], files: dict[str, dict[int, str]]) -> str:
+    """"Count: of the 6 imported names that are classes, 4 extend `KyError`
+    (...); 2 extend `Error` (...)": the declared bases of the imported names
+    that are classes, read from their declarations (shown or not), so an
+    answer does not miscount which extend what."""
+    bases: dict[str, list[str]] = {}
+    seen: set[str] = set()
+    for item in chosen:
+        name, target = item.get("name"), item.get("target")
+        lines = files.get(target) or {}
+        if not name or name in seen or not lines:
+            continue
+        line = _declaration_line(lines, name, target)
+        match = _CLASS_BASES.match(lines.get(line, "")) if line else None
+        if not match or (match.group(1) or match.group(3)) != name:
+            continue
+        seen.add(name)
+        parents = match.group(2) if match.group(1) else match.group(4)
+        declared = [re.sub(r"[\[<].*$", "", part.strip().rsplit(".", 1)[-1])
+                    for part in str(parents or "").split(",") if part.strip() and "=" not in part]
+        bases.setdefault(", ".join(f"`{base}`" for base in declared if base), []).append(name)
+    count = sum(len(names) for names in bases.values())
+    if count < 2:
+        return ""
+    parts = [f"{len(names)} extend{'s' if len(names) == 1 else ''} {base} ({', '.join(names)})" if base
+             else f"{len(names)} declare{'s' if len(names) == 1 else ''} no base class ({', '.join(names)})"
+             for base, names in sorted(bases.items(), key=lambda item: (-len(item[1]), item[0]))]
+    return f"Count: of the {count} imported names that are classes, " + "; ".join(parts) + "."
+
+
 _CLASS_BASES = re.compile(
     r"^\s*class\s+([A-Za-z_]\w*)\s*\(([^)]*)\)"
-    r"|^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)\s+extends\s+([A-Za-z_$][\w$.]*)"
+    r"|^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)(?:\s*<[^>]*>)?\s+extends\s+"
+    r"([A-Za-z_$][\w$.]*)"
 )
 
 
