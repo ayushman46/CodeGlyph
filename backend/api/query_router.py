@@ -1668,6 +1668,11 @@ async def answer_events(store, repo: dict, req, user_id: str, *, stream: bool,
                 omitted = len(chunks) - len(citation_chunks)
                 if omitted > 0:
                     evidence_plan["evidence_omitted_for_budget"] = omitted
+                # The kinds of generated evidence the model sees: the prompt's
+                # rules about them apply only then.
+                generated = sorted({str(chunk["_synthetic"]) for chunk in citation_chunks if chunk.get("_synthetic")})
+                if generated:
+                    evidence_plan["generated_evidence"] = generated
             else:
                 citation_chunks = _diverse_citation_chunks(_rank_by_request_terms(chunks, question), 10)
             citations = build_citations(citation_chunks, repo)

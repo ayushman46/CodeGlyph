@@ -376,11 +376,20 @@ class CitedSourceTests(unittest.TestCase):
 
 class AnswerRuleTests(ImportFollowingStoreCase):
     def test_the_prompt_hides_generated_evidence_and_forbids_guessed_lines_and_locations(self):
-        system = build_answer_messages("Q", "evidence")[0]["content"]
+        # Review 2: these rules apply when the evidence has an import map (or
+        # other generated evidence), not to every question.
+        plan = {"generated_evidence": ["import_map"]}
+        system = build_answer_messages("Q", "evidence", evidence_plan=plan)[0]["content"]
         self.assertIn('Never mention it by name ("the generated import map", "the change impact summary"', system)
-        self.assertIn("never cite its line 1 or a guessed line", system)
-        self.assertIn('When an import map has "Count:" lines', system)
-        self.assertIn('never suggest a file or module where it "may be" or "is probably" defined', system)
+        self.assertIn("never with line 1 or a guessed line", system)
+        self.assertIn('When the evidence has "Count:" lines', system)
+        plain = build_answer_messages("Q", "evidence")[0]["content"]
+        self.assertNotIn("Generated evidence", plain)
+        self.assertNotIn("Code of an external dependency", plain)
+        # "Never guess where a missing name is defined" belongs to the note
+        # that lists the missing names.
+        user = build_answer_messages("Q", "evidence", evidence_plan={"absent_terms": ["Foo"]})[-1]["content"]
+        self.assertIn('never suggest a file or module where it "may be" or "is probably" defined', user)
 
     async def test_a_name_in_no_file_is_reported_absent_for_a_named_file_question(self):
         repo_id = await self.add_repo(HTTPX_LIKE)
