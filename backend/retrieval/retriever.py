@@ -3866,6 +3866,25 @@ async def import_following_evidence(
     chosen = chosen[: MULTI_NAME_DEFINITION_SECTIONS * 2]
     manifests = list(dict.fromkeys(entry["dependency"]["manifest_path"] for entry in externals.values()))
     files = await helper.read([*(item["target"] for item in chosen), *manifests]) if (chosen or manifests) else {}
+    # ``from ._api import *``: what it brings in is the target's ``__all__``
+    # when it has one, shown with its lines (never "every public name").
+    star_windows: list[Dict] = []
+    for item in chosen:
+        statement = item["statement"]
+        if item["how"] != "star" or "star_exports" in statement:
+            continue
+        info = _star_exports(item["target"], files.get(item["target"]) or {})
+        statement["star_exports"] = info
+        if info["source"] == "__all__" and len(star_windows) < 2:
+            window = _evidence_window(
+                item["target"], files.get(item["target"]) or {}, info["first_line"], info["last_line"], language=None,
+                label="__all__", method="imported_definition", evidence_plan=evidence_plan,
+                reason=(f"Imported definition: `__all__` of {item['target']}, the {len(info['names'])} names "
+                        f"`{statement['text']}` at {statement['path']}:{statement['first_line']} brings in"),
+            )
+            if window:
+                window["_relevance_score"] = 1.5
+                star_windows.append(window)
     chosen = _expand_star_imports(chosen, files, helper.tokens)
     chosen = _expand_module_members(chosen, files, named_lines, helper.group, helper.tokens)
     chosen = _expand_group_by_bases(chosen, files, helper.group)
@@ -3987,7 +4006,7 @@ async def import_following_evidence(
     dynamic_by_path = {path: provenance.dynamic_imports(path, _numbered(named_lines.get(path) or {})) for path in sources}
     import_map = _import_map(sources, statements_by_path, reached, resolved_requests, evidence_plan, followed_ids,
                              omitted=omitted, dynamic_by_path=dynamic_by_path)
-    return [*import_windows, *windows, *manifest_windows, *([import_map] if import_map else [])]
+    return [*import_windows, *star_windows, *windows, *manifest_windows, *([import_map] if import_map else [])]
 
 
 _PY_ALL = re.compile(r"^__all__\s*(?::[^=]+)?=\s*[\[(]")
@@ -4002,19 +4021,63 @@ def _exported_names(path: str, lines: dict[int, str]) -> list[str]:
     of a Python module, the ``export`` declarations of a JavaScript one."""
     names: list[str] = []
     if path.endswith((".py", ".pyi")):
-        numbers = sorted(lines)
-        for position, number in enumerate(numbers):
-            if _PY_ALL.match(lines[number]):
-                text = ""
-                for following in numbers[position:position + 200]:
-                    text += lines[following]
-                    if re.search(r"[\])]", lines[following]):
-                        break
-                names = re.findall(r"[\"']([A-Za-z_]\w*)[\"']", text)
-                break
+        found = python_all_declaration(lines)
+        names = found[2] if found else []
     else:
         names = [match.group(1) for number in sorted(lines) if (match := _JS_EXPORTED.match(lines[number]))]
     return list(dict.fromkeys(names))
+
+
+def python_all_declaration(lines: dict[int, str]) -> tuple[int, int, list[str]] | None:
+    """``(first line, last line, names)`` of a Python module's ``__all__``."""
+    numbers = sorted(lines)
+    for position, number in enumerate(numbers):
+        if _PY_ALL.match(lines[number]):
+            text, last = "", number
+            for following in numbers[position:position + 200]:
+                text += lines[following]
+                last = following
+                if re.search(r"[\])]", lines[following]):
+                    break
+            return number, last, list(dict.fromkeys(re.findall(r"[\"']([A-Za-z_]\w*)[\"']", text)))
+    return None
+
+
+def _star_exports(target: str, lines: dict[int, str]) -> dict:
+    """What ``from x import *`` / ``export * from 'x'`` brings in, from the
+    target's own code: its ``__all__`` (with lines) when it has one."""
+    if target.endswith((".py", ".pyi")):
+        found = python_all_declaration(lines)
+        if found:
+            return {"target": target, "source": "__all__", "first_line": found[0], "last_line": found[1],
+                    "names": found[2]}
+        return {"target": target, "source": "public", "names": []}
+    return {"target": target, "source": "exports", "names": _exported_names(target, lines)}
+
+
+def star_import_note(specifier: str, stars: list[Dict]) -> str:
+    """The import-count wording for star imports: the exact ``__all__`` names
+    when the target has one, never "every public name" when it restricts them."""
+    where = "L" + ", L".join(str(item["first_line"]) for item in stars)
+    plural = "s" if len(stars) != 1 else ""
+    info = next((item.get("star_exports") for item in stars if item.get("star_exports")), None)
+    if info and info["source"] == "__all__":
+        names = info["names"]
+        return (f", plus exactly the {len(names)} names of `__all__` at {info['target']}:{info['first_line']}"
+                + (f"-{info['last_line']}" if info["last_line"] > info["first_line"] else "")
+                + f" through {len(stars)} star import{plural} ({where}): "
+                + ", ".join(f"`{name}`" for name in names[:40]) + (" ..." if len(names) > 40 else "")
+                + " (`__all__` restricts a star import to these names)")
+    if info and info["source"] == "public":
+        return (f", plus every top-level name of {info['target']} not starting with an underscore through "
+                f"{len(stars)} star import{plural} ({where}); {info['target']} has no `__all__`")
+    if info and info["source"] == "exports" and info["names"]:
+        names = info["names"]
+        return (f", plus the {len(names)} named exports of {info['target']} through {len(stars)} `export *` "
+                f"statement{plural} ({where}): " + ", ".join(f"`{name}`" for name in names[:40])
+                + (" ..." if len(names) > 40 else ""))
+    return (f", plus the names `{specifier}` exports through {len(stars)} star import{plural} ({where}; "
+            "the module's `__all__`, if it has one, decides which: not shown here)")
 
 
 def _expand_star_imports(chosen: list[dict], files: dict[str, dict[int, str]], tokens: set[str]) -> list[dict]:
@@ -4549,10 +4612,10 @@ def _import_counts(path: str, statements: list[Dict]) -> list[str]:
         if (names or stars) and asked:
             where = ", ".join(f"L{statement['first_line']}" + (f"-L{statement['last_line']}"
                               if statement["last_line"] > statement["first_line"] else "") for statement in group)
-            star_note = (f", plus every public name of `{specifier}` through {len(stars)} star import"
-                         f"{'s' if len(stars) != 1 else ''} (L{', L'.join(str(item['first_line']) for item in stars)})"
-                         if stars else "")
-            counts.append(f"Count: {path} imports exactly {len(names)} name{'s' if len(names) != 1 else ''} from "
+            star_note = star_import_note(specifier, stars) if stars else ""
+            how_many = (f"exactly {len(names)} name{'s' if len(names) != 1 else ''}" if names or not stars
+                        else "no name one by one")
+            counts.append(f"Count: {path} imports {how_many} from "
                           f"`{specifier}` ({len(group)} statement{'s' if len(group) != 1 else ''} at {where})"
                           + (": " + ", ".join(f"`{name}`" for name in names[:24]) + (" ..." if len(names) > 24 else "")
                              if names else "") + star_note)

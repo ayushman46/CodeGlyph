@@ -344,7 +344,10 @@ class CountTests(unittest.TestCase):
             statement["requested"] = statement["specifier"] == ".exceptions"
         counts = retriever._import_counts("pkg/models.py", statements)
         self.assertIn("imports exactly 1 name from `.exceptions`", counts[0])
-        self.assertIn("`HTTPError`, plus every public name of `.exceptions` through 1 star import (L1)", counts[0])
+        # Round 7: never "every public name" (``__all__`` may restrict it);
+        # with the target unread the wording says ``__all__`` decides.
+        self.assertIn("`HTTPError`, plus the names `.exceptions` exports through 1 star import (L1;", counts[0])
+        self.assertNotIn("every public name", counts[0])
         self.assertNotIn("`*`", counts[0])
 
 
