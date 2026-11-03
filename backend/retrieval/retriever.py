@@ -2894,6 +2894,13 @@ async def resolve_bare_file_names(store, repo_id: str, query: str, requested_pat
     return resolved
 
 
+def _support_path(chunk: Dict) -> bool:
+    """Tests, examples, docs, vendored and generated files (code_search's rule)."""
+    from retrieval.code_search import is_support_path
+
+    return is_support_path(str(chunk.get("file_path") or ""))
+
+
 def _path_matches_request(file_path: str, requested: str) -> bool:
     path, wanted = file_path.lower(), requested.lower()
     return path == wanted or path.endswith("/" + wanted)
@@ -5559,6 +5566,17 @@ async def _retrieve_context(
         # A hint match does not rescue demoted evidence (a migration matching
         # "database", a doc matching "auth") when real code also matched.
         targeted_chunks = [chunk for chunk in targeted_chunks if not demoted(chunk)] or targeted_chunks
+        # Nor does it make example or fixture files the target ("the
+        # X-Powered-By header" is not ``examples/ejs/views/header.html``)
+        # when the library's own code matched and the question names no
+        # folder of those files.
+        if targeted_chunks and all(_support_path(chunk) for chunk in targeted_chunks) and any(
+                not _support_path(chunk) and not demoted(chunk) and {"keyword", "semantic"} & set(chunk.get("_retrieval_methods") or [])
+                for chunk in ranked_chunks):
+            question_words = {_segment_key(word) for word in re.findall(r"[A-Za-z_][\w-]*", query)}
+            if not any(_segment_key(folder) in question_words
+                       for chunk in targeted_chunks for folder in str(chunk.get("file_path") or "").split("/")[:-1]):
+                targeted_chunks = []
         if targeted_chunks:
             kept = {chunk["id"] for chunk in targeted_chunks}
             ranked_chunks = [

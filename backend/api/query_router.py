@@ -156,14 +156,42 @@ async def _impact_target(store, repo: dict, question: str, requested_files: list
     return next(iter(declared)) if len(declared) == 1 else None
 
 
+_DECORATOR_SCAN_LINES = 30
+
+
+def _decorated_start(lines: dict[int, str], start: int) -> int:
+    """The first line of the decorators stacked on the declaration at
+    ``start`` (``@pytest.mark.parametrize(...)`` and its argument lines): a
+    parametrised test's inputs are its cases."""
+    head = lines.get(start, "")
+    indent = len(head) - len(head.lstrip())
+    first = start
+    number = start - 1
+    while number >= max(1, start - _DECORATOR_SCAN_LINES) and number in lines:
+        text = lines[number]
+        stripped = text.strip()
+        own_indent = len(text) - len(text.lstrip())
+        if not stripped or own_indent < indent:
+            break
+        if own_indent == indent and stripped.startswith("@"):
+            first = number
+        elif own_indent == indent and not stripped.startswith((")", "]", "}")):
+            break
+        number -= 1
+    return first
+
+
 def _impact_test_windows(functions: list[dict], files: dict[str, dict[int, str]], symbol: str, evidence_plan: dict) -> list[dict]:
-    """Short, citable windows of the first test functions that use ``symbol``."""
+    """Short, citable windows of the first test functions that use ``symbol``,
+    with the decorators that give them their cases."""
     windows: list[dict] = []
     for item in functions[:IMPACT_EVIDENCE_TEST_WINDOWS]:
         lines = files.get(item["file_path"]) or {}
-        start = int(item["line"])
-        reference = int(item.get("reference_line") or start)
-        spans = [(start, reference + 1)] if reference - start <= 10 else [(start, start + 1), (reference - 1, reference + 1)]
+        declared = int(item["line"])
+        start = max(_decorated_start(lines, declared), declared - 20) if lines else declared
+        reference = int(item.get("reference_line") or declared)
+        spans = ([(start, reference + 1)] if reference - declared <= 10
+                 else [(start, declared + 1), (reference - 1, reference + 1)])
         for first, last in spans:
             last = min(last, max(lines) if lines else last)
             if not lines or any(number not in lines for number in range(first, last + 1)):

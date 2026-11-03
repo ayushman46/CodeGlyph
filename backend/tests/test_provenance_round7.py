@@ -335,8 +335,13 @@ IMPACT_LIKE = {
         "def encode_params(data):\n    return to_key_val_list(data or {})\n"
     ),
     "tests/test_utils.py": (
-        "from requests.utils import to_key_val_list\n\n\n"
-        "def test_valid():\n    assert to_key_val_list({'key': 'val'}) == [('key', 'val')]\n"
+        "import pytest\n\nfrom requests.utils import to_key_val_list\n\n\n"
+        "class TestToKeyValList:\n"
+        "    @pytest.mark.parametrize(\n        \"value, expected\",\n        (\n"
+        "            ([(\"key\", \"val\")], [(\"key\", \"val\")]),\n"
+        "            ({\"key\": \"val\"}, [(\"key\", \"val\")]),\n"
+        "        ),\n    )\n"
+        "    def test_valid(self, value, expected):\n        assert to_key_val_list(value) == expected\n"
     ),
 }
 
@@ -363,6 +368,41 @@ class ChangeImpactCallerTests(ImportFollowingStoreCase):
         self.assertIn("src/requests/models.py:5", summary["content"])
         self.assertEqual(plan["change_impact"]["caller_lines"], 3)
         self.assertIn("never call it a re-export", " ".join(exact_search_notes(plan)))
+
+    async def test_a_parametrised_test_window_includes_its_cases(self):
+        repo_id = await self.add_repo(IMPACT_LIKE)
+        question = "Go or no-go: I want to make to_key_val_list reject dicts and only accept lists of tuples. What would break?"
+        evidence = await query_router.change_impact_evidence(self.store, {"id": repo_id}, question,
+                                                             retriever.build_evidence_plan(question))
+        tests = IMPACT_LIKE["tests/test_utils.py"]
+        case = _line_of(tests, '({"key": "val"}')
+        windows = [item for item in evidence[1:] if item["file_path"] == "tests/test_utils.py"
+                   and "Test function" in item["_retrieval_reasons"][0]]
+        self.assertTrue(windows)
+        self.assertEqual(windows[0]["start_line"], _line_of(tests, "@pytest.mark.parametrize"))
+        self.assertLessEqual(windows[0]["start_line"], case)
+        self.assertGreaterEqual(windows[0]["end_line"], _line_of(tests, "assert to_key_val_list(value)"))
+
+
+class SupportPathTargetTests(ImportFollowingStoreCase):
+    async def test_example_files_matching_a_component_word_do_not_replace_library_code(self):
+        repo_id = await self.add_repo({
+            "package.json": '{\n  "name": "web"\n}\n',
+            "lib/application.js": (
+                "exports.init = function init() {\n  this.enable('x-powered-by');\n};\n\n"
+                "exports.handle = function handle(req, res) {\n"
+                "  if (this.enabled('x-powered-by')) res.setHeader('X-Powered-By', 'Web');\n};\n"
+            ),
+            "examples/ejs/views/header.html": "<header><h1>Powered by the header partial</h1></header>\n",
+            "examples/pages/views/header.ejs": "<header>header</header>\n",
+        })
+        chunks = await self.retrieve(
+            repo_id, "Find every place in the library code (not tests) that sets or toggles the X-Powered-By header")
+        self.assertTrue(_covering(chunks, "lib/application.js", 6))
+        # A question naming the examples' folder keeps them as the target.
+        chunks = await self.retrieve(repo_id, "What does the header view in the ejs example render?")
+        self.assertEqual({chunk["file_path"] for chunk in chunks},
+                         {"examples/ejs/views/header.html", "examples/pages/views/header.ejs"})
 
 
 class PartialCitationTests(unittest.TestCase):
