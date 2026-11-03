@@ -781,7 +781,11 @@ def declared_package(index: dict, ecosystem: str, name: str, near_path: str | No
         manifest_dir = posixpath.dirname(entry["manifest_path"])
         inside = not manifest_dir or directory == manifest_dir or directory.startswith(manifest_dir + "/")
         runtime = entry["section"] in {"dependencies", "requirements", "install_requires", "peerDependencies"}
-        return (not inside, -len(manifest_dir) if inside else len(manifest_dir), not runtime, entry["manifest_line"])
+        # A requirements file pins an environment (tooling, tests); the
+        # package's own manifest (pyproject.toml, setup.cfg) declares it.
+        pinned_environment = bool(_REQUIREMENTS_NAME.match(posixpath.basename(entry["manifest_path"])))
+        return (not inside, -len(manifest_dir) if inside else len(manifest_dir), not runtime, pinned_environment,
+                entry["manifest_line"])
     return sorted(entries, key=distance)[0]
 
 

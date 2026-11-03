@@ -3617,6 +3617,16 @@ FILE_SUBJECT_IMPORT_PATTERN = re.compile(
     r"|(?:loads?|requires?)(?=\s*(?:[?.,;:!]|$|\b(?:and|or|from|which|that)\b)))",
     re.IGNORECASE,
 )
+# The file's imports as a noun ("which of the imports at the top of flask's
+# sessions.py are packages"): once its imports are followed for another
+# reason, the question is about all of them, so the manifest lines of its
+# packages stay. (Reading the top of the file answers "what are the imports
+# at the top of X?" alone: it does not start following.)
+FILE_IMPORT_LIST_PATTERN = re.compile(
+    r"\b(?:the|its|all)\s+imports\s+(?:[a-z]+\s+){0,4}?(?:of|in)\s+(?:[\w-]+'s\s+)?"
+    r"`?(?:[\w.-]+/)*[\w-]+\.[A-Za-z]{1,5}\b",
+    re.IGNORECASE,
+)
 
 
 def is_outgoing_import_question(query: str) -> bool:
@@ -3880,6 +3890,10 @@ def specifier_named_in_question(query: str, specifier: str, *, language: str | N
     wanted = str(specifier or "").strip()
     if not wanted:
         return False
+    # The specifier quoted as written (``require('../../..')``, `` `./utils` ``),
+    # including one with no name in it at all.
+    if re.search(r"[`'\"]" + re.escape(wanted) + r"[`'\"]", query):
+        return True
     lowered = wanted.lower()
     bare = re.sub(r"\.(?:[cm]?[jt]sx?|py|pyi|json|vue|svelte)$", "", lowered)
     for match in _QUESTION_SPECIFIER.finditer(query):
@@ -4024,6 +4038,9 @@ class _ImportFollowing:
         self.concepts = question_concepts(query)
         self.provenance_shape = bool(PROVENANCE_QUESTION_PATTERN.search(query))
         self.group: dict | None = None
+        # Forwarding statements a definition was followed through
+        # (``index.js:11 module.exports = require('./lib/express')``).
+        self.hops: list[dict] = []
         # The repository's declared dependencies, once read.
         self.index: dict | None = None
 
@@ -4257,19 +4274,23 @@ async def import_following_evidence(
     # "What does X import?" asks for the whole list; "X imports ..." /
     # "what X depends on" asks for it unless the question names what.
     file_imports_question = bool(FILE_IMPORTS_QUESTION_PATTERN.search(query))
-    subject_question = bool(FILE_SUBJECT_IMPORT_PATTERN.search(query))
+    subject_question = bool(FILE_SUBJECT_IMPORT_PATTERN.search(query) or FILE_IMPORT_LIST_PATTERN.search(query))
     whole_file = listed = False
     exports_first = bool(EXPORT_QUESTION_PATTERN.search(query))
 
     plan: list[dict] = []
     externals: dict[str, dict] = {}       # package -> {dependency, sites, priority}
     statements_by_path: dict[str, list[Dict]] = {}
+    own_exports: dict[str, tuple[int, int, list[str]]] = {}
     unresolved = [path for path in unresolved_paths or [] if path]
     resolved_requests: dict[str, str] = {}
     for path in sources:
         lines = named_lines.get(path) or {}
         statements = provenance.import_statements(path, _numbered(lines))
         statements_by_path[path] = statements
+        own_all = python_all_declaration(lines) if path.endswith((".py", ".pyi")) else None
+        if own_all:
+            own_exports[path] = own_all
         language = provenance.language_of(path)
         # "What does X import from other modules?" is the whole list; "...
         # from .exceptions?" (a module of the file) narrows it.
@@ -4346,9 +4367,22 @@ async def import_following_evidence(
                 if all(item is not statement for _, item in entry["sites"]):
                     entry["sites"].append((path, statement))
 
+        # ``from .asgi import *`` / ``export * from './x'`` binds the names
+        # the target exports (its ``__all__``, its ``export`` declarations):
+        # read them, so a name or group the question asks about is found.
+        stars = [statement for statement in statements if statement["kind"] == "local" and statement["targets"]
+                 and any(local == "*" for local, _ in statement["bindings"])][:STAR_SEARCH_TARGETS]
+        star_files = await helper.read([statement["targets"][0] for statement in stars]) if stars else {}
+        for statement in stars:
+            target_lines = star_files.get(statement["targets"][0]) or {}
+            statement["star_names"] = _exported_names(statement["targets"][0], target_lines)[:40]
+            statement["star_exports"] = _star_exports(statement["targets"][0], target_lines)
+            for name in statement["star_names"]:
+                bindings.setdefault(name, (statement, name))
         # The question's words that are code names of this file, and the
         # group of imported names it asks about ("the error classes").
         local_names, _ = _binding_names(path, statements)
+        local_names |= {name for statement in stars for name in statement["star_names"]}
         declared_names = _declared_names(lines, path)
         tokens = _question_tokens(query, local_names | declared_names)
         group = _file_group(query, local_names, declared_names)
@@ -4365,6 +4399,15 @@ async def import_following_evidence(
             # ``accepts``) is what the question is about.
             package_named = statement["kind"] == "package" and bool(statement.get("package")) and name_matches_concepts(
                 str(statement["package"]).rsplit("/", 1)[-1], helper.concepts, single_word=True)
+            # Names a star import brings in: those the question names or
+            # groups (the star statement itself, when asked about, shows
+            # the target's ``__all__``).
+            for name in statement.get("star_names") or []:
+                score = group_match_score(name, group)
+                if name in tokens:
+                    want(0, statement, name, local=name)
+                elif score and (not group_kind_wants_types or _type_like(name)):
+                    want(1, statement, name, rank=-score, local=name, wide=True)
             for position, (local, imported) in enumerate(statement["bindings"]):
                 name = local if local not in {"default", "*"} else imported
                 score = group_match_score(name, group)
@@ -4428,9 +4471,13 @@ async def import_following_evidence(
         evidence_plan["requested_imports"] = resolved_requests
     best = min([item["priority"] for item in plan] + [entry["priority"] for entry in externals.values()] + [2])
     if best < 2 and not whole_file:
-        # Specific names were found: everything else stays in the import map only.
+        # Specific names were found: everything else stays in the import map
+        # only, except, when the question is about the file's imports as a
+        # list ("which of its imports are packages"), the manifest lines of
+        # the packages among them.
         plan = [item for item in plan if item["priority"] < 2]
-        externals = {name: entry for name, entry in externals.items() if entry["priority"] < 2}
+        if not listed:
+            externals = {name: entry for name, entry in externals.items() if entry["priority"] < 2}
 
     chosen: list[dict] = []
     seen_keys: set[tuple] = set()
@@ -4451,9 +4498,10 @@ async def import_following_evidence(
     star_windows: list[Dict] = []
     for item in chosen:
         statement = item["statement"]
-        if item["how"] != "star" or "star_exports" in statement:
+        if item["how"] != "star" or statement.get("_all_shown"):
             continue
-        info = _star_exports(item["target"], files.get(item["target"]) or {})
+        statement["_all_shown"] = True
+        info = statement.get("star_exports") or _star_exports(item["target"], files.get(item["target"]) or {})
         statement["star_exports"] = info
         if info["source"] == "__all__" and len(star_windows) < 2:
             window = _evidence_window(
@@ -4501,18 +4549,37 @@ async def import_following_evidence(
         # is not long (a 95-line function, not its first 40 lines).
         whole = (WHOLE_DECLARATION_LINES if not candidates and item["priority"] == 0
                  and section_cap <= IMPORTED_DEFINITION_SECTIONS else 0)
+        hop_count = len(helper.hops)
         found = await _imported_definition(helper, target, target_lines, name, item["how"], limit=window_lines,
                                            whole=whole)
         if not found:
             continue
         defined_in, line, last, label, detail = found
+        hops = helper.hops[hop_count:]
         defined_lines = files.get(defined_in) or (await helper.read([defined_in])).get(defined_in) or {}
         files.setdefault(defined_in, defined_lines)
         extent = _declaration_extent(defined_lines, line) if defined_lines else last
         cut = extent > last
         notes = reached.setdefault(id(statement), [])
         note = f"{label} at {defined_in}:{line}" + (f"-{last}" if last > line else "") + (
-            f" (partial: the declaration runs to line {extent})" if cut else "")
+            f" (partial: the declaration runs to line {extent})" if cut else "") + (
+            " (via " + ", ".join(f"{hop['path']}:{hop['first_line']}" for hop in reversed(hops)) + ", which only "
+            "re-exports it)" if hops else "")
+        for hop in reversed(hops):
+            # The forwarding line itself (``index.js:11``), so the answer can
+            # cite each step from the import to the declaration.
+            if len(hop_windows) < REEXPORT_EXTRA_HOPS + 1 and not any(
+                    _covers_line(chunk, hop["path"], hop["first_line"]) for chunk in [*covered, *hop_windows]):
+                hop_lines = files.get(hop["path"]) or (await helper.read([hop["path"]])).get(hop["path"]) or {}
+                hop_window = _evidence_window(
+                    hop["path"], hop_lines, hop["first_line"], hop["last_line"], language=None, label=None,
+                    method="imported_definition", evidence_plan=evidence_plan,
+                    reason=(f"Re-export followed: {hop['path']}:{hop['first_line']} only forwards "
+                            f"`{statement['specifier']}` (loaded by {statement['path']}:{statement['first_line']}) "
+                            f"to {hop['to']}"))
+                if hop_window:
+                    hop_window["_relevance_score"] = 1.5
+                    hop_windows.append(hop_window)
         if note not in notes:
             notes.append(note)
         if (defined_in, line) in shown or any(_covers_line(chunk, defined_in, line) for chunk in covered):
@@ -4562,6 +4629,15 @@ async def import_following_evidence(
     if partial:
         evidence_plan["partial_declarations"] = partial[:6]
 
+    # A package the question names that the named file does not import
+    # itself ("is httpcore part of this repo?" about a file whose star
+    # imports reach the module importing it): its manifest line, when a
+    # file followed here imports it or the question writes it as code.
+    await _named_package_sites(helper, query, paths, {**named_lines, **files}, externals)
+    missing_manifests = [entry["dependency"]["manifest_path"] for entry in externals.values()
+                         if entry["dependency"]["manifest_path"] not in files]
+    if missing_manifests:
+        files.update(await helper.read(missing_manifests))
     manifest_windows = _manifest_windows(externals, files, evidence_plan)
     # Import lines the shown sections of the named file do not include.
     import_windows: list[Dict] = []
@@ -4592,8 +4668,49 @@ async def import_following_evidence(
     # no graph edge, and are listed as such rather than left out.
     dynamic_by_path = {path: provenance.dynamic_imports(path, _numbered(named_lines.get(path) or {})) for path in sources}
     import_map = _import_map(sources, statements_by_path, reached, resolved_requests, evidence_plan, followed_ids,
-                             omitted=omitted, dynamic_by_path=dynamic_by_path)
-    return [*import_windows, *star_windows, *windows, *manifest_windows, *([import_map] if import_map else [])]
+                             omitted=omitted, dynamic_by_path=dynamic_by_path, own_exports=own_exports)
+    return [*import_windows, *star_windows, *hop_windows, *windows, *manifest_windows,
+            *([import_map] if import_map else [])]
+
+
+async def _named_package_sites(helper: "_ImportFollowing", query: str, named: list[str],
+                               files: dict[str, dict[int, str]], externals: dict[str, dict]) -> None:
+    """Add to ``externals`` each declared package the question names by its
+    exact name that a file read here (the named files and the files their
+    imports reached) imports, or that the question writes as code."""
+    from retrieval import provenance
+
+    index = helper.index or {}
+    words = {token.lower(): token for token in re.findall(r"[A-Za-z_@][\w@/.-]*[\w]", _without_file_paths(query))}
+    code = {name.lower() for name in _code_written_names(query)}
+    wanted: dict[str, tuple[str, str]] = {}
+    for word in words:
+        for ecosystem in ("python", "npm"):
+            if word in (index.get(ecosystem) or {}) and not any(
+                    entry["dependency"]["name"].lower() == word for entry in externals.values()):
+                wanted[word] = (ecosystem, word)
+    if not wanted:
+        return
+    for path in [*named, *(path for path in files if path not in named)]:
+        language = provenance.language_of(path)
+        if not language or not wanted:
+            continue
+        for statement in provenance.import_statements(path, _numbered(files.get(path) or {})):
+            kind, package = provenance.classify_specifier(path, statement["specifier"])
+            key = str(package or "").lower()
+            if kind != "package" or key not in wanted:
+                continue
+            ecosystem = "npm" if language == "js" else "python"
+            dependency = provenance.declared_package(index, ecosystem, key, path)
+            if dependency:
+                statement["path"] = path
+                externals[dependency["name"]] = {"dependency": dependency, "sites": [(path, statement)], "priority": 0}
+                wanted.pop(key, None)
+    for word, (ecosystem, key) in wanted.items():
+        if word in code:
+            dependency = provenance.declared_package(index, ecosystem, key, named[0] if named else None)
+            if dependency:
+                externals[dependency["name"]] = {"dependency": dependency, "sites": [], "priority": 0}
 
 
 _PY_ALL = re.compile(r"^__all__\s*(?::[^=]+)?=\s*[\[(]")
@@ -4825,22 +4942,38 @@ def _covers_line(chunk: Dict, path: str, line: int) -> bool:
             and int(chunk.get("start_line") or 0) <= line <= int(chunk.get("end_line") or 0))
 
 
+# A module that only forwards what it exports (``module.exports =
+# require('./lib/express')``, ``export * from './x'``, an ``__init__.py`` that
+# only imports) is followed this many more files to the real declaration.
+REEXPORT_EXTRA_HOPS = 2
+# At most this many ``export *`` / ``from .x import *`` targets are searched
+# per forwarding file.
+STAR_SEARCH_TARGETS = 12
+
+
 async def _imported_definition(helper: _ImportFollowing, target: str, lines: dict[int, str], name: str | None,
-                               how: str, *, limit: int = 0, whole: int = 0) -> tuple[str, int, int, str, str] | None:
+                               how: str, *, limit: int = 0, whole: int = 0, hops: int = 0,
+                               seen: set[str] | None = None) -> tuple[str, int, int, str, str] | None:
     """``(file, first line, last line, label, detail)`` of what an import loads.
 
     A default export shows the declaration of the exported name (or the
     export statement and the first member assigned to an exported object);
-    a member shows its declaration. A member the target only re-exports is
-    followed once more to the file that declares it.
+    a member shows its declaration. A target that only forwards it (a
+    re-export, ``module.exports = require(...)``, a star import) is followed
+    up to ``REEXPORT_EXTRA_HOPS`` more files, cycle-safe, and ``detail``
+    says which files it went through ("via index.js:11").
     """
     from retrieval.code_search import line_declaration
 
     limit = limit or IMPORTED_DEFINITION_LINES
+    seen = set(seen or ()) | {target}
     if how == "default":
         export = _default_export(lines)
         if not export:
-            return None
+            # ``module.exports = require('./lib/express')`` /
+            # ``export {default} from './x'``: the default export is another file's.
+            return await _forwarded_definition(helper, target, lines, None, "default", limit=limit, whole=whole,
+                                               hops=hops, seen=seen)
         line, exported = export
         if exported:
             declared = _declaration_line(lines, exported, target)
@@ -4864,29 +4997,79 @@ async def _imported_definition(helper: _ImportFollowing, target: str, lines: dic
     if declared:
         return target, declared, _declaration_end(lines, declared, limit, whole), f"`{name}`", ""
     # ``from .app import Flask`` reached a package ``__init__`` that imports
-    # it from the module that defines it: one more hop.
+    # it from the module that defines it: more hops.
+    return await _forwarded_definition(helper, target, lines, name, how, limit=limit, whole=whole, hops=hops, seen=seen)
+
+
+def _forwarding_statements(statements: list[Dict], name: str | None) -> tuple[list[Dict], list[Dict]]:
+    """``(holders, forwards)`` of a file for ``name`` (None: its default
+    export). Holders bind the name itself (``from .app import Flask``,
+    ``export {x as name} from``); forwards hand on a whole module, which may
+    hold it: ``export * from``, ``from .x import *``, ``module.exports =
+    require(...)``."""
+    if name is None:
+        holders = [statement for statement in statements if statement.get("reexport")
+                   and any(local == "default" for local, _ in statement["bindings"])]
+        return holders, []
+    holders = [statement for statement in statements if any(local == name for local, _ in statement["bindings"])]
+    forwards = [statement for statement in statements if any(local == "*" for local, _ in statement["bindings"])
+                or (statement.get("reexport") and any(local == "default" for local, _ in statement["bindings"]))]
+    return holders, forwards
+
+
+async def _forwarded_definition(helper: _ImportFollowing, target: str, lines: dict[int, str], name: str | None,
+                                how: str, *, limit: int, whole: int, hops: int,
+                                seen: set[str]) -> tuple[str, int, int, str, str] | None:
+    """Where a name (or default export) that ``target`` only forwards is
+    declared: through the import that binds it, else through the modules it
+    forwards whole (``export *``, ``module.exports = require(...)``)."""
     from retrieval import provenance
 
     statements = provenance.import_statements(target, _numbered(lines))
-    holders = [statement for statement in statements if any(local == name for local, _ in statement["bindings"])]
-    if not holders:
+    holders, forwards = _forwarding_statements(statements, name)
+    if not holders and not forwards:
         return None
-    holder = holders[0]
     edges = (await helper.edges([target])).get(target, [])
-    next_target = next(iter(_statement_targets(holder, edges, statements)), None)
-    if not next_target or next_target == target:
-        # ``from .compat import cookielib`` where compat.py has ``from http
-        # import cookiejar as cookielib`` (or ``try: import simplejson as
-        # json / except ImportError: import json``): the name is an alias
-        # bound by an import of a module outside this repository. The
-        # binding lines are its definition, with what they resolve to.
-        return _alias_binding(helper, target, name, holders)
-    next_lines = (await helper.read([next_target])).get(next_target) or {}
-    declared = _declaration_line(next_lines, name, next_target)
-    if not declared:
+    if holders:
+        holder = holders[0]
+        next_target = next(iter(_statement_targets(holder, edges, statements)), None)
+        if name is not None and (not next_target or next_target == target):
+            # ``from .compat import cookielib`` where compat.py has ``from http
+            # import cookiejar as cookielib`` (or ``try: import simplejson as
+            # json / except ImportError: import json``): the name is an alias
+            # bound by an import of a module outside this repository. The
+            # binding lines are its definition, with what they resolve to.
+            return _alias_binding(helper, target, name, holders)
+        candidates = [(holder, next_target)] if next_target else []
+    else:
+        candidates = [(statement, found) for statement in forwards[:STAR_SEARCH_TARGETS]
+                      for found in _statement_targets(statement, edges, statements)[:1]]
+    if hops >= REEXPORT_EXTRA_HOPS:
         return None
-    return (next_target, declared, _declaration_end(next_lines, declared, limit, whole), f"`{name}`",
-            f", re-exported by {target}:{holder['first_line']}")
+    for statement, next_target in candidates:
+        if not next_target or next_target in seen:
+            continue
+        next_lines = (await helper.read([next_target])).get(next_target) or {}
+        if not next_lines:
+            continue
+        if name is None or (statement in holders and any(
+                local == name and imported == "default" for local, imported in statement["bindings"])):
+            next_name, next_how = None, "default"
+        else:
+            # ``export {x as name} from``: ``x`` in the next file.
+            next_name = next((imported for local, imported in statement["bindings"]
+                              if local == name and imported not in {"*", "default", ""}), name)
+            next_how = "member"
+        found = await _imported_definition(helper, next_target, next_lines, next_name, next_how, limit=limit,
+                                           whole=whole, hops=hops + 1, seen=seen | {next_target})
+        if not found:
+            continue
+        defined_in, line, last, label, detail = found
+        first, end = statement["first_line"], statement["last_line"]
+        helper.hops.append({"path": target, "first_line": first, "last_line": end, "text": statement["text"],
+                            "to": next_target})
+        return defined_in, line, last, label, f", via {target}:{first} (`{statement['text']}`){detail}"
+    return None
 
 
 ALIAS_BINDING_SPAN = 15
@@ -5048,7 +5231,8 @@ def _module_summary(path: str, statements: list[Dict], dynamic: list[dict]) -> s
 
 def _import_map(paths: list[str], statements_by_path: dict[str, list[Dict]], reached: dict[int, list[str]],
                 requested: dict[str, str], evidence_plan: dict, followed: set[int] | None = None, *,
-                omitted: list[str] | None = None, dynamic_by_path: dict[str, list[dict]] | None = None) -> Dict | None:
+                omitted: list[str] | None = None, dynamic_by_path: dict[str, list[dict]] | None = None,
+                own_exports: dict[str, tuple[int, int, list[str]]] | None = None) -> Dict | None:
     """A generated listing of where each import of the named files comes from
     (never cited). The imports the question is about come first; adjacent
     statements of one module share a line; a summary names every module."""
@@ -5066,7 +5250,7 @@ def _import_map(paths: list[str], statements_by_path: dict[str, list[Dict]], rea
         summary = _module_summary(path, statements, dynamic)
         if summary:
             lines.append(summary)
-        lines.extend(_import_counts(path, statements))
+        lines.extend(_import_counts(path, statements, (own_exports or {}).get(path)))
         ordered = sorted(statements, key=lambda item: (not reached.get(id(item)), id(item) not in followed,
                                                        item["first_line"]))
         # Adjacent statements of one module with the same standing share a
@@ -5179,10 +5363,16 @@ def import_specifier_paths(statements_by_path: dict[str, list[Dict]]) -> dict[st
 _JS_SOURCE_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte")
 
 
-def _import_counts(path: str, statements: list[Dict]) -> list[str]:
+def _import_counts(path: str, statements: list[Dict], own_all: tuple[int, int, list[str]] | None = None) -> list[str]:
     """Exact counts the answer can quote: the names imported from each module
-    the question names, and what the file re-exports."""
+    the question names, the names star imports bring in, the file's own
+    ``__all__``, and what the file re-exports."""
     counts: list[str] = []
+    if own_all:
+        first, last, names = own_all
+        counts.append(f"Count: the `__all__` of {path} (L{first}" + (f"-L{last}" if last > first else "")
+                      + f") lists exactly {len(names)} name{'s' if len(names) != 1 else ''}: "
+                      + ", ".join(f"`{name}`" for name in names[:40]) + (" ..." if len(names) > 40 else "") + ".")
     by_specifier: dict[str, list[Dict]] = {}
     for statement in statements:
         by_specifier.setdefault(statement["specifier"], []).append(statement)
@@ -5195,7 +5385,8 @@ def _import_counts(path: str, statements: list[Dict]) -> list[str]:
             imported if imported not in {"default", "*", ""} else local
             for statement in group for local, imported in statement["bindings"] if local != "*"
         ))
-        asked = any(statement.get("requested") for statement in group)
+        # A star import whose target's names were read is counted from them.
+        asked = any(statement.get("requested") or statement.get("star_exports") for statement in group)
         if (names or stars) and asked:
             where = ", ".join(f"L{statement['first_line']}" + (f"-L{statement['last_line']}"
                               if statement["last_line"] > statement["first_line"] else "") for statement in group)
