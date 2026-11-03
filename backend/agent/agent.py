@@ -151,6 +151,10 @@ def exact_search_notes(plan: dict) -> list[str]:
             "The summary's own path:line entries are not evidence lines: write a line number or range only for lines "
             "shown in an evidence window; name every other file, importer or test function without a line number. "
             "In the answer call it the change impact analysis, never the generated summary."
+            + (f" {impact['caller_lines']} lines of the direct importers use the name; they are shown as windows "
+               "with retrieval reason \"Caller\": list each as a call site the change affects (with the function it "
+               "is in). An import statement only brings the name in: never call it a re-export or a use."
+               if impact.get("caller_lines") else "")
         )
     return notes
 

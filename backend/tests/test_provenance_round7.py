@@ -17,6 +17,9 @@
   chunker records them, outlines see them, and a question word naming
   several functions of one file ("where is retry implemented") reaches
   that code even when tests repeat the word in every section.
+* Change impact evidence shows where the direct importers call the changed
+  name (``merge_setting`` at sessions.py:96-97), not only their import
+  statements, and labels an import as an import (never a re-export).
 
 Database tests use a temporary embedded libSQL file seeded through the real
 chunker (see test_import_following.py). No network.
@@ -24,7 +27,8 @@ chunker (see test_import_following.py). No network.
 
 import unittest
 
-from agent.agent import build_answer_messages
+from agent.agent import build_answer_messages, exact_search_notes
+from api import query_router
 from api.query_router import build_context_with_coverage
 from ingest.chunker import extract_symbols
 from retrieval import retriever
@@ -306,6 +310,58 @@ class ClassMethodDeclarationTests(ImportFollowingStoreCase):
         _, shown = build_context_with_coverage(chunks)
         retry = _line_of(KY_LIKE["source/core/Ky.ts"], "async #retryFromError(")
         self.assertTrue(_covering(shown[:3], "source/core/Ky.ts", retry))
+
+
+IMPACT_LIKE = {
+    "pyproject.toml": '[project]\nname = "requests"\n',
+    "src/requests/__init__.py": "",
+    "src/requests/utils.py": (
+        "def to_key_val_list(value):\n"
+        "    \"\"\"Take a dict or a list of tuples.\"\"\"\n"
+        "    if isinstance(value, dict):\n        value = value.items()\n"
+        "    return list(value)\n"
+    ),
+    "src/requests/sessions.py": (
+        "from .utils import (\n    get_netrc_auth,\n    to_key_val_list,\n)\n\n\n"
+        "def merge_setting(request_setting, session_setting):\n"
+        "    # to_key_val_list accepts dicts here\n"
+        "    merged = dict(to_key_val_list(session_setting))\n"
+        "    merged.update(to_key_val_list(request_setting))\n"
+        "    return merged\n"
+    ),
+    "src/requests/models.py": (
+        "from .utils import to_key_val_list\n\n\n"
+        "def encode_params(data):\n    return to_key_val_list(data or {})\n"
+    ),
+    "tests/test_utils.py": (
+        "from requests.utils import to_key_val_list\n\n\n"
+        "def test_valid():\n    assert to_key_val_list({'key': 'val'}) == [('key', 'val')]\n"
+    ),
+}
+
+
+class ChangeImpactCallerTests(ImportFollowingStoreCase):
+    async def test_callers_in_direct_importers_are_shown_and_imports_are_labelled_as_imports(self):
+        repo_id = await self.add_repo(IMPACT_LIKE)
+        question = "Go or no-go: I want to make to_key_val_list reject dicts and only accept lists of tuples. What would break?"
+        plan = retriever.build_evidence_plan(question)
+        evidence = await query_router.change_impact_evidence(self.store, {"id": repo_id}, question, plan)
+        summary, *windows = evidence
+        sessions = IMPACT_LIKE["src/requests/sessions.py"]
+        first = _line_of(sessions, "merged = dict(to_key_val_list")
+        callers = [item for item in windows if item["file_path"] == "src/requests/sessions.py"
+                   and item["start_line"] <= first <= item["end_line"]]
+        self.assertTrue(callers)
+        self.assertIn(f"Caller: `merge_setting` uses `to_key_val_list` at L{first}, L{first + 1}",
+                      callers[0]["_retrieval_reasons"][0])
+        imports = [item for item in windows if item["file_path"] == "src/requests/sessions.py" and item["start_line"] == 1]
+        self.assertIn("an import, not a call or re-export", imports[0]["_retrieval_reasons"][0])
+        # The comment mentioning the name is not a use.
+        self.assertIn(f"src/requests/sessions.py:{first}, src/requests/sessions.py:{first + 1}", summary["content"])
+        self.assertNotIn(f"src/requests/sessions.py:{first - 1},", summary["content"])
+        self.assertIn("src/requests/models.py:5", summary["content"])
+        self.assertEqual(plan["change_impact"]["caller_lines"], 3)
+        self.assertIn("never call it a re-export", " ".join(exact_search_notes(plan)))
 
 
 if __name__ == "__main__":

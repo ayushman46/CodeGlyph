@@ -40,7 +40,7 @@ from config import ModelConfigurationError, get_editing_ticket_secret, query_req
 from database import DatabaseConfigurationError, assert_turso_schema, explain_database_error, get_turso_store
 from ingest.cloner import RepositoryValidationError, parse_github_repository
 from retrieval import provenance
-from retrieval.code_search import find_symbols, indexed_file_lines, is_support_path
+from retrieval.code_search import enclosing_declaration, file_outline, find_symbols, indexed_file_lines, is_support_path
 from retrieval.retriever import (
     build_evidence_plan,
     build_repo_map,
@@ -50,6 +50,7 @@ from retrieval.retriever import (
     extract_requested_file_paths,
     is_impact_question,
     is_overview_file,
+    is_test_path,
     retrieve_context,
     search_terms,
 )
@@ -264,8 +265,11 @@ def _impact_import_windows(report: dict, files: dict[str, dict[int, str]], symbo
         names_symbol = bool(symbol) and re.search(rf"(?<![\w$]){re.escape(symbol)}(?![\w$])", text) is not None
         if not (is_test or names_symbol):
             continue
-        reason = (f"{'Test file' if is_test else 'Direct importer'} that imports "
-                  + (f"`{symbol}` by name" if names_symbol else report["target_file"]) + " (Change impact)")
+        # An import line, not a call and not a re-export: what the importer
+        # does with the name is in its caller windows.
+        reason = (f"{'Test file' if is_test else 'Direct importer'}: import statement that imports "
+                  + (f"`{symbol}` by name (an import, not a call or re-export)" if names_symbol
+                     else report["target_file"]) + " (Change impact)")
         windows.append({
             "id": f"impact_import:{path}#L{first}-L{last}",
             "file_path": path, "start_line": first, "end_line": last, "language": "",
@@ -274,6 +278,64 @@ def _impact_import_windows(report: dict, files: dict[str, dict[int, str]], symbo
             "_evidence_plan": evidence_plan, "_relevance_score": 1.0,
         })
     return windows
+
+
+IMPACT_EVIDENCE_CALLER_WINDOWS = 6
+_CALLER_CONTEXT_LINES = 1
+
+
+def _impact_caller_windows(report: dict, files: dict[str, dict[int, str]], symbol: str | None,
+                           evidence_plan: dict) -> tuple[list[dict], list[str]]:
+    """Citable windows of the lines where the direct importers (not tests)
+    call or use the changed symbol (``merge_setting`` calling
+    ``to_key_val_list`` at sessions.py:96-97), and ``path:line`` of every
+    such line, for the summary. Import statements, the definition and
+    comments are not uses."""
+    if not symbol:
+        return [], []
+    tests = {str(item.get("file_path")) for item in (report.get("affected_tests") or {}).get("files") or []}
+    pattern = re.compile(rf"(?<![\w$]){re.escape(symbol)}(?![\w$])")
+    definition = re.compile(rf"^\s*(?:async\s+)?(?:def|function|class)\s+{re.escape(symbol)}\b")
+    windows: list[dict] = []
+    sites: list[str] = []
+    for node in report.get("dependents") or []:
+        path = str(node.get("file_path"))
+        if int(node.get("depth") or 0) != 1 or path in tests or is_test_path(path):
+            continue
+        lines = files.get(path) or {}
+        imported = {number for item in provenance.import_statements(path, sorted(lines.items()))
+                    for number in range(item["first_line"], item["last_line"] + 1)}
+        uses = [number for number in sorted(lines) if number not in imported and pattern.search(lines[number])
+                and not definition.match(lines[number]) and not lines[number].lstrip().startswith(("#", "//", "*"))]
+        if not uses:
+            continue
+        sites.extend(f"{path}:{number}" for number in uses)
+        outline = file_outline("\n".join(lines.get(number, "") for number in range(1, max(lines) + 1)), path)
+        groups: list[list[int]] = []
+        for number in uses:
+            if groups and number - groups[-1][-1] <= 2 * _CALLER_CONTEXT_LINES + 1:
+                groups[-1].append(number)
+            else:
+                groups.append([number])
+        for group in groups:
+            if len(windows) >= IMPACT_EVIDENCE_CALLER_WINDOWS:
+                break
+            first = max(min(lines), group[0] - _CALLER_CONTEXT_LINES)
+            last = min(max(lines), group[-1] + _CALLER_CONTEXT_LINES)
+            if any(number not in lines for number in range(first, last + 1)):
+                continue
+            owner = enclosing_declaration(outline, group[0])
+            at = ", ".join(f"L{number}" for number in group)
+            windows.append({
+                "id": f"impact_caller:{path}#L{first}-L{last}",
+                "file_path": path, "start_line": first, "end_line": last, "language": "",
+                "symbols": [symbol], "content": "\n".join(lines[number] for number in range(first, last + 1)),
+                "_retrieval_methods": ["change_impact"],
+                "_retrieval_reasons": [f"Caller: {f'`{owner}` ' if owner else ''}uses `{symbol}` at {at} "
+                                       "(a call site the change affects; Change impact)"],
+                "_evidence_plan": evidence_plan, "_relevance_score": 1.0,
+            })
+    return windows, sites
 
 
 async def change_impact_evidence(store, repo: dict, question: str, evidence_plan: dict, *,
@@ -325,6 +387,16 @@ async def change_impact_evidence(store, repo: dict, question: str, evidence_plan
     wanted = list(dict.fromkeys([*(item["file_path"] for item in shown), *importers[:IMPACT_EVIDENCE_LIMIT]]))
     files = await indexed_file_lines(store, repo["id"], wanted, staging_prefix=repo.get("staging_prefix")) if wanted else {}
     windows = _impact_import_windows(report, files, symbol, evidence_plan)
+    callers, caller_sites = _impact_caller_windows(report, files, symbol, evidence_plan)
+    windows.extend(callers)
+    if caller_sites:
+        evidence_plan["change_impact"]["caller_lines"] = len(caller_sites)
+        evidence[0]["content"] += (
+            f"\nLines of the direct importers (not tests) that use `{symbol}` ({len(caller_sites)}): "
+            + ", ".join(caller_sites[:24]) + (" ..." if len(caller_sites) > 24 else "")
+            + ". Each such line breaks or changes behaviour with the change; the import statements only bring the "
+              "name in."
+        )
     if functions:
         windows.extend(_impact_test_windows(shown, files, symbol, evidence_plan))
     # One window per place: an import line a test function window covers is not repeated.
