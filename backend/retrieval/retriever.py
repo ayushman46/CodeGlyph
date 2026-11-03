@@ -7297,9 +7297,18 @@ def _literal_pattern(phrase: str) -> re.Pattern:
     return re.compile(rf"""(['"`]){extra}{body}{extra}\1""", re.IGNORECASE)
 
 
-# A literal used as a key with a value: ``set('query parser', 'simple')``,
-# ``'etag fn': ...``, ``case 'trust proxy':``.
-_KEY_WITH_VALUE = re.compile(r"""^\s*[,:]|^\s*\)\s*[:{]""")
+# A literal used as a key with a value: ``set('query parser', 'simple')``
+# (the first argument of a call), ``'etag fn': ...``, ``case 'trust proxy':``.
+# An element of a list (``"trust_env",`` in ``__attrs__``, a command-line
+# option's names) is not given a value.
+_KEY_WITH_VALUE = re.compile(r"""^\s*:|^\s*\)\s*[:{]""")
+_CALL_FIRST_ARGUMENT = re.compile(r"""\(\s*$""")
+
+
+def _literal_given_value(line: str, match: re.Match) -> bool:
+    after = line[match.end():]
+    return bool(_KEY_WITH_VALUE.match(after)) or (
+        after.lstrip().startswith(",") and bool(_CALL_FIRST_ARGUMENT.search(line[:match.start()])))
 
 
 _TEST_TITLE = re.compile(r"""^\s*(?:it|test|specify)\s*\(\s*(['"`])(.+?)\1|^\s*(?:async\s+)?def\s+(test_\w+)""")
@@ -7360,7 +7369,7 @@ async def setting_literal_evidence(store, repo_id: str, query: str, evidence_pla
             for offset, line in enumerate(str(row.get("content") or "").split("\n")):
                 match = pattern.search(line) if len(line) <= 300 else None
                 if match:
-                    hits.setdefault(path, {})[start + offset] = bool(_KEY_WITH_VALUE.match(line[match.end():]))
+                    hits.setdefault(path, {})[start + offset] = _literal_given_value(line, match)
         # A literal in a few files, at least one of them code, names one
         # thing; a phrase written in many files is ordinary text.
         # A literal given a value in code (``set('query parser', ...)``) is
@@ -7368,9 +7377,11 @@ async def setting_literal_evidence(store, repo_id: str, query: str, evidence_pla
         if hits and len(hits) <= SETTING_LITERAL_FILES and any(
                 not is_test_path(path) and any(lines.values()) for path, lines in hits.items()):
             found[phrase] = hits
-    # A longer phrase holding a shorter one found in the same lines says the same.
+    # The longest phrase found names the setting: "session cookie samesite"
+    # is SESSION_COOKIE_SAMESITE, and the shorter "session cookie" it holds
+    # would only add its neighbours (SESSION_COOKIE_DOMAIN, ..._PATH).
     for phrase in sorted(found, key=len):
-        if any(phrase != other and phrase in other and found[other] == found[phrase] for other in found):
+        if any(phrase != other and f" {phrase} " in f" {other} " for other in found):
             found.pop(phrase, None)
     if not found:
         return []
@@ -7383,9 +7394,8 @@ async def setting_literal_evidence(store, repo_id: str, query: str, evidence_pla
     planned: list[tuple[str, int, int, list[int]]] = []
     for path in ordered:
         groups = _group_lines(list(merged[path]), context=2, max_lines=12)
-        # Within a file, the windows that give the literal a value first.
-        groups.sort(key=lambda group: (not any(merged[path][number] for number in group[2]), group[0]))
         planned.extend((path, first, last, matched) for first, last, matched in groups)
+    # Code before tests, the windows that give the literal a value first.
     planned.sort(key=lambda item: (is_test_path(item[0]), not any(merged[item[0]][number] for number in item[3])))
     planned = planned[:SETTING_LITERAL_WINDOWS]
     test_paths = [path for path in ordered if is_test_path(path)][:2] if is_impact_question(query) else []

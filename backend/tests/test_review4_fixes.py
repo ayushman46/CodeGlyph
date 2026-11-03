@@ -16,6 +16,9 @@
   rarer names weighing more and a name in the test's own name above other
   words, spreads the first windows across files, shows a long test to its
   first mention, and says per window which names it mentions where.
+* Setting literals: the longest phrase found names the setting (no
+  neighbouring SESSION_COOKIE_* windows); a list element or a command-line
+  option's name (``"follow_redirects",``) is not given a value.
 * ``setup.cfg`` mentioned in a comment or a string of the evidence is not a
   member of shown code: an invented file named without lines stays flagged.
 
@@ -66,6 +69,29 @@ CLICK_TESTS = {
         "def test_catch_exceptions():\n    runner = CliRunner()\n    result = runner.invoke(cli)\n"
         "    assert result.exception\n" + "    assert result.exit_code == 1\n" * 40
         + "    runner.invoke(cli, catch_exceptions=False)\n"
+    ),
+}
+
+FLASK_CONFIG = {
+    "pyproject.toml": '[project]\nname = "flask"\n',
+    "src/flask/app.py": (
+        "class Flask:\n    default_config = {\n"
+        + "".join(f'        "SESSION_COOKIE_{name}": None,\n' for name in ("NAME", "DOMAIN", "PATH", "HTTPONLY", "SECURE"))
+        + "        \"SESSION_COOKIE_SAMESITE\": None,\n    }\n"
+    ),
+    "src/flask/sessions.py": "class SessionInterface:\n" + "".join(
+        f"    def get_cookie_{name.lower()}(self, app):\n        return app.config[\"SESSION_COOKIE_{name}\"]\n\n"
+        for name in ("NAME", "DOMAIN", "PATH", "HTTPONLY", "SECURE", "SAMESITE")),
+}
+CLI_FLAGS = {
+    "pyproject.toml": '[project]\nname = "httpx"\n',
+    "httpx/_main.py": (
+        "import click\n\n\n@click.command()\n@click.option(\n    \"--follow-redirects\",\n    \"follow_redirects\",\n"
+        "    is_flag=True,\n)\ndef main(follow_redirects):\n    pass\n"
+    ),
+    "httpx/_sessions.py": (
+        "class Session:\n    __attrs__ = [\n        \"headers\",\n        \"trust_env\",\n    ]\n\n"
+        "    def __init__(self):\n        self.trust_env = True\n"
     ),
 }
 
@@ -169,6 +195,36 @@ class CoveringTestTests(ImportFollowingStoreCase):
                       "mentions": {"catch_exceptions": [10]}})
         ranked = retriever._rank_covering_tests(tests, ["catch_exceptions", "CliRunner"], ["invoke"])
         self.assertEqual([test["name"] for test in ranked[:2]], ["test_catch_exceptions", "test_isolated"])
+
+
+class SettingLiteralTests(ImportFollowingStoreCase):
+    async def settings(self, files: dict, question: str) -> list[tuple[str, int, int]]:
+        repo_id = await self.add_repo(files)
+        windows = await retriever.setting_literal_evidence(
+            self.store, repo_id, question, retriever.build_evidence_plan(question))
+        return [(window["file_path"], window["start_line"], window["end_line"]) for window in windows]
+
+    async def test_the_longest_phrase_names_the_setting(self):
+        windows = await self.settings(
+            FLASK_CONFIG, "Should we change the default of SESSION_COOKIE_SAMESITE to Lax? What depends on it?")
+        config = _line_of(FLASK_CONFIG["src/flask/app.py"], '"SESSION_COOKIE_SAMESITE"')
+        getter = _line_of(FLASK_CONFIG["src/flask/sessions.py"], 'app.config["SESSION_COOKIE_SAMESITE"]')
+        self.assertTrue(any(path == "src/flask/app.py" and first <= config <= last for path, first, last in windows))
+        self.assertTrue(any(path == "src/flask/sessions.py" and first <= getter <= last for path, first, last in windows))
+        neighbour = _line_of(FLASK_CONFIG["src/flask/sessions.py"], 'app.config["SESSION_COOKIE_NAME"]')
+        self.assertFalse(any(path == "src/flask/sessions.py" and first <= neighbour <= last
+                             for path, first, last in windows))
+
+    async def test_list_elements_and_option_names_are_not_settings(self):
+        self.assertEqual(await self.settings(CLI_FLAGS, "By default, does httpx follow redirects?"), [])
+        self.assertEqual(await self.settings(CLI_FLAGS, "Is it safe to flip trust_env to False by default?"), [])
+
+    def test_a_literal_is_given_a_value_as_a_key_or_a_first_argument(self):
+        pattern = retriever._literal_pattern("query parser")
+        for line, valued in (("  this.set('query parser', 'simple');", True), ("    case 'query parser':", True),
+                             ("  'query parser': fn,", True), ("  ['query parser', 'etag'],", False),
+                             ("    'query parser',", False), ("  return this.get('query parser');", False)):
+            self.assertEqual(retriever._literal_given_value(line, pattern.search(line)), valued, line)
 
 
 class MemberReferenceTests(ImportFollowingStoreCase):
