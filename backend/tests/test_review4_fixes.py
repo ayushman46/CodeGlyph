@@ -19,6 +19,10 @@
 * Setting literals: the longest phrase found names the setting (no
   neighbouring SESSION_COOKIE_* windows); a list element or a command-line
   option's name (``"follow_redirects",``) is not given a value.
+* DEFAULT_* constants are found whatever the wording: a word the name
+  shortens (MAX for maximum), a plural, one unstated part before the last
+  (DEFAULT_MAX_REDIRECTS for "the default for redirects",
+  DEFAULT_TIMEOUT_CONFIG for "the default timeout"), never two.
 * ``setup.cfg`` mentioned in a comment or a string of the evidence is not a
   member of shown code: an invented file named without lines stays flagged.
 
@@ -92,6 +96,15 @@ CLI_FLAGS = {
     "httpx/_sessions.py": (
         "class Session:\n    __attrs__ = [\n        \"headers\",\n        \"trust_env\",\n    ]\n\n"
         "    def __init__(self):\n        self.trust_env = True\n"
+    ),
+}
+
+HTTPX_CONFIG = {
+    "pyproject.toml": '[project]\nname = "httpx"\n',
+    "httpx/_config.py": (
+        "import typing\n\n\nclass Limits:\n    pass\n\n\n"
+        "DEFAULT_TIMEOUT_CONFIG = 5.0\nDEFAULT_LIMITS = Limits()\nDEFAULT_MAX_REDIRECTS = 20\n"
+        "DEFAULT_POOL_TIMEOUT = 2.0\nDEFAULT_KEEPALIVE_EXPIRY_SECONDS = 5.0\n"
     ),
 }
 
@@ -225,6 +238,25 @@ class SettingLiteralTests(ImportFollowingStoreCase):
                              ("  'query parser': fn,", True), ("  ['query parser', 'etag'],", False),
                              ("    'query parser',", False), ("  return this.get('query parser');", False)):
             self.assertEqual(retriever._literal_given_value(line, pattern.search(line)), valued, line)
+
+
+class DefaultConstantWordingTests(ImportFollowingStoreCase):
+    async def constants(self, question: str) -> str:
+        repo_id = await self.add_repo(HTTPX_CONFIG)
+        windows = await retriever.default_constant_evidence(
+            self.store, repo_id, question, retriever.build_evidence_plan(question))
+        return " ".join(window["_retrieval_reasons"][0] for window in windows)
+
+    async def test_shortened_plural_and_unstated_parts_are_found(self):
+        for question in ("What's the default maximum redirect count?", "What is the default for redirects?",
+                         "Should we change the default max_redirects?"):
+            self.assertIn("DEFAULT_MAX_REDIRECTS", await self.constants(question), question)
+        self.assertIn("DEFAULT_LIMITS", await self.constants("Where are the default limits set?"))
+        self.assertIn("DEFAULT_TIMEOUT_CONFIG", await self.constants("What is the default timeout?"))
+
+    async def test_at_most_one_part_of_the_name_goes_unstated(self):
+        self.assertEqual(await self.constants("What is the default expiry?"), "")
+        self.assertNotIn("DEFAULT_POOL_TIMEOUT", await self.constants("What is the default for redirects?"))
 
 
 class MemberReferenceTests(ImportFollowingStoreCase):

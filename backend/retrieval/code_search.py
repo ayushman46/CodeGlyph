@@ -1038,16 +1038,19 @@ def _fts_tokens_expression(needles: list[str]) -> str | None:
 
 async def evidence_candidate_rows(store, repo_id: str, needles: list[str], *, staging_prefix: str | None = None,
                                   extra_sql: str = "", extra_args: list | None = None,
-                                  limit: int = EVIDENCE_CANDIDATE_ROWS) -> tuple[list[dict], bool]:
+                                  limit: int = EVIDENCE_CANDIDATE_ROWS,
+                                  expression: str | None = None) -> tuple[list[dict], bool]:
     """Sections (with text) that may contain one of ``needles``, in file and line order.
 
     The full-text index finds them (``_set_timeout`` is indexed as ``set``,
-    ``timeout``); a substring scan is the fallback for an index without it.
-    Returns the rows and whether ``limit`` cut the list short.
+    ``timeout``), or ``expression`` when given (a full-text expression of
+    the same sections); a substring scan for ``needles`` is the fallback
+    for an index without it. Returns the rows and whether ``limit`` cut the
+    list short.
     """
     stage_sql, stage_args = ("", []) if not staging_prefix else (" AND c.id NOT LIKE ?", [f"{staging_prefix}%"])
     columns = "c.id, c.file_path, c.start_line, c.end_line, c.language, c.symbols, c.content"
-    expression = _fts_tokens_expression(needles)
+    expression = expression or _fts_tokens_expression(needles)
     rows: list[dict] | None = None
     if expression:
         try:

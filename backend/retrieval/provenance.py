@@ -889,8 +889,11 @@ _LAYOUT_SEGMENTS = frozenset({
 
 
 def word_stem(word: str) -> str:
-    """A crude stem shared by a word's forms: routing, router, route -> "rout"."""
+    """A crude stem shared by a word's forms: routing, router, route -> "rout";
+    retries, retry -> "retry"."""
     text = str(word or "").lower()
+    if text.endswith("ies") and len(text) > 4:
+        return text[:-3] + "y"
     for suffix in _STEM_SUFFIXES:
         if text.endswith(suffix) and len(text) - len(suffix) >= 4:
             text = text[: -len(suffix)]

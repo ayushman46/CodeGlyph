@@ -3867,14 +3867,15 @@ def _name_words(name: str) -> list[str]:
     return [word for word in re.split(r"[^A-Za-z0-9]+", spaced.lower()) if word]
 
 
-def _word_matches(word: str, wanted: str) -> bool:
-    """Same stem, or an abbreviation (``param`` for parameter, ``auth`` for authentication)."""
+def _word_matches(word: str, wanted: str, *, abbreviations: bool = True) -> bool:
+    """Same stem (``retries``/``retry``), or with ``abbreviations`` a
+    shortening (``param`` for parameter, ``auth`` for authentication)."""
     from retrieval import provenance
 
     if provenance.word_stem(word) == provenance.word_stem(wanted):
         return True
     shorter, longer = sorted((word, wanted), key=len)
-    return len(shorter) >= 4 and longer.startswith(shorter)
+    return abbreviations and len(shorter) >= 4 and longer.startswith(shorter)
 
 
 def group_match_score(name: str, group: dict | None) -> int:
@@ -7446,24 +7447,36 @@ async def default_constant_evidence(store, repo_id: str, query: str, evidence_pl
     """The module constants that hold a default the question asks about:
     ``DEFAULT_POOLSIZE = 10`` and ``DEFAULT_RETRIES = 0`` for "the default
     connection pool size and retry count". A top-level constant whose name
-    has DEFAULT and otherwise only question words (adjacent words may be
-    joined: "pool size" is POOLSIZE) is shown as a small window, code only."""
+    has DEFAULT is shown as a small window (code only) when the question's
+    words name the rest of it: a word in either form (retry/RETRIES), a
+    word the name shortens (MAX for maximum), or two adjacent words joined
+    ("pool size" is POOLSIZE); one part may go unstated ("the default
+    redirects" is DEFAULT_MAX_REDIRECTS, "the default timeout" is
+    DEFAULT_TIMEOUT_CONFIG). Constants naming more of the question come
+    first."""
+    from retrieval.code_search import evidence_candidate_rows
+
     text = _without_file_paths(strip_answer_instructions(query))
     words = [word.lower() for word in re.findall(r"[A-Za-z][A-Za-z0-9]*", text)]
     content = [word for word in words if len(word) >= 3 and word not in QUERY_STOPWORDS
                and not DEFAULT_VALUE_PATTERN.fullmatch(word)]
-    joined = [first + second for first, second in zip(words, words[1:])
-              if len(first) >= 3 and len(second) >= 3 and first not in QUERY_STOPWORDS]
-    wanted = list(dict.fromkeys([*content, *joined]))
+    joined = {first + second: {first, second} for first, second in zip(words, words[1:])
+              if len(first) >= 3 and len(second) >= 3 and first not in QUERY_STOPWORDS}
+    said = {**{word: {word} for word in content}, **joined}
+    wanted = list(said)
     if not wanted:
         return []
+    # One full-text query: DEFAULT near a word's prefix (DEFAULT_MAX_REDIRECTS
+    # for "redirect*", DEFAULT_RETRIES for "retr*").
+    prefixes = list(dict.fromkeys(_search_prefix(word) for word in content))[:16]
+    expression = " OR ".join(f"content : NEAR(default {prefix}*, 2)" for prefix in prefixes)
     try:
-        rows, _ = await evidence_candidate_rows_for(store, repo_id, [f"default {word}" for word in wanted][:24],
-                                                    staging_prefix=staging_prefix)
+        rows, _ = await evidence_candidate_rows(store, repo_id, [f"default {word}" for word in wanted][:24],
+                                                staging_prefix=staging_prefix, limit=60, expression=expression or None)
     except Exception as error:
         logger.debug("Default constant search failed (%s)", type(error).__name__)
         return []
-    found: dict[str, dict[int, str]] = {}
+    candidates: list[tuple[str, int, str, int, set[str], bool]] = []
     for row in exclude_staged(rows, staging_prefix):
         path = str(row.get("file_path") or "")
         if is_test_path(path) or is_doc_path(path) or is_overview_file(path):
@@ -7475,16 +7488,29 @@ async def default_constant_evidence(store, repo_id: str, query: str, evidence_pl
                 continue
             parts = match.group(1).lower().split("_")
             rest = [part for part in parts if part != "default"]
-            if "default" in parts and rest and all(any(_same_word(part, word) for word in wanted) for part in rest):
-                found.setdefault(path, {})[start + offset] = match.group(1)
+            words_of = [{source for word in wanted if _names_part(part, word) for source in said[word]} for part in rest]
+            named = sum(1 for sources in words_of if sources)
+            if "default" in parts and named and len(rest) - named <= 1:
+                candidates.append((path, start + offset, match.group(1), 2 * named - len(rest),
+                                   set().union(*words_of), named == len(rest)))
+    # A name the question says whole wins over one that leaves a part
+    # unstated for the same words (POOLSIZE, not POOL_TIMEOUT, for "pool size").
+    complete = set().union(*(item[4] for item in candidates if item[5])) if candidates else set()
+    found: dict[str, dict[int, tuple[str, int]]] = {}
+    for path, number, name, score, sources, whole in candidates:
+        if whole or not sources <= complete:
+            found.setdefault(path, {})[number] = (name, score)
     if not found:
         return []
-    planned = [(path, first, last, matched) for path in sorted(found, key=lambda item: (-len(found[item]), item))
-               for first, last, matched in _group_lines(list(found[path]), context=1)][:DEFAULT_CONSTANT_WINDOWS]
+    best = {path: max(score for _, score in lines.values()) for path, lines in found.items()}
+    planned = sorted(((path, first, last, matched) for path in found
+                      for first, last, matched in _group_lines(list(found[path]), context=1)),
+                     key=lambda item: (-max(found[item[0]][number][1] for number in item[3]), -best[item[0]], item[0],
+                                       item[1]))[:DEFAULT_CONSTANT_WINDOWS]
     files, _ = await _read_files(store, repo_id, list(dict.fromkeys(item[0] for item in planned)), staging_prefix)
     windows: list[Dict] = []
     for path, first, last, matched in planned:
-        names = ", ".join(f"`{found[path][number]}`" for number in matched)
+        names = ", ".join(f"`{found[path][number][0]}`" for number in matched)
         window = _evidence_window(path, files.get(path) or {}, first, last, language=None, label=None,
                                   method="exact_search", evidence_plan=evidence_plan,
                                   reason=f"Declares {names}, the default{'s' if len(matched) > 1 else ''} the question "
@@ -7495,21 +7521,20 @@ async def default_constant_evidence(store, repo_id: str, query: str, evidence_pl
     return windows
 
 
-def _same_word(first: str, second: str) -> bool:
-    """One word in two forms: ``retries``/``retry``, ``sizes``/``size`` (no abbreviations)."""
+def _search_prefix(word: str) -> str:
+    """A full-text prefix that finds every form of ``word``: retry -> retr
+    (retries), redirects -> redirect."""
     from retrieval import provenance
 
-    def base(word: str) -> str:
-        word = word.lower()
-        return word[:-3] + "y" if word.endswith("ies") and len(word) > 4 else word
-    return base(first) == base(second) or provenance.word_stem(base(first)) == provenance.word_stem(base(second))
+    stem = provenance.word_stem(word)
+    return stem[:-1] if stem.endswith("y") and len(stem) > 4 else stem
 
 
-async def evidence_candidate_rows_for(store, repo_id: str, phrases: list[str], *,
-                                      staging_prefix: str | None = None) -> tuple[list[Dict], bool]:
-    from retrieval.code_search import evidence_candidate_rows
-
-    return await evidence_candidate_rows(store, repo_id, phrases, staging_prefix=staging_prefix, limit=60)
+def _names_part(part: str, word: str) -> bool:
+    """A constant's name part said by a question word: the same word in
+    another form, or a shortening of it (MAX for maximum, CONN for
+    connections; 3+ letters)."""
+    return _word_matches(part, word, abbreviations=False) or (len(part) >= 3 and word.startswith(part))
 
 
 async def exact_question_evidence(store, repo_id: str, query: str, evidence_plan: dict, *,
