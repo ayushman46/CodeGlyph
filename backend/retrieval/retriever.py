@@ -3285,7 +3285,9 @@ def name_matches_concepts(name: str, concepts: set[str], *, single_word: bool) -
     return all(_concept_stem(word) in concepts for word in words)
 
 
-_QUESTION_SPECIFIER = re.compile(r"(?<![\w./@$-])((?:\.{1,2}/|\.|@)?[A-Za-z_][\w.@/-]*)")
+# ``../utils``, ``./core/Ky.js``, ``@scope/pkg`` and Python relative modules
+# of any depth: ``.compat``, ``..helpers``, ``...utils``.
+_QUESTION_SPECIFIER = re.compile(r"(?<![\w./@$-])((?:(?:\.{1,2}/)+|\.+|@)?[A-Za-z_][\w.@/-]*)")
 
 
 def specifier_named_in_question(query: str, specifier: str, *, language: str | None) -> bool:
