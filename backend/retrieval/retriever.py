@@ -55,12 +55,21 @@ IMPACT_QUESTION_PATTERN = re.compile(
 # "What imports X?", "Which modules import X?", "Who uses X?", "X is imported
 # by": the files that import a named file. "What does X import?" and "the
 # imports at the top of X" are about X's own imports and do not match.
+# "Require" only as code or with a file as its object ("which files require
+# lib/utils.js?"): "which headers require encoding" is not about imports.
+_REQUIRE_OBJECT = r"requires?(?=\s*\(|\s+(?:it|this|that|them)\b|\s+`?(?:[\w@.-]+/)*[\w@-]+\.[A-Za-z]{1,5}\b)"
 IMPORTER_QUESTION_PATTERN = re.compile(
     r"\b(?:what|which|who)\b(?:\s+(?!(?:does|do|did|is|are|was|were|can|should|will)\b)[\w-]+){0,3}?\s+"
-    r"(?:imports?|requires?)\b(?!\s+(?:at|in)\b)|"
-    r"\b(?:imported|required)\s+by\b|\bimporters?\b|\bwho\s+uses\b|\bwhere\b[^?!\n]{0,60}\bimported\b",
+    r"(?:imports?\b(?!\s+(?:at|in)\b)|" + _REQUIRE_OBJECT + r")|"
+    r"\bimported\s+by\b|\brequired\s+by\s+(?:any|other|which|what|the\s+other)\b|\bimporters?\b|"
+    r"\bwho\s+uses\b|\bwhere\b[^?!\n]{0,60}\bimported\b",
     re.IGNORECASE,
 )
+# The literal wording that asks for every importer ("which modules import
+# X?", "importers of X", "imported by", "require("): the long list and its
+# completeness note. "Who uses X?" gets a few importers among other evidence.
+LITERAL_IMPORTER_PATTERN = re.compile(
+    r"\bimport(?:s|ed|ers?)?\b|\brequire\s*\(|\brequired\s+by\b|\b" + _REQUIRE_OBJECT, re.IGNORECASE)
 ISSUE_REFERENCE_PATTERN = re.compile(r"\b(?:github\s+)?issue\s*#?\s*(\d{1,8})\b", re.IGNORECASE)
 
 # These files are useful for repository-wide orientation, but they are not
@@ -2714,8 +2723,8 @@ async def _named_file_evidence(
         )
     if names and USAGE_QUESTION_PATTERN.search(query):
         jobs["callers"] = symbol_call_sites(store, repo_id, names[:2], limit=6, staging_prefix=staging_prefix)
-    importer_question = bool(IMPORTER_QUESTION_PATTERN.search(query))
-    if is_impact_question(query) or importer_question:
+    importer_question = bool(IMPORTER_QUESTION_PATTERN.search(query)) and bool(LITERAL_IMPORTER_PATTERN.search(query))
+    if is_impact_question(query) or IMPORTER_QUESTION_PATTERN.search(query):
         jobs["importers"] = importer_windows(
             store, repo_id, actual_paths, limit=IMPORTER_LIST_LIMIT if importer_question else 4,
             include_tests=wants_tests, staging_prefix=staging_prefix,
@@ -2890,9 +2899,29 @@ MULTI_NAME_DEFINITION_LINES = 12
 # "What does X import *for* authentication / *from* .exceptions?": the
 # question narrows the file's imports, so the rest stay in the import map.
 NARROWED_IMPORTS_PATTERN = re.compile(
-    r"\b(?:imports?|loads?|requires?|re-?exports?|exports?|pulls?\s+in|brings?\s+in)\s+(?:for|to|from|that|which)\b",
+    r"\b(?:imports?|loads?|requires?|re-?exports?|exports?|pulls?\s+in|brings?\s+in)\s+(for|to|from|that|which)\b",
     re.IGNORECASE,
 )
+
+
+def _narrows_imports(query: str, statements: list[Dict], language: str | None) -> bool:
+    """Whether "what does X import <for|to|from|that|which> ..." narrows X's
+    imports. "From" narrows only when what follows is one of X's modules
+    (``.exceptions``, ``_client.py``, ``urllib3``), not "from other modules"."""
+    for match in NARROWED_IMPORTS_PATTERN.finditer(query):
+        if match.group(1).lower() != "from":
+            return True
+        found = re.match(r"\s*(?:the\s+)?([^\s,;!?]+)", query[match.end():])
+        token = found.group(1).strip("`'\"").rstrip(".:") if found else ""
+        if not token:
+            continue
+        if FILE_PATH_PATTERN.fullmatch(token) or token.startswith((".", "/", "@")) or any(
+                specifier_named_in_question(f"from {token}", statement["specifier"], language=language)
+                for statement in statements):
+            return True
+    return False
+
+
 # "... and from inside httpx": every local import is asked about.
 _ALL_LOCAL_IMPORTS = re.compile(r"\bfrom\s+(?:inside|within)\b", re.IGNORECASE)
 # "What does index.ts export?": its re-exports come before its imports.
@@ -2945,12 +2974,15 @@ _FUNCTION_WORDS = frozenset({
 _VERB_POSITION = re.compile(r"\b(?:to|does|do|did|can|could|will|would|should|might|must|it|they)\s+([a-z]+)\b(?![\w$.(])")
 
 
-def _question_tokens(query: str) -> set[str]:
+def _question_tokens(query: str, names: set[str] | frozenset[str] = frozenset()) -> set[str]:
     """Code-shaped words of a question, file paths removed (exact case).
 
     A lowercase word in a verb position ("does X *use*", "to *parse*") is a
-    word of the sentence, not a name, unless it also appears elsewhere in
-    the question as code (``parse()``, `` `parse` ``, ``url.parse``)."""
+    word of the sentence, not a name, unless the code says otherwise: it is
+    written as code elsewhere in the question (``parse()``, `` `parse` ``,
+    ``url.parse``), or it is one of ``names``, the named file's own code
+    names ("what does *dispatch* do in src/app.ts?" for an imported
+    ``dispatch``)."""
     text = _without_file_paths(strip_answer_instructions(query))
     tokens = [match for match in _QUESTION_TOKEN.finditer(text)]
     verbs = {match.start(1) for match in _VERB_POSITION.finditer(text)}
@@ -2959,7 +2991,7 @@ def _question_tokens(query: str) -> set[str]:
         token = match.group(0).strip("$")
         if len(token) < 2 or token.lower() in QUERY_STOPWORDS or token in _FUNCTION_WORDS:
             continue
-        if match.start() in verbs:
+        if match.start() in verbs and token not in names:
             continue
         kept.add(token)
     # A verb-position word that is also written as code elsewhere stays.
@@ -2971,6 +3003,12 @@ def _question_tokens(query: str) -> set[str]:
     return kept
 
 
+def _identifier_shaped(token: str) -> bool:
+    """``HTTPException``, ``url_for``, ``PoolManager``: a name no English word
+    is spelled like (a plain ``react``/``React``/``parse`` can be either)."""
+    return "_" in token or bool(re.search(r"[a-z0-9][A-Z]|[A-Z]{2}", token))
+
+
 # "the error classes it exports", "the parameter type classes core.py
 # imports", "which exceptions": a group of names, by the word they share.
 _GROUP_KINDS = {
@@ -2979,30 +3017,48 @@ _GROUP_KINDS = {
     "utilities": (), "methods": (), "guards": ("guard",), "validators": ("validator",), "handlers": ("handler",),
     "adapters": ("adapter",), "transports": ("transport",), "middlewares": ("middleware",), "models": ("model",),
 }
+# A group is a noun phrase: a determiner, at most two qualifiers, the kind
+# ("the error classes", "its parameter type classes", "which exceptions").
+# Without the determiner the words are a verb and its object ("how does X
+# *handle errors*"), not a group.
+_GROUP_DETERMINERS = (
+    "the", "its", "their", "his", "her", "our", "your", "those", "these", "this", "that", "which", "what",
+    "all", "any", "every", "each", "some", "both", "several", "many", "two", "three", "four", "five",
+)
 GROUP_PHRASE_PATTERN = re.compile(
-    r"\b((?:[A-Za-z][\w-]*\s+){0,2})(" + "|".join(sorted(_GROUP_KINDS, key=len, reverse=True)) + r")\b",
+    r"\b(?:" + "|".join(_GROUP_DETERMINERS) + r")\s+((?:[A-Za-z][\w-]*\s+){0,2}?)("
+    + "|".join(sorted(_GROUP_KINDS, key=len, reverse=True)) + r")\b",
     re.IGNORECASE,
 )
 _CLASS_KINDS = frozenset({"classes", "class", "types", "exceptions", "errors"})
 _GROUP_QUALIFIER_FILLER = frozenset({
-    "the", "a", "an", "all", "any", "every", "each", "its", "their", "his", "her", "our", "your", "those", "these",
-    "this", "that", "which", "what", "are", "is", "does", "do", "it", "they", "imports", "import", "imported",
-    "exports", "export", "exported", "uses", "use", "used", "defines", "defined", "other", "some", "of", "and",
-    "or", "many", "how", "where", "find", "list", "show", "me", "own", "local", "main",
+    *_GROUP_DETERMINERS, "a", "an", "imports", "import", "imported", "exports", "export", "exported", "uses",
+    "use", "used", "defines", "defined", "other", "own", "local", "main",
 })
 
 
-def question_name_group(query: str) -> dict | None:
+def question_name_group(query: str, names: set[str] | frozenset[str] | None = None) -> dict | None:
     """``{"words": [...], "kind": ...}`` when a question asks about a group of
-    names ("error classes" -> words ``error``, kind ``classes``;
-    "parameter type classes" -> ``parameter``, ``type``), or None."""
+    names ("the error classes" -> words ``error``, kind ``classes``;
+    "the parameter type classes" -> ``parameter``, ``type``), or None.
+
+    With ``names`` (the named file's local bindings), a qualifier counts
+    only if some of those names carry it: "the React hooks" of a file whose
+    only ``React`` is the package is just "the hooks"."""
     text = _without_file_paths(strip_answer_instructions(query))
     for match in GROUP_PHRASE_PATTERN.finditer(text):
         kind = match.group(2).lower()
-        words = [word.lower() for word in match.group(1).split()]
-        while words and words[0] in _GROUP_QUALIFIER_FILLER:
-            words.pop(0)
-        words = [word for word in words if word not in _GROUP_QUALIFIER_FILLER and len(word) >= 3]
+        words = [word.lower() for word in match.group(1).split()
+                 if word.lower() not in _GROUP_QUALIFIER_FILLER and len(word) >= 3]
+        if names is not None:
+            # From the kind backwards, while the code has the word.
+            carried = [word for name in names for word in _name_words(name)]
+            kept: list[str] = []
+            for word in reversed(words):
+                if not any(_word_matches(item, word) for item in carried):
+                    break
+                kept.insert(0, word)
+            words = kept
         if words:
             # The word right before the kind is the head ("type" of
             # "parameter type classes").
@@ -3249,10 +3305,11 @@ class _ImportFollowing:
     def __init__(self, store, repo_id: str, query: str, evidence_plan: dict, staging_prefix: str | None):
         self.store, self.repo_id, self.query = store, repo_id, query
         self.evidence_plan, self.staging_prefix = evidence_plan, staging_prefix
-        self.tokens = _question_tokens(query)
+        # The question's code names and group, per named file (see import_following_evidence).
+        self.tokens: set[str] = set()
         self.concepts = question_concepts(query)
         self.provenance_shape = bool(PROVENANCE_QUESTION_PATTERN.search(query))
-        self.group = question_name_group(query)
+        self.group: dict | None = None
 
     async def edges(self, paths: list[str]) -> dict[str, list[Dict]]:
         placeholders = ",".join("?" for _ in paths)
@@ -3331,22 +3388,73 @@ def _uses_in_lines(lines: dict[int, str], first: int, last: int,
 _PARAMETER_LIST_OPEN = re.compile(r"(?:\bfunction\b[^(]*|\bdef\s+[\w$]+\s*|\blambda\b[^:]*)\([^)]*$|\blambda\b[^:]*$")
 
 
+def _binding_names(path: str, statements: list[Dict]) -> tuple[set[str], set[str]]:
+    """``(local, package)``: the names a file's imports bind, split by where
+    they come from. A file of this repository (resolved, relative, aliased,
+    or the file's own top package: ``from click.types import ...`` inside
+    ``src/click/``) is local; a declared or bare package is not."""
+    from retrieval import provenance
+
+    own = set(path.split("/")[:-1])
+    local: set[str] = set()
+    package: set[str] = set()
+    for statement in statements:
+        kind = statement.get("kind")
+        if not kind:
+            kind, top = provenance.classify_specifier(path, statement["specifier"])
+            if kind == "package" and str(top or "").split("/")[-1] in own:
+                kind = "local"
+        names = {name for binding in statement["bindings"] for name in binding if name not in {"default", "*", ""}}
+        (package if kind in {"package", "builtin"} else local).update(names)
+    return local, package
+
+
+def _declared_names(lines: dict[int, str], path: str) -> set[str]:
+    from retrieval.code_search import file_outline
+
+    return {entry["name"] for entry in file_outline("\n".join(_file_list(lines)), path)} if lines else set()
+
+
+def _file_group(query: str, local: set[str], declared: set[str]) -> dict | None:
+    """The group of imported names a question asks about ("the error classes
+    it exports"), or None. A group the file declares itself ("the handlers
+    in routes.py") is about its own code unless the question says import or
+    export."""
+    group = question_name_group(query, local)
+    if not group or not any(group_match_score(name, group) for name in local):
+        return None
+    if any(group_match_score(name, group) for name in declared) and not IMPORT_WORDING.search(query):
+        return None
+    return group
+
+
+# Literal import wording: what makes a group or a narrowed list about imports.
+IMPORT_WORDING = re.compile(r"\b(?:re-?)?(?:imports?|imported|exports?|exported|requires?|loads?)\b|\brequire\s*\(",
+                            re.IGNORECASE)
+
+
 def follows_imports(query: str, rows: list[Dict], actual_paths: list[str], unresolved: list[str]) -> bool:
     """Whether a named-file question needs the file's imports followed.
 
     Yes for "what does X load/import/call?" wording, for a requested path the
     index does not have (it may be an import specifier such as
-    ``./core/Ky.js``), when the question uses a name the file imports, and
-    for an entry file that is mostly imports. Read from the sections already
-    fetched, so a question that needs none of this costs nothing.
+    ``./core/Ky.js``), and for an entry file that is mostly imports.
+    Otherwise only when the code backs it: a word of the question is a name
+    the file imports from this repository (a name it imports from a package
+    only when the question says import or export, or writes it like code:
+    a plain ``React`` or ``parse`` is not enough),
+    the question names one of its modules, describes an imported name in
+    two or more of its words ("connection pool manager": ``PoolManager``),
+    asks about a group of names it imports, or asks where the file gets
+    something from that one of its names matches. Read from the sections
+    already fetched, so a question that needs none of this costs nothing.
     """
     from retrieval import provenance
 
-    if is_outgoing_import_question(query) or unresolved or PROVENANCE_QUESTION_PATTERN.search(query):
+    if is_outgoing_import_question(query) or unresolved:
         return True
-    tokens = _question_tokens(query)
     concepts = question_concepts(query)
-    group = question_name_group(query)
+    provenance_shape = bool(PROVENANCE_QUESTION_PATTERN.search(query))
     for path in actual_paths:
         language = provenance.language_of(path)
         if not language:
@@ -3357,18 +3465,27 @@ def follows_imports(query: str, rows: list[Dict], actual_paths: list[str], unres
                 for offset, text in enumerate(str(row.get("content") or "").split("\n")):
                     lines.setdefault(int(row.get("start_line") or 1) + offset, text)
         statements = provenance.import_statements(path, _numbered(lines))
-        if any(local in tokens for statement in statements for local, _ in statement["bindings"]):
+        local, package = _binding_names(path, statements)
+        declared = _declared_names(lines, path)
+        tokens = _question_tokens(query, local | declared)
+        # A package's binding counts when the question says import/export
+        # or writes it like code; "the React hooks" alone is not about imports.
+        if tokens & local or any(_identifier_shaped(token) or IMPORT_WORDING.search(query) for token in tokens & package):
             return True
         # "the parameter type classes core.py imports": a group of imported names.
-        if group and any(group_match_score(local if local not in {"default", "*"} else imported, group)
-                         for statement in statements for local, imported in statement["bindings"]):
+        if _file_group(query, local, declared):
             return True
-        # "... the connection pool manager ..." for ``PoolManager``, or the
-        # question naming the module (``../utils``, ``content-disposition``).
-        if any(specifier_named_in_question(query, statement["specifier"], language=language)
-               or any(name_matches_concepts(name, concepts, single_word=False)
-                      for binding in statement["bindings"] for name in binding if name not in {"default", "*", ""})
-               for statement in statements):
+        # The question naming the module (``../utils``, ``content-disposition``),
+        # or describing an imported name ("the connection pool manager").
+        if any(specifier_named_in_question(query, statement["specifier"], language=language) for statement in statements):
+            return True
+        if any(name_matches_concepts(name, concepts, single_word=False) for name in local | package):
+            return True
+        # "Where does X get its ETag generation from?": only when a name of
+        # the file is that thing ("take the port from the environment" is
+        # not about an import unless the file has such a name).
+        if provenance_shape and any(name_matches_concepts(name, concepts, single_word=True)
+                                    for name in local | package | declared):
             return True
         if lines and min(lines) == 1 and _is_thin_entry(lines, statements):
             return True
@@ -3416,8 +3533,8 @@ async def import_following_evidence(
     # "What does A import from B?" names both files; only A's imports are followed.
     imported_by_named = {str(edge.get("target_file")) for source in paths for edge in edges.get(source, [])}
     sources = [path for path in paths if path not in imported_by_named] or paths[:1]
-    whole_file = bool(FILE_IMPORTS_QUESTION_PATTERN.search(query)) and (
-        not NARROWED_IMPORTS_PATTERN.search(query) or bool(_ALL_LOCAL_IMPORTS.search(query)))
+    file_imports_question = bool(FILE_IMPORTS_QUESTION_PATTERN.search(query))
+    whole_file = False
     exports_first = bool(EXPORT_QUESTION_PATTERN.search(query))
 
     plan: list[dict] = []
@@ -3429,6 +3546,11 @@ async def import_following_evidence(
         lines = named_lines.get(path) or {}
         statements = provenance.import_statements(path, _numbered(lines))
         statements_by_path[path] = statements
+        language = provenance.language_of(path)
+        # "What does X import from other modules?" is the whole list; "...
+        # from .exceptions?" (a module of the file) narrows it.
+        whole_file = whole_file or file_imports_question and (
+            not _narrows_imports(query, statements, language) or bool(_ALL_LOCAL_IMPORTS.search(query)))
         file_edges = edges.get(path, [])
         bindings: dict[str, tuple[Dict, str]] = {}
         named_module = False
@@ -3499,12 +3621,20 @@ async def import_following_evidence(
                 if all(item is not statement for _, item in entry["sites"]):
                     entry["sites"].append((path, statement))
 
+        # The question's words that are code names of this file, and the
+        # group of imported names it asks about ("the error classes").
+        local_names, _ = _binding_names(path, statements)
+        declared_names = _declared_names(lines, path)
+        tokens = _question_tokens(query, local_names | declared_names)
+        group = _file_group(query, local_names, declared_names)
+        helper.tokens |= tokens
+        helper.group = helper.group or group
         # 1. Names the question uses that this file imports ("Flask", "Command",
         # "requests.get"), and the imports whose module the question names
         # (the first name of each such module first, so a question about
         # ``../utils`` sees one helper of every utils module). Then names the
         # question describes ("connection pool manager": ``PoolManager``).
-        group_kind_wants_types = bool(helper.group) and helper.group["kind"] in _CLASS_KINDS
+        group_kind_wants_types = bool(group) and group["kind"] in _CLASS_KINDS
         for statement in statements:
             # A package named like the question's word ("Accept headers":
             # ``accepts``) is what the question is about.
@@ -3512,8 +3642,8 @@ async def import_following_evidence(
                 str(statement["package"]).rsplit("/", 1)[-1], helper.concepts, single_word=True)
             for position, (local, imported) in enumerate(statement["bindings"]):
                 name = local if local not in {"default", "*"} else imported
-                score = group_match_score(name, helper.group)
-                if local in helper.tokens or statement.get("requested"):
+                score = group_match_score(name, group)
+                if local in tokens or statement.get("requested"):
                     want(0, statement, imported, rank=position if statement.get("requested") else 0, local=local)
                 elif score and statement["kind"] == "local" and (
                         not group_kind_wants_types or _type_like(name)
@@ -3531,7 +3661,7 @@ async def import_following_evidence(
         # something to build URLs": ``url_for``), calls first.
         from retrieval.code_search import file_outline
 
-        declared = [entry for entry in file_outline("\n".join(_file_list(lines)), path) if entry["name"] in helper.tokens]
+        declared = [entry for entry in file_outline("\n".join(_file_list(lines)), path) if entry["name"] in tokens]
         described = any(item["priority"] == 1 and item["statement"]["path"] == path for item in plan) or any(
             entry["priority"] == 1 and any(site == path for site, _ in entry["sites"]) for entry in externals.values())
         if not declared and helper.provenance_shape and not described:
