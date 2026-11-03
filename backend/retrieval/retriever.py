@@ -212,6 +212,31 @@ def overview_file_sql(alias: str = "c") -> str:
     return "(" + " OR ".join(parts) + ")"
 
 
+# SQL forms of TEST_PATH_PATTERN and DOC_PATH_PATTERN (constants, matched on
+# the lowercased path with GLOB), for ordering keyword candidates before the
+# candidate limit cuts them.
+_TEST_DIR_NAMES = ("__tests__", "__mocks__", "__fixtures__", "test", "tests", "e2e", "playwright", "cypress", "fixture",
+                   "fixtures", "mock", "mocks", "testing", "test-utils", "__snapshots__")
+_TEST_SUFFIX_WORDS = ("test", "tests", "spec", "specs", "e2e", "stories", "story")
+_DOC_DIR_NAMES = ("doc", "docs", "documentation", "agents", ".agents", ".claude", ".cursor", "guide", "guides", "specs")
+_DOC_EXTENSIONS = ("md", "mdx", "markdown", "rst", "txt", "adoc")
+
+
+def auxiliary_path_sql(alias: str = "c", *, tests: bool = True, docs: bool = True) -> str | None:
+    """A static SQL predicate for test and/or documentation paths."""
+    path = f"lower({alias}.file_path)"
+    parts: list[str] = []
+    if tests:
+        for name in _TEST_DIR_NAMES:
+            parts.extend([f"{path} GLOB '{name}/*'", f"{path} GLOB '*/{name}/*'"])
+        parts.extend(f"{path} GLOB '*[._/-]{word}.[a-z0-9]*'" for word in _TEST_SUFFIX_WORDS)
+    if docs:
+        for name in _DOC_DIR_NAMES:
+            parts.extend([f"{path} GLOB '{name}/*'", f"{path} GLOB '*/{name}/*'"])
+        parts.extend(f"{path} GLOB '*.{extension}'" for extension in _DOC_EXTENSIONS)
+    return "(" + " OR ".join(parts) + ")" if parts else None
+
+
 def escape_like(value: str) -> str:
     """Escape user-derived path text before it is placed in a LIKE argument."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -615,7 +640,13 @@ async def sparse_search(
     plan: dict | None = None,
     include_overview_files: bool = False,
     staging_prefix: str | None = None,
+    demote_auxiliary: bool = False,
 ) -> list[Dict]:
+    """Keyword candidates by BM25. With ``demote_auxiliary`` the tests and
+    docs the question does not ask for are ordered after the other matches
+    before the limit applies: ranking demotes them later anyway, and a
+    repository whose tests repeat every word ("retry" in 60 test sections)
+    would otherwise fill the limit with them and never reach the code."""
     terms = list(dict.fromkeys([*search_terms(query), *(plan or {}).get("search_terms", [])]))[:20]
     if not terms:
         return []
@@ -628,6 +659,10 @@ async def sparse_search(
         return []
     overview_filter = "" if include_overview_files else f" AND NOT {overview_file_sql('c')}"
     staging_filter, staging_args = ("", []) if not staging_prefix else (" AND c.id NOT LIKE ?", [f"{staging_prefix}%"])
+    demoted = auxiliary_path_sql(
+        "c", tests=not (plan or {}).get("tests_requested"), docs=not (plan or {}).get("docs_requested"),
+    ) if demote_auxiliary else None
+    demoted_order = f"(CASE WHEN {demoted} THEN 1 ELSE 0 END), " if demoted else ""
     try:
         # bm25 column weights: a match in the file path (4x) is stronger
         # evidence of the right folder than an incidental word in content.
@@ -636,7 +671,7 @@ async def sparse_search(
             "bm25(chunks_fts, 1.0, 4.0) AS score FROM chunks_fts "
             "JOIN chunks c ON c.rowid = chunks_fts.rowid "
             f"WHERE chunks_fts MATCH ? AND c.repo_id = ?{overview_filter}{staging_filter} "
-            "ORDER BY score ASC, c.file_path ASC, c.start_line ASC LIMIT ?",
+            f"ORDER BY {demoted_order}score ASC, c.file_path ASC, c.start_line ASC LIMIT ?",
             [fts_expression, repo_id, *staging_args, limit],
         )
         return exclude_staged(rows, staging_prefix)
@@ -896,6 +931,8 @@ SECTION_DECLARATION_WEIGHT = 6.0
 SECTION_MENTION_WEIGHT = 3.0
 SECTION_QUALIFIED_WEIGHT = 2.0
 SECTION_TERM_WEIGHT = 0.5
+# A question word that names a function or method the section declares.
+SECTION_TERM_DECLARATION_WEIGHT = 1.5
 # Sections of a named file shown before related evidence from other files.
 NAMED_FILE_LEADING_SECTIONS = 3
 # Words that say how to read a named file, or who is asking, not what to
@@ -940,6 +977,39 @@ def _term_regex(term: str) -> re.Pattern:
     return re.compile(rf"(?<![a-z0-9]){re.escape(stem)}(?:s|es|ed|ing)?(?![a-z0-9])")
 
 
+_CALLABLE_KINDS = frozenset({"def", "function", "fn", "fun", "func", "method"})
+
+
+def callable_term_names(content: str, terms: list[str]) -> dict[str, set[str]]:
+    """``{question word: names}`` of the functions and methods this code
+    declares that the word names: "retry" for ``async #retryFromError(...)``,
+    "delay" for ``#calculateDelay(...)``. A word the code only mentions does
+    not count; the declaration's name does."""
+    from retrieval import provenance
+    from retrieval.code_search import line_declaration
+
+    wanted = {provenance.word_stem(term): term for term in terms if len(term) >= 3}
+    found: dict[str, set[str]] = {}
+    if not wanted:
+        return found
+    for line in str(content or "").split("\n"):
+        if "(" not in line:
+            continue
+        declaration = line_declaration(line)
+        if not declaration or declaration[1] not in _CALLABLE_KINDS:
+            continue
+        for word in _name_words(declaration[0]):
+            term = wanted.get(provenance.word_stem(word))
+            if term:
+                found.setdefault(term, set()).add(declaration[0])
+    return found
+
+
+def callable_term_declarations(content: str, terms: list[str]) -> list[str]:
+    """The question words that name a function or method this code declares."""
+    return list(callable_term_names(content, terms))
+
+
 def score_file_section(chunk: Dict, focus: dict) -> tuple[float, list[str], list[str]]:
     """Score one section for a question: ``(score, declared names, mentioned names)``."""
     content = str(chunk.get("content") or "")
@@ -961,6 +1031,23 @@ def score_file_section(chunk: Dict, focus: dict) -> tuple[float, list[str], list
     return score, declared, mentioned
 
 
+def _term_home_sections(chunks: list[Dict], terms: list[str]) -> dict[int, list[str]]:
+    """``{index: words}``: for each question word, the one section that
+    declares the most functions or methods it names, when that is at least
+    two ("the retry logic": the section with ``#retry()`` and
+    ``#retryFromError()``, not every section mentioning retries)."""
+    if not terms:
+        return {}
+    named = [callable_term_names(str(chunk.get("content") or ""), terms) for chunk in chunks]
+    homes: dict[int, list[str]] = {}
+    for term in terms:
+        counts = [(len(found.get(term) or ()), -index) for index, found in enumerate(named)]
+        best = max(counts, default=(0, 0))
+        if best[0] >= 2 and sum(1 for count in counts if count[0] == best[0]) == 1:
+            homes.setdefault(-best[1], []).append(term)
+    return homes
+
+
 def rank_file_sections(chunks: list[Dict], focus: dict) -> list[Dict]:
     """Order sections of named files by relevance to the question.
 
@@ -969,8 +1056,12 @@ def rank_file_sections(chunks: list[Dict], focus: dict) -> list[Dict]:
     keep line order, so "explain this file" still starts at the top.
     """
     ranked: list[tuple[float, Dict]] = []
-    for chunk in chunks:
+    homes = _term_home_sections(chunks, [str(term) for term in focus.get("terms") or []])
+    for index, chunk in enumerate(chunks):
         score, declared, mentioned = score_file_section(chunk, focus)
+        # "the retry logic": the section declaring ``#retry()`` and
+        # ``#retryFromError()`` holds it; mentioning the word is not enough.
+        score += SECTION_TERM_DECLARATION_WEIGHT * len(homes.get(index) or [])
         enriched = dict(chunk)
         reasons = ["Explicit file path requested in the question"]
         if declared:
@@ -2571,6 +2662,8 @@ PREVIOUS_CITATION_BOOST = 0.008
 # combination of fuzzy votes for a definition/location question.
 SYMBOL_DEFINITION_BONUS = 0.08
 SYMBOL_MENTION_BONUS = 0.035
+# A candidate that declares a function or method named by a question word.
+DECLARED_TERM_WEIGHT = 1.0
 # Strict (path-targeted) questions still keep the best semantic chunks of the
 # few files that file-level semantic search ranks highest.
 STRICT_KEEP_SEMANTIC_FILES = 3
@@ -5050,6 +5143,7 @@ async def _retrieve_context(
         sparse_search(
             store, repo_id, search_text, limit=sparse_limit, plan=evidence_plan,
             include_overview_files=include_overview_files, staging_prefix=staging_prefix,
+            demote_auxiliary=not editing_mode and not issue_request,
         )
     )
     plan_hints = evidence_plan.get("path_hints", [])[:8]
@@ -5310,6 +5404,45 @@ async def _retrieve_context(
         vote(chunk, "tooling_manifest", "Project manifest or tool configuration (scripts, test and lint setup)",
              TOOLING_WEIGHT / (RRF_K + rank + 1))
     file_ranks = {path: rank for rank, path in enumerate(by_demotion(list(semantic_file_ranks)))}
+    # 4d. Code that declares a function or method a question word names
+    #     ("where is retry implemented": ``#retryFromError()``), not only
+    #     mentions the word: worth one top keyword vote per word, up to two.
+    #     A word counts for the one candidate file that declares the most
+    #     functions named for it (at least two): "retry" for Ky.ts with
+    #     ``#retry``, ``#retryFromError``, ``#calculateRetryDelay``, not a
+    #     file with one ``isRetryMarker``. A tie says nothing.
+    if question_terms and not editing_mode:
+        declaring: dict[str, dict[str, list[str]]] = {}
+        names_by_file: dict[str, dict[str, set[str]]] = {}
+        for chunk_id, chunk in chunk_map.items():
+            if chunk.get("_synthetic"):
+                continue
+            named = callable_term_names(str(chunk.get("content") or ""), question_terms)
+            if named:
+                declaring[chunk_id] = named
+                path = str(chunk.get("file_path") or "")
+                for term, names in named.items():
+                    names_by_file.setdefault(term, {}).setdefault(path, set()).update(names)
+        home: dict[str, str] = {}
+        for term, files in names_by_file.items():
+            counts = sorted(((len(names), path) for path, names in files.items()), reverse=True)
+            if counts[0][0] >= 2 and (len(counts) == 1 or counts[1][0] < counts[0][0]):
+                home[term] = counts[0][1]
+        # One section per word: the one of the home file that declares the
+        # most of those functions, so the vote lifts a few sections only.
+        lifted: dict[str, list[str]] = {}
+        for term, path in home.items():
+            sections = [chunk_id for chunk_id, named in declaring.items()
+                        if term in named and str(chunk_map[chunk_id].get("file_path") or "") == path
+                        and not demoted(chunk_map[chunk_id])]
+            if sections:
+                best = max(sections, key=lambda key: (len(declaring[key][term]), scores.get(key, 0.0)))
+                lifted.setdefault(best, []).append(term)
+        for chunk_id, terms in lifted.items():
+            names = [name for term in terms[:2] for name in sorted(declaring[chunk_id][term])[:2]]
+            vote(chunk_map[chunk_id], "declares_question_term",
+                 "Declares " + ", ".join(f"`{name}`" for name in dict.fromkeys(names)) + ", named for the question",
+                 DECLARED_TERM_WEIGHT * min(2, len(terms)) / (RRF_K + 1))
 
     path_hints = evidence_plan.get("path_hints") or []
     for chunk_id, chunk in chunk_map.items():

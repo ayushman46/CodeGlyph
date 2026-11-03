@@ -28,7 +28,7 @@ import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 
-from ingest.chunker import SYMBOL_REGEX
+from ingest.chunker import CLASS_METHOD_REGEX, SYMBOL_REGEX
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +100,7 @@ _NOT_NAMES = frozenset({
     "if", "else", "elif", "for", "while", "do", "switch", "case", "catch", "try", "finally", "return", "throw",
     "await", "yield", "extends", "implements", "import", "export", "typeof", "instanceof",
 })
+_NOT_METHOD_NAMES = frozenset({"function", "new", "super", "delete", "void", "with", "in", "of", "else"})
 # Generated one-line files are not scanned for declarations.
 _MAX_DECLARATION_LINE = 1000
 # CommonJS methods (``res.send = function send(body) {``,
@@ -121,7 +122,13 @@ def line_declaration(line: str) -> tuple[str, str] | None:
     match = SYMBOL_REGEX.match(line)
     if not match:
         assigned = _ASSIGNED_FUNCTION.match(line)
-        return (assigned.group(1), "function") if assigned else None
+        if assigned:
+            return assigned.group(1), "function"
+        # ``  async #retry(): Promise<void> {``: a keyword-less class method.
+        method = CLASS_METHOD_REGEX.match(line)
+        if method and method.group(1) not in _NOT_NAMES and method.group(1) not in _NOT_METHOD_NAMES:
+            return method.group(1), "method"
+        return None
     raw = next((group for group in match.groups() if group), None)
     if not raw:
         return None

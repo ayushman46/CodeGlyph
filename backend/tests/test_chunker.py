@@ -59,7 +59,9 @@ class ChunkAssertions(unittest.TestCase):
             self.assertLessEqual(len(chunk["content"]), MAX_CHARS_PER_CHUNK)
             self.assertLessEqual(end - start + 1, 200)
             self.assertGreaterEqual(start, previous_start, "chunks must stay in file order")
-            self.assertEqual(chunk["symbols"], extract_symbols(chunk["content"]))
+            # Round 7: JavaScript-like files also record keyword-less class
+            # methods, so the language takes part in symbol extraction.
+            self.assertEqual(chunk["symbols"], extract_symbols(chunk["content"], chunk["language"]))
             if language is not None:
                 self.assertEqual(chunk["language"], language)
             previous_start = start

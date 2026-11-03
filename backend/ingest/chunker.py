@@ -218,6 +218,22 @@ SYMBOL_REGEX = re.compile(
     re.MULTILINE,
 )
 
+# A class or object-literal method without a declaration keyword, as
+# JavaScript/TypeScript write them: ``  async #retry(): Promise<void> {``,
+# ``  static create(input, options) {``, ``  get body() {``. Only an
+# indented line whose parameter list closes before an opening brace that
+# ends the line qualifies, so calls (``  foo(() => {``) and control flow
+# (``  if (x) {``, rejected by name below) do not. A private ``#name`` is
+# recorded without its ``#``, the way questions and code search write it.
+CLASS_METHOD_REGEX = re.compile(
+    r"^[ \t]+(?:(?:static|async|get|set|public|private|protected|readonly|override|abstract|declare)[ \t]+){0,4}"
+    r"\*?[ \t]*#?([A-Za-z_$][\w$]*)[ \t]*\??(?:<[^<>\n]{0,100}>)?[ \t]*"
+    r"\((?:[^()\n]|\((?:[^()\n]|\([^()\n]{0,100}\)){0,200}\)){0,300}\)"
+    r"(?:[ \t]*:[^{}=;\n]{1,200}(?:\{[^{}\n]{0,200}\}[^{}=;\n]{0,100})?)?[ \t]*\{[ \t]*$",
+    re.MULTILINE,
+)
+_JS_LIKE_LANGUAGES = frozenset({"js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts", "vue", "svelte", "astro"})
+
 # Last line of defence against control flow masquerading as a declaration.
 # Deliberately excludes names that are legitimate declarations elsewhere
 # (Rust ``fn new``, Python ``def delete``, ``impl From<T>``'s ``fn from``).
@@ -256,8 +272,12 @@ def _detect_language(file_path: str) -> str:
     return _KNOWN_FILENAMES.get(name, "text")
 
 
-def extract_symbols(content: str) -> List[str]:
-    """Return declaration names in source order, without pretending to parse an AST."""
+def extract_symbols(content: str, language: str | None = None) -> List[str]:
+    """Return declaration names in source order, without pretending to parse an AST.
+
+    For JavaScript-like files (``language``) keyword-less class methods are
+    declarations too (``#retry()``, ``static create()``), after the others.
+    """
     symbols: List[str] = []
     seen: set[str] = set()
     for match in SYMBOL_REGEX.finditer(content):
@@ -270,8 +290,21 @@ def extract_symbols(content: str) -> List[str]:
         seen.add(symbol)
         symbols.append(symbol)
         if len(symbols) >= _MAX_SYMBOLS:
-            break
+            return symbols
+    if language in _JS_LIKE_LANGUAGES:
+        for match in CLASS_METHOD_REGEX.finditer(content):
+            symbol = match.group(1)
+            if symbol in _NOT_SYMBOLS or symbol in _NOT_METHOD_NAMES or symbol in seen:
+                continue
+            seen.add(symbol)
+            symbols.append(symbol)
+            if len(symbols) >= _MAX_SYMBOLS:
+                break
     return symbols
+
+
+# Keywords that read like a method name before ``(`` in a JavaScript body.
+_NOT_METHOD_NAMES = frozenset({"function", "new", "super", "delete", "void", "with", "in", "of", "else"})
 
 
 def _clean_symbol(raw: str) -> str:
@@ -306,7 +339,7 @@ def _make_chunk(file_path: str, start_line: int, end_line: int, content: str, la
         "end_line": end_line,
         "content": content,
         "language": language,
-        "symbols": extract_symbols(content),
+        "symbols": extract_symbols(content, language),
     }
 
 
