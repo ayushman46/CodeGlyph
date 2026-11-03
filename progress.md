@@ -255,3 +255,34 @@ Checkpoint: fourth independent review and final verification next.
 ### Fourth independent review (ccf0038..HEAD, rounds 8–9)
 Full eval: base 579/638 targets (207/238 cases) → HEAD 621/638 (225/238), nothing lost — but all gains are in the cases these rounds were written against. On 44 fresh reviewer questions: base 41/57 → HEAD 40/57 (net −1): the round-8/9 gates did not generalise. Confirmed: (1) changelog admission fires on "which Python/Node versions are supported" and drops pyproject.toml:9 / package.json:83; (2) the import-claim check flags correct answers (prose "requires", star imports, `node:` prefix; marks every occurrence); (3) "which tests cover X" ranks by a common word ("invoke") and misses test_catch_exceptions; (4) setting-literal windows catch neighbouring settings (SESSION_COOKIE_*), list items as values; (5) DEFAULT_* lookup depends on exact wording; (6) filler words un-demote docs. Latency: setting/default phrase searches 0.06–0.09 s → 0.41–0.87 s per question. Code growth: retriever.py 6,688 → 7,636 lines; duplicated regexes/pipelines.
 Decision (lead): stop adding wording-driven gates. Fix agent 10 fixes 1–6 + latency, removes or narrows any gate that does not earn its place on held-out sets (G2 + the reviewer's 44 as G3), and consolidates duplicated code. Then a final blind measurement round with no tuning on it.
+
+### Review 4 fixes (fix agent 10: robustness and lean code, no new wording gates)
+Commits 41d0497, 6feb084, 96e5020, 0a5b4a4, 59ebea2, 1003ccf, 435c4a1, 016213d, c8fd22d (later removed with its gate), c792101, 43a7149, 67bc348, 5f56c21.
+- Held-out set G3 in retrieval_eval.py: the reviewer's 44 fresh questions (57 targets, re-verified; W5 moved from the template_folder assignment at scaffold.py:93 to jinja_loader at :279), ranks at ccf0038 recorded; the eval prints targets lost vs base for G2 and G3 and each case's retrieval time.
+- Changelog: history is a past event about a named thing, the changelog, release notes or a release by number, never "which versions does X support/require/pin"; a version number alone admits the changelog without the boost (`changelog_boost`). G3 N1/N4 back.
+- Import-claim check: "requires" is an import only for a JS file naming module-shaped names; local star imports cover their targets' exports; `node:` stripped; "imports X from `m`" holds when m is imported; each flag carries its sentence and the UI marks the name only there. `is_member_reference` ignores comments, strings and docs (an invented `setup.cfg` named in a comment stays flagged).
+- "Which tests cover X": names each test mentions, weighted by rarity, a name in the test's own name double; at most 3 tests per file before other files; a long test shown to each name's first mention; per-window reasons accurate. G3 C3 test rank 11 -> 1.
+- Setting literals: the longest phrase found names the setting (no SESSION_COOKIE_* neighbours); list elements and CLI option names are not values. G3 F2 fixed. DEFAULT_*: one NEAR/prefix FTS query; a part said in another form or shortened (MAX/maximum), one part may be unstated unless a whole name covers the same words. G2 H2 fixed.
+- Go/no-go prompt rule only for go/no-go/"should we"/"is it safe to switch" questions, and it names the line instead of "change it". `else: x = 1` no longer a symbol.
+- Latency: the exact-search FTS join ran the phrase match once per section (0.4 s); CROSS JOIN makes it 2 ms. Edges and file lines cached per question; hop limit checked before reading edges.
+- Lean: one `top_level_assignment` for four regexes; `row_lines`/`_reserved_window` shared; `_same_word`, `evidence_candidate_rows_for` removed (`word_stem` gives retries/retry one stem).
+
+Gate ablation (each disabled, all sets re-run; "held-out" = G, G imp, G2, G3, existing):
+| Gate (round) | Helps held-out | Helps R | Decision |
+|---|---|---|---|
+| changelog admission/boost (8) | G2 D3, G3 H4 | R9 D4, R10 D5 | keep (narrowed) |
+| setting literals (9) | G3 F2 | R9 D6, R10 D6 | keep (fixed) |
+| DEFAULT_* constants (9) | G2 H2 | R9 D5 | keep (generalised) |
+| covering tests (8) | ranks G2 F3, G2 R3, G3 F5, G3 H3 | R9 D2 | keep (rescored) |
+| class-method declared-word vote (9) | ranks G ord httpx headers, G2 V7 | R10 D2 | keep; -ion noun->verb removed (R10 D2 rank only) |
+| re-export hops (8) | - | R8 cookielib (older set), R9 A1, A6 | keep (helps a case not written for) |
+| star `__all__` exports (8) | - | R8 star import (older set), R9 A8, R10 A8 | keep |
+| bare name by code names (8), assigned-from-import (9), star-bound names (9), named-package manifests (9), module-use windows (9) | - (no held-out case exercises them) | own case only (R9 A4, R10 A1, R10 A8, R9 A8, R10 A4) | kept: structural triggers (code names, import graph), no wording; unproven on held-out |
+| docs titled with question words (8) | none; disabling improves G2 H3 | R9 D3 | removed: R9 D3 -2 targets |
+| docs-only word (9) | none; disabling improves G2 F1, G3 W5 | R10 D1 | removed: R10 D1 -1 target |
+| extend cut declaration (8) | - | R9 B4 | removed: R9 B4 -2 targets (Ky.ts 739/754) |
+Tests: test_review4_fixes.py 21 (each fails before its fix); deleted with the removed gates: round-8 document headings / titled section / cut declaration, round-9 documentation-only word, review-4 framing words; round-9 Choice test now writes the verb. Frontend unit +1, Playwright +1 (fails before). Backend 1417 OK (2 skipped); frontend unit 389; build OK; Playwright 86 passed, 3 skipped.
+Eval (fresh sim.db copy) ccf0038 / 49581b9 / now: existing 62/64 all; R4 24, R5 48, R6 73, R7 65 all; R8 65/66 all; G ord 47/47 (26/26) all; G imp 25/27 (7/9) all; G2 57 / 58 / 59 of 62 (0 lost); R9 51 / 83 / 79 of 89; R10 62 / 71 / 70 of 73; G3 41 / 40 / 43 of 57 (0 lost; worse: C3 testing.py:650 rank 0 -> 9, still shown).
+Timing (sim DB, keyword-only, min of 2 runs, mean/max s): default questions 0.037/0.072 base, 0.493/1.698 at 49581b9, 0.070/0.232 now (worst +0.195 s, R10 D6); impact 0.082/0.243, 0.422/1.352, 0.103/0.326; tests-cover 0.046/0.074, 0.106/0.180, 0.075/0.126; whole eval 9.2 s, 24.2 s, 11.0 s.
+Live (Fast, sim.db copy, 6 questions, 0 unverified except the trap): httpx Python versions (pyproject.toml:9, no changelog), flask tests for url_for _external (8 tests, accurate reasons; the answer says all 8 cover `_external`, one only uses url_for), SAMESITE go/no-go (app.py:222 and sessions.py:213, "Go with conditions"), express R10 D6 (application.js:97, req.query.js:17, "No-go"), trap setup.cfg/settings.json (both flagged not_in_index, stated absent), "By default, does httpx follow redirects?" (No, follow_redirects=False; no CLI-flag window).
+Checkpoint: final blind measurement round next (no tuning on it).
