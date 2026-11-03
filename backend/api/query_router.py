@@ -779,6 +779,14 @@ _FENCED = re.compile(r"```.*?(?:```|$)", re.DOTALL)
 _INLINE_CODE = re.compile(r"`([^`\n]+)`")
 _TRAILING_PUNCTUATION = re.compile(r"[.,;:!?]+$")
 _MAX_REFERENCES = 80
+# `path:L1017,L1023`, `path:L10, L12-L14`: one file, several line ranges.
+_COMPOUND_REFERENCE = re.compile(
+    r"^(?P<head>.+?:L?\d+(?:\s*[-\u2013]\s*L?\d+)?)(?P<tail>(?:\s*(?:,|,?\s+and)\s*L?\d+(?:\s*[-\u2013]\s*L?\d+)?)+)$"
+)
+_COMPOUND_PART = re.compile(r"L?(\d+)(?:\s*[-\u2013]\s*L?(\d+))?")
+# The rest of a plain `path:L10` reference: ", L12", " and L14-L20" (the
+# ``L`` is required, so "path:10, 12 files" is not read as two ranges).
+_PLAIN_TAIL = re.compile(r"(?:\s*(?:,|,?\s+and)\s*L(\d+)(?:\s*[-\u2013]\s*L?(\d+))?)+")
 
 
 def looks_like_path(value: str) -> bool:
@@ -817,12 +825,30 @@ def parse_reference(value: str) -> dict | None:
     return {"path": re.sub(r"^\.?/", "", match.group("path")), "start": start, "end": end}
 
 
+def _compound_parts(text: str) -> list[dict] | None:
+    """``path:L1017,L1023`` as one parsed reference per range, or None."""
+    match = _COMPOUND_REFERENCE.match(_TRAILING_PUNCTUATION.sub("", text.strip()))
+    if not match:
+        return None
+    head = parse_reference(match.group("head"))
+    if not head or head["start"] is None:
+        return None
+    parts = [head]
+    for part in _COMPOUND_PART.finditer(match.group("tail")):
+        start = int(part.group(1))
+        end = int(part.group(2) or start)
+        parts.append({"path": head["path"], "start": start, "end": max(start, end)})
+    return parts
+
+
 def extract_answer_references(answer: str) -> list[dict]:
     """File references in an answer, with their exact text and position.
 
     Recognises inline code (`path:L1-L9`, `path`, `path` lines 3-9), plain
     ``dir/file.ext:L1-L9`` prose and the legacy ``**path (L1-L9)**`` form.
-    Fenced code blocks are ignored.
+    A compound reference (`path:L1017,L1023`, ``path:L10, L12``) gives one
+    reference per range, each with its own ``text`` and the whole span's
+    text as ``compound``. Fenced code blocks are ignored.
     """
     text = str(answer or "")
     masked = list(text)
@@ -839,9 +865,22 @@ def extract_answer_references(answer: str) -> list[dict]:
         taken.append((span_start, span_end))
         references.append({"text": text[span_start:span_end], "span": (span_start, span_end), **parsed})
 
+    def add_compound(span_start: int, span_end: int, parts: list[dict]) -> None:
+        if any(span_start < end and start < span_end for start, end in taken):
+            return
+        taken.append((span_start, span_end))
+        whole = text[span_start:span_end]
+        for index, part in enumerate(parts):
+            label = f"{part['path']}:L{part['start']}" + (f"-L{part['end']}" if part["end"] != part["start"] else "")
+            references.append({"text": label, "span": (span_start, span_end), "compound": whole,
+                               "compound_index": index, **part})
+
     for match in _INLINE_CODE.finditer(visible):
         parsed = parse_reference(match.group(1))
         if not parsed:
+            parts = _compound_parts(match.group(1))
+            if parts:
+                add_compound(match.start(1), match.end(1), parts)
             continue
         if parsed["start"] is None:
             prose = _PROSE_RANGE.match(visible, match.end())
@@ -863,6 +902,14 @@ def extract_answer_references(answer: str) -> list[dict]:
             continue
         start = int(match.group(2))
         end = int(match.group(3) or start)
+        tail = _PLAIN_TAIL.match(visible, match.end())
+        if tail and tail.group(0):
+            parts = [{"path": path, "start": start, "end": max(start, end)}]
+            for part in _COMPOUND_PART.finditer(tail.group(0)):
+                first = int(part.group(1))
+                parts.append({"path": path, "start": first, "end": max(first, int(part.group(2) or first))})
+            add_compound(match.start(), tail.end(), parts)
+            continue
         add(match.start(), match.end(), {"path": path, "start": start, "end": max(start, end)})
     references.sort(key=lambda item: item["span"][0])
     return references[:_MAX_REFERENCES]
@@ -892,6 +939,23 @@ def _merged_intervals(chunks: list[dict]) -> dict[str, list[tuple[int, int]]]:
 
 def _range_inside(intervals: list[tuple[int, int]], start: int, end: int) -> bool:
     return any(low <= start and end <= high for low, high in intervals)
+
+
+def _uncovered_lines(intervals: list[tuple[int, int]], start: int, end: int) -> list[list[int]]:
+    """The parts of ``start..end`` that no interval covers, as ``[first, last]``."""
+    gaps: list[list[int]] = []
+    cursor = start
+    for low, high in sorted(intervals):
+        if high < cursor or low > end:
+            continue
+        if low > cursor:
+            gaps.append([cursor, low - 1])
+        cursor = max(cursor, high + 1)
+        if cursor > end:
+            break
+    if cursor <= end:
+        gaps.append([cursor, end])
+    return gaps
 
 
 def _suffix_matches(paths, reference_path: str) -> list[str]:
@@ -1172,14 +1236,21 @@ async def validate_answer_references(
                 else:
                     reason = "lookup_failed" if indexed is None else "not_in_index"
         valid = resolved is not None and reason is None
+        unshown: list[list[int]] = []
         if valid and start is not None and resolved not in extra:
             if not _range_inside(intervals.get(resolved, []), start, end):
                 valid, reason = False, "range_outside_evidence"
                 repaired = False if repaired and resolved not in evidence_paths else repaired
+                # A range across a gap between two shown sections: only the
+                # gap was not in the evidence, and the warning says which lines.
+                unshown = _uncovered_lines(intervals.get(resolved, []), start, end)
         text = reference["text"]
         if repaired and valid:
             new_text = text.replace(path, resolved, 1)
-            replacements.append((reference["span"], new_text))
+            if reference.get("compound") is None:
+                replacements.append((reference["span"], new_text))
+            elif reference.get("compound_index") == 0:
+                replacements.append((reference["span"], reference["compound"].replace(path, resolved, 1)))
             text = new_text
         result = {
             "text": text,
@@ -1190,6 +1261,10 @@ async def validate_answer_references(
             "reason": reason,
             "repaired": bool(repaired and valid),
         }
+        if unshown and sum(last - first + 1 for first, last in unshown) < end - start + 1:
+            result["unshown_lines"] = unshown[:6]
+        if reference.get("compound") is not None:
+            result["compound"] = reference["compound"]
         if ambiguous_files:
             # Shallowest first: the files a reader most likely meant.
             ranked = sorted(dict.fromkeys(ambiguous_files), key=lambda item: (item.count("/"), item))
