@@ -590,3 +590,39 @@ test('on a phone a retrieved row keeps its range clear of the badge and its file
   await expect(viewer).toBeVisible();
   await expect(viewer.getByRole('button', { name: 'Partial definition (lines 158–197 of 158–748)' })).toBeVisible();
 });
+
+test('at 375 px a very long file name truncates so its line range stays on screen (review 3)', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await mockApi(page);
+  const longName = 'tests/test_session_interface_custom_serializer_roundtrip_with_previous_exception_handling.py';
+  const source = (file_path, start_line, end_line, method, reason, cited) => ({
+    file_path, start_line, end_line, language: 'python', content: '', symbols: [], cited_in_answer: cited,
+    retrieval_methods: [method], retrieval_reasons: [reason],
+    github_url: `https://github.com/calcom/cal.com/blob/${SHA}/${file_path}#L${start_line}-L${end_line}`,
+  });
+  await routeStream(page, () => [['done', done({
+    answer: `## Direct answer\nThe test is at \`${longName}:L1040-L1188\`.`,
+    citations: [
+      source(longName, 1040, 1188, 'keyword', '', true),
+      source(longName, 12, 96, 'paired_test', 'Test file paired by name with code the question names', false),
+    ],
+    answer_references: [
+      { text: `${longName}:L1040-L1188`, file_path: longName, start_line: 1040, end_line: 1188, valid: true },
+    ],
+  })]]);
+  await page.goto('/app/r/cal.com');
+  await ask(page, 'Which test covers the serializer round trip?');
+
+  await page.locator('[data-slot="streaming-text-sources-trigger"]').last().click();
+  const list = page.locator('[data-slot="streaming-text-sources"]').last();
+  const rows = list.locator('li');
+  await expect(rows).toHaveCount(2);
+  const ranges = list.locator('[data-slot="source-range"]');
+  await expect(ranges.first()).toHaveText(':L1040–1188');
+  for (const range of await ranges.all()) {
+    await expect(range).toBeVisible();
+    const box = await range.boundingBox();
+    expect(box.x + box.width).toBeLessThanOrEqual(375);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+});

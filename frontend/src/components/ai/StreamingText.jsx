@@ -118,8 +118,8 @@ const FOLDER_MIN_WIDTH = 32;
 
 /**
  * The source's name: the folder truncates first and is left out when too
- * little of it would show; the file name stays whole and the line range
- * always stays visible.
+ * little of it would show; the file name stays whole unless it alone is
+ * wider than the line, and the line range always stays visible.
  */
 function SourceTitle({ source, className }) {
   const titleRef = useRef(null);
@@ -148,8 +148,11 @@ function SourceTitle({ source, className }) {
     <span ref={titleRef} data-slot="source-title" className={cn('flex min-w-0 underline decoration-line-strong underline-offset-2', className)} title={source.title}>
       {source.name ? (
         <>
-          {source.folder && folderFits && <span data-slot="source-folder" className="min-w-0 truncate">{source.folder}</span>}
-          <span ref={nameRef} data-slot="source-name" className="min-w-0 shrink-0 truncate">{source.name}</span>
+          {/* The folder gives way first (and is dropped when only a stub
+              would show); a file name too long for the line truncates too,
+              so the range never leaves the screen. */}
+          {source.folder && folderFits && <span data-slot="source-folder" className="min-w-0 shrink-[1000] truncate">{source.folder}</span>}
+          <span ref={nameRef} data-slot="source-name" className="min-w-0 truncate">{source.name}</span>
         </>
       ) : <span className="min-w-0 truncate">{source.path}</span>}
       <span ref={rangeRef} data-slot="source-range" className="shrink-0">:{source.range}</span>
