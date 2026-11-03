@@ -300,6 +300,14 @@ The selected workflow is **{plan.get('label', workflow)}**. Its focus is: {workf
                 f"`{item['manifest_path']}:L{item['manifest_line']}`" for item in hints[:4]
             ) + ". Mention one only as a possibility, after what the repository's own code shows."
         )
+    for item in [entry for entry in plan.get("ambiguous_files") or [] if isinstance(entry, dict)][:2]:
+        others = ", ".join(f"`{path}`" for path in item.get("others") or [])
+        more = f" and {item['omitted']} more" if item.get("omitted") else ""
+        notes.append(
+            f"`{item['name']}` in the question matches {item['count']} indexed files; the evidence reads "
+            f"`{item['chosen']}`, the one the question's folder names or the package's main source file. Say that you "
+            f"read `{item['chosen']}` and that the others exist ({others}{more}); do not describe them."
+        )
     if plan.get("requested_imports"):
         notes.append("Paths in the question that are import specifiers: " + "; ".join(
             f"`{request}` resolves to `{target}`" for request, target in list(plan["requested_imports"].items())[:4]

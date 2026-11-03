@@ -2193,7 +2193,7 @@ _PLAN_KEYS_FROM_RETRIEVAL = (
     "follow_up_terms", "absent_terms", "ignored_file_like_terms", "missing_files", "strict_target_relaxed",
     "semantic_search", "directory_listing", "unretrieved_identifiers", "exact_search", "subclass_search", "docs_mentions",
     "external_packages", "package_hints", "requested_imports", "importers", "partial_declarations",
-    "missing_file_listing",
+    "missing_file_listing", "ambiguous_files",
 )
 
 

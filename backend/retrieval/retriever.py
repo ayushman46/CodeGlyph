@@ -2696,6 +2696,111 @@ async def missing_path_listings(store, repo_id: str, missing: list[str], evidenc
     return listings
 
 
+# A bare file name that this many indexed files share (``__init__.py``,
+# ``index.ts``) is ambiguous: one of them is read, and the rest are named.
+AMBIGUOUS_NAME_FILES = 3
+_AUXILIARY_SEGMENTS = frozenset({"example", "examples", "sample", "samples", "demo", "demos", "benchmark", "benchmarks",
+                                  "script", "scripts", "template", "templates"})
+_GENERIC_SEGMENTS = frozenset({"src", "lib", "source", "sources", "app", "pkg", "packages", "internal"})
+
+
+def _segment_key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def choose_bare_name_file(query: str, name: str, candidates: list[str], project_names: set[str]) -> str | None:
+    """The one file a bare name in the question means, from code evidence.
+
+    First a folder of a candidate that the question names ("flask's
+    ``__init__.py``": ``src/flask/__init__.py``; "the json
+    ``__init__.py``": ``src/flask/json/__init__.py``), nearest folder first.
+    Then, for a name many files share, the package's main source: not a
+    test, example or doc path, in the folder named like the repository or
+    its package, the shallowest. ``None`` when no single file stands out.
+    """
+    if len(candidates) < 2:
+        return None
+    words = {_segment_key(word) for word in re.findall(r"[A-Za-z_][\w-]*", _without_file_paths(query))}
+    words.discard("")
+    pool = list(candidates)
+    best_distance = None
+    named: list[str] = []
+    for path in pool:
+        folders = path.split("/")[:-1]
+        distance = next((position for position, folder in enumerate(reversed(folders), 1)
+                         if len(_segment_key(folder)) >= 3 and folder.lower() not in _GENERIC_SEGMENTS
+                         and _segment_key(folder) in words), None)
+        if distance is None:
+            continue
+        if best_distance is None or distance < best_distance:
+            best_distance, named = distance, [path]
+        elif distance == best_distance:
+            named.append(path)
+    if len(named) == 1:
+        return named[0]
+    if named:
+        pool = named
+    elif len(candidates) < AMBIGUOUS_NAME_FILES:
+        return None
+    keys = {_segment_key(name) for name in project_names if _segment_key(name)}
+    # A folder named like the project (a package called ``demo``) is its
+    # source, whatever the folder name usually means.
+    main = [path for path in pool if not is_test_path(path) and not is_doc_path(path) and not any(
+        folder.lower() in _AUXILIARY_SEGMENTS and _segment_key(folder) not in keys for folder in path.split("/")[:-1])]
+    if not main:
+        return None
+    packaged = [path for path in main if len(path.split("/")) >= 2 and _segment_key(path.split("/")[-2]) in keys]
+    pool = packaged or main
+    depth = min(path.count("/") for path in pool)
+    shallowest = [path for path in pool if path.count("/") == depth]
+    return shallowest[0] if len(shallowest) == 1 else None
+
+
+async def resolve_bare_file_names(store, repo_id: str, query: str, requested_paths: list[str],
+                                  evidence_plan: dict, staging_prefix: str | None = None) -> list[str]:
+    """Replace a bare file name that several indexed files share by the one
+    the question means (see ``choose_bare_name_file``) and record the others
+    in ``evidence_plan["ambiguous_files"]``. A name that exists at the root
+    keeps its exact-path rule; anything unclear is left as it was."""
+    bare = [path for path in requested_paths if "/" not in path]
+    if not bare:
+        return requested_paths
+    staging_filter, staging_args = ("", [])
+    if staging_prefix:
+        staging_filter, staging_args = " AND id NOT LIKE ?", [f"{staging_prefix}%"]
+    conditions = " OR ".join("(lower(file_path) = ? OR lower(file_path) LIKE ? ESCAPE '\\')" for _ in bare)
+    args: list[object] = [repo_id]
+    for name in bare:
+        args.extend([name.lower(), f"%/{escape_like(name.lower())}"])
+    rows = await store.fetch_all(
+        f"SELECT DISTINCT file_path FROM chunks WHERE repo_id = ? AND ({conditions}){staging_filter} LIMIT 400",
+        [*args, *staging_args],
+    )
+    paths = [str(row.get("file_path") or "") for row in rows if isinstance(row, dict) and row.get("file_path")]
+    if len(paths) < 2:
+        return requested_paths
+    repo_rows = await store.fetch_all("SELECT repo_name, github_url FROM repos WHERE id = ?", [repo_id])
+    project_names: set[str] = set()
+    for row in repo_rows[:1]:
+        project_names.add(str(row.get("repo_name") or ""))
+        project_names.add(re.sub(r"\.git$", "", str(row.get("github_url") or "").rstrip("/").rsplit("/", 1)[-1]))
+    resolved = list(requested_paths)
+    for name in bare:
+        candidates = sorted(path for path in paths if _path_matches_request(path, name))
+        if len(candidates) < 2 or any(path.lower() == name.lower() for path in candidates):
+            continue
+        chosen = choose_bare_name_file(query, name, candidates, project_names)
+        if not chosen:
+            continue
+        resolved[resolved.index(name)] = chosen
+        others = [path for path in candidates if path != chosen]
+        evidence_plan.setdefault("ambiguous_files", []).append({
+            "name": name, "chosen": chosen, "count": len(candidates), "others": others[:8],
+            "omitted": max(0, len(others) - 8),
+        })
+    return resolved
+
+
 def _path_matches_request(file_path: str, requested: str) -> bool:
     path, wanted = file_path.lower(), requested.lower()
     return path == wanted or path.endswith("/" + wanted)
@@ -4829,6 +4934,9 @@ async def _retrieve_context(
             max(per_file_limit * 3, NAMED_FILE_CANDIDATE_SECTIONS)
             if focus and (focus["names"] or focus["terms"]) else per_file_limit
         )
+        # "flask's __init__.py" in a repository with ten of them: one file.
+        requested_paths = await resolve_bare_file_names(store, repo_id, query, requested_paths, evidence_plan,
+                                                        staging_prefix)
         rows = exclude_staged(
             await requested_files_chunks(store, repo_id, requested_paths, candidate_limit, staging_prefix, focus=focus),
             staging_prefix,
