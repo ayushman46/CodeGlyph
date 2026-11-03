@@ -164,6 +164,30 @@ const INTERRUPTION_NOTE = /\n+> The answer was interrupted\.[^\n]*\s*$/;
  */
 export const withoutInterruptionNote = (markdown) => String(markdown || '').replace(INTERRUPTION_NOTE, '');
 
+// `routing.py:L5`, `routing.py:5-9`, `routing.py#L5-L9`: the file of a reference.
+const REFERENCE_LINES = /(?::|#)L?\d+(?:[-–]L?\d+)?$/;
+
+/**
+ * The missing paths of an answer's references, each written once: a line
+ * suffix is dropped, and a bare or shorter form of a longer missing path
+ * (`routing.py` next to `src/flask/sansio/routing.py`) is that path, so one
+ * file is never counted as two.
+ *
+ * @param {Array<{text?: string, reason?: string}>} answerReferences
+ * @returns {Map<string, string>} written form -> canonical path
+ */
+const missingPathForms = (answerReferences) => {
+  const written = [...new Set((Array.isArray(answerReferences) ? answerReferences : [])
+    .filter((item) => item?.reason === 'not_in_index' && item.text)
+    .map((item) => String(item.text).replace(REFERENCE_LINES, '')))];
+  const forms = new Map();
+  for (const path of written) {
+    const longer = written.filter((other) => other !== path && other.endsWith(`/${path.replace(/^\.\//, '')}`));
+    forms.set(path, longer.length === 1 ? longer[0] : path);
+  }
+  return forms;
+};
+
 /**
  * Paths an answer names that do not exist in the indexed code (the reference
  * check's `not_in_index`), once each. The answer's prose still states them
@@ -172,24 +196,26 @@ export const withoutInterruptionNote = (markdown) => String(markdown || '').repl
  * @param {Array<{text?: string, reason?: string}>} answerReferences
  * @returns {string[]}
  */
-export const unbackedPaths = (answerReferences) => [...new Set((Array.isArray(answerReferences) ? answerReferences : [])
-  .filter((item) => item?.reason === 'not_in_index' && item.text)
-  .map((item) => String(item.text).replace(/:L?\d+(?:[-–]L?\d+)?$/, '')))];
+export const unbackedPaths = (answerReferences) => [...new Set(missingPathForms(answerReferences).values())];
 
 /**
  * Of unbackedPaths(), those the answer itself says are missing ("is not in
- * this repository"): every reference to the path carries `stated_absent`.
- * The warning then says the answer agrees with the index instead of calling
- * what it says about them unbacked.
+ * this repository"): every reference to the path, in any of its written
+ * forms, carries `stated_absent`. The warning then says the answer agrees with the
+ * index instead of calling what it says about them unbacked.
  *
  * @param {Array<{text?: string, reason?: string, stated_absent?: boolean}>} answerReferences
  * @returns {Set<string>}
  */
 export const pathsStatedAbsent = (answerReferences) => {
+  const forms = missingPathForms(answerReferences);
   const byPath = new Map();
   for (const item of Array.isArray(answerReferences) ? answerReferences : []) {
     if (item?.reason !== 'not_in_index' || !item.text) continue;
-    const path = String(item.text).replace(/:L?\d+(?:[-–]L?\d+)?$/, '');
+    const written = String(item.text).replace(REFERENCE_LINES, '');
+    // A shorter form ("routing.py") names the same file: it counts with
+    // the full path, and a mention of it as existing keeps the warning.
+    const path = forms.get(written) ?? written;
     byPath.set(path, (byPath.get(path) ?? true) && item.stated_absent === true);
   }
   return new Set([...byPath].filter(([, absent]) => absent).map(([path]) => path));

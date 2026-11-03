@@ -122,6 +122,25 @@ test('unbackedPaths lists each file the answer names that is not in the index (r
   assert.deepEqual(unbackedPaths(undefined), []);
 });
 
+test('unbackedPaths counts one file once whatever form the answer writes it in (round 7)', () => {
+  const references = [
+    { text: 'src/flask/sansio/routing.py', reason: 'not_in_index', stated_absent: true },
+    { text: 'routing.py', reason: 'not_in_index' },
+    { text: 'src/flask/sansio/routing.py#L4-L9', reason: 'not_in_index' },
+    { text: 'routing.py:12', reason: 'not_in_index' },
+  ];
+  assert.deepEqual(unbackedPaths(references), ['src/flask/sansio/routing.py']);
+  // The bare form was not said to be missing: the warning still says what is unbacked.
+  assert.deepEqual([...pathsStatedAbsent(references)], []);
+  assert.deepEqual([...pathsStatedAbsent([references[0], { ...references[1], stated_absent: true }])],
+    ['src/flask/sansio/routing.py']);
+  // Two different folders' files of one name stay two, and the bare name stays its own.
+  assert.deepEqual(unbackedPaths([
+    { text: 'a/utils.py', reason: 'not_in_index' }, { text: 'b/utils.py', reason: 'not_in_index' },
+    { text: 'utils.py', reason: 'not_in_index' },
+  ]), ['a/utils.py', 'b/utils.py', 'utils.py']);
+});
+
 test('pathsStatedAbsent keeps the paths the answer itself says are missing (round 4)', () => {
   const references = [
     { text: 'lib/middleware/init.js', reason: 'not_in_index', stated_absent: true },
