@@ -28,7 +28,7 @@ import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 
-from ingest.chunker import _JS_LIKE_LANGUAGES, CLASS_METHOD_REGEX, SYMBOL_REGEX
+from ingest.chunker import _JS_LIKE_LANGUAGES, CLASS_METHOD_REGEX, SYMBOL_REGEX, python_module_assignment
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +141,9 @@ def line_declaration(line: str, path: str | None = None) -> tuple[str, str] | No
         method = CLASS_METHOD_REGEX.match(line) if keywordless_methods(path) else None
         if method and method.group(1) not in _NOT_NAMES and method.group(1) not in _NOT_METHOD_NAMES:
             return method.group(1), "method"
+        # ``UNSET: t.Final = ...`` at the top level of a Python module.
+        if path is not None and str(path).lower().endswith((".py", ".pyi")):
+            return python_module_assignment(line)
         return None
     raw = next((group for group in match.groups() if group), None)
     if not raw:
@@ -978,7 +981,37 @@ async def find_symbols(store, repo_id: str, query: str, *, limit: int = 20, stag
                                 "container": _container(lines, index, path)})
         if len(results) >= limit:
             break
+    if _IDENTIFIER.fullmatch(needle) and not any(result["name"] == needle and not is_support_path(result["path"])
+                                                 for result in results):
+        # Indexes built before Python module constants were symbols
+        # (``FLAG_NEEDS_VALUE = object()``, ``current_app: T = ...``): their
+        # declaration lines, found by the name in the text, as exact matches
+        # (before names that only contain the query).
+        known = {(result["path"], result["line"]) for result in results}
+        exact = [item for item in await _module_assignments(store, repo_id, needle, staging_prefix=staging_prefix)
+                 if (item["path"], item["line"]) not in known]
+        if exact:
+            position = next((index for index, result in enumerate(results) if result["name"] != needle), len(results))
+            results = [*results[:position], *exact, *results[position:]]
     return results[:limit]
+
+
+async def _module_assignments(store, repo_id: str, name: str, *, staging_prefix: str | None = None) -> list[dict]:
+    """``name`` declared as a Python module-level constant or annotated
+    global, from the indexed text (a bounded full-text candidate read)."""
+    rows, _ = await evidence_candidate_rows(store, repo_id, [name], staging_prefix=staging_prefix, limit=60)
+    found: list[dict] = []
+    for row in rows:
+        path = str(row.get("file_path") or "")
+        if not path.lower().endswith((".py", ".pyi")):
+            continue
+        start = int(row.get("start_line") or 1)
+        for index, line in enumerate(str(row.get("content") or "").split("\n")):
+            declared = python_module_assignment(line) if line.startswith(name) else None
+            if declared and declared[0] == name:
+                found.append({"name": name, "kind": declared[1], "path": path, "line": start + index, "container": None})
+    found.sort(key=lambda item: (is_support_path(item["path"]), item["path"], item["line"]))
+    return found
 
 
 # ---------------------------------------------------------------------------

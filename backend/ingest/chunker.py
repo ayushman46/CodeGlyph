@@ -233,6 +233,29 @@ CLASS_METHOD_REGEX = re.compile(
     re.MULTILINE,
 )
 _JS_LIKE_LANGUAGES = frozenset({"js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts", "vue", "svelte", "astro"})
+# A Python module-level constant or annotated global, written at column 0:
+# ``FLAG_NEEDS_VALUE = object()``, ``UNSET: t.Final = ...``,
+# ``current_app: FlaskProxy = LocalProxy(...)``. An unannotated lowercase
+# assignment (``logger = ...``) and dunders (``__all__``) are not symbols.
+PY_MODULE_ASSIGNMENT_REGEX = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*(:[^=\n]+)?=(?!=)", re.MULTILINE)
+_PY_CONSTANT_NAME = re.compile(r"_?[A-Z][A-Z0-9_]+")
+_PY_LANGUAGES = frozenset({"py", "pyi"})
+
+
+def python_module_assignment(line: str) -> tuple[str, str] | None:
+    """``(name, kind)`` of a Python module-level constant (``const``) or
+    annotated global (``variable``) declared on ``line``, else None."""
+    match = PY_MODULE_ASSIGNMENT_REGEX.match(line or "")
+    if not match:
+        return None
+    name, annotation = match.group(1), match.group(2)
+    if name.startswith("__") and name.endswith("__"):
+        return None
+    if _PY_CONSTANT_NAME.fullmatch(name):
+        return name, "const"
+    if annotation and annotation.strip(": \t"):
+        return name, "variable"
+    return None
 
 # Last line of defence against control flow masquerading as a declaration.
 # Deliberately excludes names that are legitimate declarations elsewhere
@@ -276,7 +299,8 @@ def extract_symbols(content: str, language: str | None = None) -> List[str]:
     """Return declaration names in source order, without pretending to parse an AST.
 
     For JavaScript-like files (``language``) keyword-less class methods are
-    declarations too (``#retry()``, ``static create()``), after the others.
+    declarations too (``#retry()``, ``static create()``), and for Python
+    files module-level constants and annotated globals, after the others.
     """
     symbols: List[str] = []
     seen: set[str] = set()
@@ -291,6 +315,15 @@ def extract_symbols(content: str, language: str | None = None) -> List[str]:
         symbols.append(symbol)
         if len(symbols) >= _MAX_SYMBOLS:
             return symbols
+    if language in _PY_LANGUAGES:
+        for match in PY_MODULE_ASSIGNMENT_REGEX.finditer(content):
+            found = python_module_assignment(match.group(0))
+            if not found or found[0] in seen:
+                continue
+            seen.add(found[0])
+            symbols.append(found[0])
+            if len(symbols) >= _MAX_SYMBOLS:
+                return symbols
     if language in _JS_LIKE_LANGUAGES:
         for match in CLASS_METHOD_REGEX.finditer(content):
             symbol = match.group(1)
