@@ -982,7 +982,113 @@ G2_CASES = [
      "expect": [],
      "generated": ["Directory listing for src/flask/"]},
 ]
-CASES = [*CASES, *GUARD_CASES, *R7_CASES, *R8_CASES, *G2_CASES]
+# Round 8 of the simulated customer (25 harder self-written questions, blind
+# to these cases): targets verified line by line in the sim database. "R9 ord"
+# cases also fail on unjustified import following.
+R9_CASES = [
+    {"id": "R9 A1 express boot.js require('../../..') re-export hop", "user": "sim-onboard", "repo": "express",
+     "workflow": "general",
+     "question": "In examples/mvc/lib/boot.js, what does require('../../..') actually resolve to, and where is the "
+                 "function it hands back defined?",
+     "expect": [("examples/mvc/lib/boot.js", 7), ("index.js", 11), ("lib/express.js", 36)]},
+    {"id": "R9 A2 express application.js four utils names", "user": "sim-onboard", "repo": "express",
+     "workflow": "general",
+     "question": "Where do `methods`, `compileETag`, `compileQueryParser` and `compileTrust` that lib/application.js "
+                 "pulls in actually come from?",
+     "expect": [("lib/application.js", 20), ("lib/application.js", 23), ("lib/utils.js", 29), ("lib/utils.js", 130),
+                ("lib/utils.js", 162), ("lib/utils.js", 194)]},
+    {"id": "R9 A3 flask sessions.py packages vs local", "user": "sim-lead", "repo": "flask", "workflow": "general",
+     "question": "which of the imports at the top of flask's sessions.py are third-party packages vs flask's own code? "
+                 "where is TaggedJSONSerializer defined?",
+     "expect": [("src/flask/sessions.py", 10), ("src/flask/sessions.py", 12), ("src/flask/sessions.py", 14),
+                ("src/flask/json/tag.py", 219), ("pyproject.toml", 26), ("pyproject.toml", 29)]},
+    {"id": "R9 A4 flask bare __init__.py by content", "user": "sim-lead", "repo": "flask", "workflow": "general",
+     "question": "In the `__init__.py` that defines flask's `dumps` and `jsonify`, where do `_default` and "
+                 "`current_app` come from?",
+     "expect": [("src/flask/json/__init__.py", 6), ("src/flask/json/__init__.py", 7), ("src/flask/json/provider.py", 108),
+                ("src/flask/globals.py", 44)],
+     "first": ("src/flask/json/__init__.py", 6)},
+    {"id": "R9 A5 click core.py types module and sentinels", "user": "sim-first", "repo": "click", "workflow": "general",
+     "question": "In click's core.py, is `types` the standard library module or something in click? and where are "
+                 "FLAG_NEEDS_VALUE and UNSET from?",
+     "expect": [("src/click/core.py", 24), ("src/click/core.py", 25), ("src/click/types.py", None),
+                ("src/click/_utils.py", 31), ("src/click/_utils.py", 34)]},
+    {"id": "R9 A6 requests adapters.py compat names and Retry", "user": "sim-maint", "repo": "requests",
+     "workflow": "general",
+     "question": "adapters.py gets `basestring` and `urlparse` from `.compat` — where are they really defined? and is "
+                 "`Retry` requests code or from a dependency?",
+     "expect": [("src/requests/adapters.py", 37), ("src/requests/compat.py", 113), ("src/requests/compat.py", 98),
+                ("src/requests/adapters.py", 34), ("pyproject.toml", 21)]},
+    {"id": "R9 A7 ky index.ts re-exports and retry", "user": "sim-admin", "repo": "ky-http", "workflow": "general",
+     "question": "ky's index.ts re-exports a bunch of stuff. where are isHTTPError, replaceOption and retry actually "
+                 "implemented?",
+     "expect": [("source/index.ts", 105), ("source/utils/type-guards.ts", 59), ("source/index.ts", 111),
+                ("source/utils/merge.ts", 53), ("source/index.ts", 8), ("source/core/constants.ts", 263)]},
+    {"id": "R9 A8 httpx transports star imports and httpcore", "user": "sim-dev", "repo": "httpx", "workflow": "general",
+     "question": "httpx/_transports/__init__.py just does `from .x import *` — which file defines each transport class "
+                 "it exports? and is httpcore part of this repo?",
+     "expect": [("httpx/_transports/__init__.py", 1), ("httpx/_transports/asgi.py", 63),
+                ("httpx/_transports/base.py", 14), ("httpx/_transports/base.py", 65),
+                ("httpx/_transports/default.py", 135), ("httpx/_transports/default.py", 279),
+                ("httpx/_transports/mock.py", 15), ("httpx/_transports/wsgi.py", 44), ("pyproject.toml", 32)],
+     "absent": [("requirements.txt", 1)]},
+    {"id": "R9 ord B1 click globals thread-safe", "user": "sim-first", "repo": "click", "no_followed": True,
+     "workflow": "general",
+     "question": "Is src/click/globals.py thread-safe? Could two threads see each other's context?",
+     "expect": [("src/click/globals.py", 9), ("src/click/globals.py", 20), ("src/click/globals.py", 44),
+                ("src/click/globals.py", 49)]},
+    {"id": "R9 ord B2 express sendFile relative path", "user": "sim-onboard", "repo": "express", "no_followed": True,
+     "workflow": "general",
+     "question": "What happens in lib/response.js if I call res.sendFile with a relative path and no root option?",
+     "expect": [("lib/response.js", 375), ("lib/response.js", 396)]},
+    {"id": "R9 ord B3 flask from_prefixed_env", "user": "sim-lead", "repo": "flask", "no_followed": True,
+     "workflow": "general",
+     "question": "Explain how from_prefixed_env in src/flask/config.py turns environment variables into config values",
+     "expect": [("src/flask/config.py", 126), ("src/flask/config.py", 160), ("src/flask/config.py", 185)]},
+    {"id": "R9 ord B4 ky refactor retry decision", "user": "sim-admin", "repo": "ky-http", "no_followed": True,
+     "workflow": "general",
+     "question": "How would I refactor source/core/Ky.ts to move the retry decision logic into its own module?",
+     "expect": [("source/core/Ky.ts", 665), ("source/core/Ky.ts", 688), ("source/core/Ky.ts", 739),
+                ("source/core/Ky.ts", 754), ("source/core/Ky.ts", 1117), ("source/core/Ky.ts", 1125)]},
+    # InvalidURL is a name _urlparse.py imports, so showing its definition is
+    # justified following; this case does not fail on it.
+    {"id": "R9 B5 httpx IDNA InvalidURL", "user": "sim-dev", "repo": "httpx", "workflow": "general",
+     "question": "Why does httpx/_urlparse.py raise InvalidURL for some unicode hostnames?",
+     "expect": [("httpx/_urlparse.py", 390), ("httpx/_urlparse.py", 392)]},
+    {"id": "R9 C1 flask invented sansio/routing.py imports (trap)", "user": "sim-lead", "repo": "flask",
+     "workflow": "general",
+     "question": "What does src/flask/sansio/routing.py import?",
+     "expect": [],
+     "generated": ["src/flask/sansio/app.py", "src/flask/sansio/blueprints.py", "src/flask/sansio/scaffold.py"]},
+    {"id": "R9 C2 requests invented merge_hooks_async (trap)", "user": "sim-maint", "repo": "requests",
+     "workflow": "general",
+     "question": "Where is `merge_hooks_async` that sessions.py imports from .hooks defined?",
+     "expect": [("src/requests/sessions.py", 36)]},
+    {"id": "R9 C3 express invented fast-accepts (trap)", "user": "sim-onboard", "repo": "express", "workflow": "general",
+     "question": "lib/request.js requires `fast-accepts` — which version does package.json pin?",
+     "expect": [("lib/request.js", 16), ("package.json", 35)]},
+    {"id": "R9 D1 ky retry delay and Retry-After", "user": "sim-admin", "repo": "ky-http", "workflow": "general",
+     "question": "How does ky decide how long to wait before retrying, and does it respect Retry-After?",
+     "expect": [("source/core/Ky.ts", 688), ("source/core/Ky.ts", 739), ("source/core/Ky.ts", 747),
+                ("source/core/Ky.ts", 665), ("source/core/retry-timing.ts", 25)]},
+    {"id": "R9 D2 flask tests for url_prefix blueprints", "user": "sim-lead", "repo": "flask", "workflow": "general",
+     "question": "Which tests cover blueprints registered with a url_prefix?",
+     "expect": [("tests/test_blueprints.py", 119), ("tests/test_blueprints.py", 862), ("tests/test_blueprints.py", 1000)]},
+    {"id": "R9 D3 click docs custom type completion", "user": "sim-first", "repo": "click", "workflow": "general",
+     "question": "How do I give my custom parameter type tab completion?",
+     "expect": [("docs/shell-completion.md", 139), ("docs/shell-completion.md", 152), ("src/click/types.py", 224)]},
+    {"id": "R9 D4 httpx changelog zstd and proxies", "user": "sim-dev", "repo": "httpx", "workflow": "general",
+     "question": "Which httpx release added zstd decoding, and when was the proxies argument removed?",
+     "expect": [("CHANGELOG.md", 59), ("CHANGELOG.md", 55), ("CHANGELOG.md", 40), ("CHANGELOG.md", 21)]},
+    {"id": "R9 D5 requests pool size and retries", "user": "sim-maint", "repo": "requests", "workflow": "general",
+     "question": "What are the default connection pool size and retry count, and where are they set?",
+     "expect": [("src/requests/adapters.py", 80), ("src/requests/adapters.py", 81), ("src/requests/adapters.py", 209)]},
+    {"id": "R9 D6 express query parser simple to extended", "user": "sim-onboard", "repo": "express",
+     "workflow": "general",
+     "question": "Is it safe to switch the default query parser from simple to extended? what would break?",
+     "expect": [("lib/application.js", 97), ("lib/utils.js", 162), ("lib/request.js", 231), ("test/req.query.js", 17)]},
+]
+CASES = [*CASES, *GUARD_CASES, *R7_CASES, *R8_CASES, *G2_CASES, *R9_CASES]
 
 
 _FOLLOWED_METHODS = {"imported_definition", "import_map", "external_package", "dependency"}
@@ -1121,9 +1227,9 @@ def main() -> int:
     print(f"\nTarget recall {report['found']}/{report['total']} = {report['recall']:.0%}; "
           f"cases fully passing {report['cases_passed']}/{report['cases']}")
     for label, prefix in (("existing", None), ("R4", "R4 "), ("R5", "R5 "), ("R6", "R6 "),
-                          ("G ordinary", "G ord "), ("G import", "G imp "), ("R7", "R7 "), ("R8", "R8 "), ("G2", "G2 ")):
+                          ("G ordinary", "G ord "), ("G import", "G imp "), ("R7", "R7 "), ("R8", "R8 "), ("G2", "G2 "), ("R9", "R9 ")):
         group = [result for result in report["results"] if (result["id"].startswith(prefix) if prefix else
-                                                             not re.match(r"(?:R[4-8]|G|G2) ", result["id"]))]
+                                                             not re.match(r"(?:R[4-9]|G|G2) ", result["id"]))]
         if group:
             passed = sum(1 for result in group if result.get("found") == result.get("total") and result.get("avoid_ok", True))
             print(f"  {label}: {sum(result['found'] for result in group)}/{sum(result['total'] for result in group)} "
