@@ -2663,7 +2663,7 @@ PREVIOUS_CITATION_BOOST = 0.008
 SYMBOL_DEFINITION_BONUS = 0.08
 SYMBOL_MENTION_BONUS = 0.035
 # A candidate that declares a function or method named by a question word.
-DECLARED_TERM_WEIGHT = 1.0
+DECLARED_TERM_WEIGHT = 2.0
 # Strict (path-targeted) questions still keep the best semantic chunks of the
 # few files that file-level semantic search ranks highest.
 STRICT_KEEP_SEMANTIC_FILES = 3
