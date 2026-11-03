@@ -3351,6 +3351,17 @@ async def _named_file_evidence(
     file_count = max(1, len(actual_paths))
     per_file_limit = max(2, (section_limit - len(companions) - sum(1 for row in imported if not row.get("_synthetic"))) // file_count)
     leading, rest = select_named_sections(ranked, per_file_limit, NAMED_FILE_LEADING_SECTIONS)
+    # A section that ends inside a declaration the question is about
+    # (``#calculateRetryDelay`` for "the retry decision logic") runs to the
+    # declaration's end when the whole declaration is not long.
+    extended = await extend_cut_declarations(store, repo_id, leading, [*names, *(focus.get("terms") or [])],
+                                             staging_prefix=staging_prefix)
+    if extended:
+        # The lines an extension took are not shown twice: a later section
+        # of the same file starts after them (or goes, when they hold it all).
+        rest = _trim_overlaps(extended, rest)
+        leading = [kept for section in leading for kept in (
+            [section] if any(section is item for item in extended) else _trim_overlaps(extended, [section]))]
     for section in [*leading, *rest]:
         section.pop("_section_score", None)
         section.pop("_section_named", None)
@@ -3368,6 +3379,74 @@ async def _named_file_evidence(
             evidence_plan["absent_terms"] = list(dict.fromkeys([*(evidence_plan.get("absent_terms") or []), *(
                 name for name in unretrieved if name.lower() in absent)]))
     return evidence
+
+
+def _trim_overlaps(extended: list[Dict], sections: list[Dict]) -> list[Dict]:
+    """``sections`` without the lines an extended section of the same file
+    now covers: an overlapping section starts after it, or is dropped."""
+    kept: list[Dict] = []
+    for section in sections:
+        start, end = int(section.get("start_line") or 0), int(section.get("end_line") or 0)
+        for other in extended:
+            if other.get("file_path") != section.get("file_path"):
+                continue
+            first, last = int(other["start_line"]), int(other["end_line"])
+            if first <= start <= last:
+                start = last + 1
+        if start > end:
+            continue
+        if start != int(section.get("start_line") or 0):
+            lines = str(section.get("content") or "").split("\n")
+            offset = start - int(section["start_line"])
+            section = {**section, "start_line": start, "content": "\n".join(lines[offset:])}
+        kept.append(section)
+    return kept
+
+
+async def extend_cut_declarations(store, repo_id: str, sections: list[Dict], words: list[str], *,
+                                  staging_prefix: str | None = None) -> list[Dict]:
+    """Extend, in place, each code section that ends inside a declaration
+    whose name carries one of ``words`` (a question word or code name) to
+    that declaration's end, when the declaration is at most
+    WHOLE_DECLARATION_LINES long. The reason says it was extended. Returns
+    the sections extended."""
+    from retrieval.code_search import indexed_file_lines, line_declaration
+
+    words = [word for word in words if word and word.lower() not in NAMING_CONVENTION_VERBS]
+    candidates = [section for section in sections if not section.get("_synthetic")
+                  and not is_doc_path(str(section.get("file_path") or ""))
+                  and not str(section.get("language") or "") in {"markdown", "text"}]
+    if not words or not candidates:
+        return []
+    extended: list[Dict] = []
+    paths = list(dict.fromkeys(str(section["file_path"]) for section in candidates))
+    files = await indexed_file_lines(store, repo_id, paths, staging_prefix=staging_prefix)
+    for section in candidates:
+        path = str(section["file_path"])
+        lines = files.get(path) or {}
+        start, end = int(section.get("start_line") or 0), int(section.get("end_line") or 0)
+        if not lines or end >= max(lines):
+            continue
+        best, best_name = end, ""
+        for number in range(start, end + 1):
+            found = line_declaration(lines.get(number, ""), path)
+            if not found:
+                continue
+            name_words = _name_words(found[0])
+            if found[0] not in words and not any(
+                    _word_matches(word, wanted.lower()) for word in name_words for wanted in words):
+                continue
+            extent = _declaration_extent(lines, number)
+            if end < extent <= number + WHOLE_DECLARATION_LINES - 1 and extent > best and all(
+                    line in lines for line in range(end + 1, extent + 1)):
+                best, best_name = extent, found[0]
+        if best > end:
+            section["content"] = "\n".join(lines[line] for line in range(start, best + 1))
+            section["end_line"] = best
+            section["_retrieval_reasons"] = [*(section.get("_retrieval_reasons") or []),
+                                             f"Extended to line {best}, the end of `{best_name}`"]
+            extended.append(section)
+    return extended
 
 
 def _code_written_names(query: str) -> list[str]:
@@ -6606,6 +6685,120 @@ async def doc_mention_evidence(store, repo_id: str, query: str, evidence_plan: d
     return windows
 
 
+_DECORATOR_SCAN_LINES = 30
+
+
+def decorated_start(lines: dict[int, str], start: int) -> int:
+    """The first line of the decorators stacked on the declaration at
+    ``start`` (``@pytest.mark.parametrize(...)`` and its argument lines): a
+    parametrised test's inputs are its cases."""
+    head = lines.get(start, "")
+    indent = len(head) - len(head.lstrip())
+    first = start
+    number = start - 1
+    while number >= max(1, start - _DECORATOR_SCAN_LINES) and number in lines:
+        text = lines[number]
+        stripped = text.strip()
+        own_indent = len(text) - len(text.lstrip())
+        if not stripped or own_indent < indent:
+            break
+        if own_indent == indent and stripped.startswith("@"):
+            first = number
+        elif own_indent == indent and not stripped.startswith((")", "]", "}")):
+            break
+        number -= 1
+    return first
+
+
+# "Which tests cover url_prefix?": the test functions that mention the name,
+# each from its declaration (at most this many lines), up to a bound; the
+# rest are listed by name.
+COVERING_TEST_WINDOWS = 8
+COVERING_TEST_LINES = 30
+COVERING_TEST_LISTED = 40
+
+
+async def covering_test_evidence(store, repo_id: str, query: str, evidence_plan: dict, *,
+                                 staging_prefix: str | None = None) -> list[Dict]:
+    """The test functions that mention the code names a "which tests
+    cover X?" question writes as code (``url_prefix``), those whose names
+    carry more of the question's words first (``test_nesting_url_prefixes``
+    for "blueprints registered with a url_prefix"), each shown from its
+    declaration; how many there are, and the names of those not shown, in a
+    generated listing."""
+    from retrieval.code_search import enclosing_declaration, evidence_candidate_rows, matching_lines
+
+    names = _code_written_names(query)[:3]
+    pattern = re.compile("|".join(rf"(?<![\w$]){re.escape(name)}(?![\w$])" for name in names))
+    rows, capped = await evidence_candidate_rows(store, repo_id, names, staging_prefix=staging_prefix)
+    rows = [row for row in exclude_staged(rows, staging_prefix) if is_test_path(str(row.get("file_path") or ""))]
+    matches = matching_lines(rows, pattern)
+    if not matches:
+        return []
+    files, outlines = await _read_files(store, repo_id, sorted(matches)[:CLASSIFIED_MATCH_FILES], staging_prefix)
+    lowered = {name.lower() for name in names}
+    words = [term for term in search_terms(query) if term not in lowered and not _TEST_NAME_MARKERS & {term}
+             and term not in {"cover", "covers", "covered", "coverage"}]
+    tests: dict[tuple[str, int], dict] = {}
+    for path, found in matches.items():
+        outline = outlines.get(path) or []
+        for number in sorted(found):
+            entry = min((item for item in outline if item["line"] <= number <= item["end_line"]
+                         and re.match(r"(?:test|it|describe)", str(item["name"]).rsplit(".", 1)[-1], re.IGNORECASE)),
+                        key=lambda item: item["end_line"] - item["line"], default=None)
+            if entry is None:
+                continue
+            key = (path, entry["line"])
+            test = tests.setdefault(key, {"path": path, "line": entry["line"], "end": entry["end_line"],
+                                          "name": enclosing_declaration(outline, entry["line"]) or entry["name"],
+                                          "matched": []})
+            test["matched"].append(number)
+    if not tests:
+        return []
+
+    def score(test: dict) -> tuple:
+        own = _name_words(str(test["name"]).rsplit(".", 1)[-1])
+        carried = sum(1 for word in words if any(_word_matches(part, word) for part in own))
+        named = sum(1 for name in lowered if all(part in own or any(_word_matches(item, part) for item in own)
+                                                 for part in _name_words(name)))
+        return (-(carried + named), test["path"], test["line"])
+
+    ordered = sorted(tests.values(), key=score)
+    windows: list[Dict] = []
+    for test in ordered[:COVERING_TEST_WINDOWS]:
+        lines = files.get(test["path"]) or {}
+        last = min(test["end"], test["line"] + COVERING_TEST_LINES - 1)
+        # A parametrised test's cases are its decorator's arguments.
+        first = max(decorated_start(lines, test["line"]), test["line"] - 20) if lines else test["line"]
+        reason = (f"Test `{test['name']}` mentions {', '.join(f'`{name}`' for name in names)} at "
+                  f"{_line_list(test['matched'])}" + (f"; lines {test['line']}-{last} of {test['line']}-{test['end']}"
+                                                       if last < test["end"] else ""))
+        window = _evidence_window(test["path"], lines, first, last, language=None, label=test["name"],
+                                  method="exact_search", reason=reason, evidence_plan=evidence_plan)
+        if window:
+            windows.append(window)
+    rest = ordered[len(windows):]
+    summary = {"names": names, "tests": len(tests), "files": len({test["path"] for test in tests.values()}),
+               "shown": len(windows), "omitted": len(rest), "candidates_capped": capped}
+    evidence_plan["covering_tests"] = summary
+    label = ", ".join(f"`{name}`" for name in names)
+    lines = [f"{len(tests)} test functions in {summary['files']} test files mention {label}"
+             + (" (the search stopped early: there may be more)" if capped else "")
+             + f"; {len(windows)} are shown as windows."]
+    if rest:
+        lines.append(f"Not shown ({len(rest)}; name them without line numbers): " + ", ".join(
+            f"`{test['name']}` in {test['path']}" for test in rest[:COVERING_TEST_LISTED])
+            + (f", and {len(rest) - COVERING_TEST_LISTED} more" if len(rest) > COVERING_TEST_LISTED else "") + ".")
+    listing = {
+        "id": f"covering-tests:{','.join(names)}", "file_path": ", ".join(names), "start_line": 1,
+        "end_line": len(lines), "language": "text", "symbols": [], "content": "\n".join(lines),
+        "_synthetic": "test_listing", "_retrieval_methods": ["exact_search"],
+        "_retrieval_reasons": [f"Generated list of the tests that mention {label}"], "_evidence_plan": evidence_plan,
+        "_relevance_score": 1.0,
+    }
+    return [*windows, listing]
+
+
 async def exact_question_evidence(store, repo_id: str, query: str, evidence_plan: dict, *,
                                   staging_prefix: str | None = None) -> tuple[list[Dict], list[Dict]]:
     """The exact-search evidence a question needs: ``(lead, docs)``.
@@ -6618,6 +6811,8 @@ async def exact_question_evidence(store, repo_id: str, query: str, evidence_plan
     jobs: dict[str, object] = {}
     if is_exhaustive_question(query):
         jobs["usages"] = exhaustive_usage_evidence(store, repo_id, query, evidence_plan, staging_prefix=staging_prefix)
+    elif question_wants_tests(query) and not extract_requested_file_paths(query) and _code_written_names(query):
+        jobs["tests"] = covering_test_evidence(store, repo_id, query, evidence_plan, staging_prefix=staging_prefix)
     if SUBCLASS_QUESTION_PATTERN.search(query):
         jobs["subclasses"] = subclass_evidence(store, repo_id, query, evidence_plan, staging_prefix=staging_prefix)
     if is_impact_question(query):
