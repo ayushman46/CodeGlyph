@@ -674,6 +674,50 @@ def build_repo_style(*, editorconfig: str | None = None, package_json: str | dic
     return style
 
 
+def _code_starts(lines: list[str], extension: str) -> list[int | None]:
+    """For each line, the column where its code starts: 0, the column after
+    a multi-line string or comment that an earlier line opened (a Python
+    docstring, a JS block comment or template literal), or None when the
+    whole line is inside one. Quotes in docstring prose are text, not code."""
+    python = extension in PYTHON_EXTENSIONS
+    starts: list[int | None] = []
+    closing: str | None = None
+    for line in lines:
+        index, length = 0, len(line)
+        if closing:
+            end = line.find(closing)
+            if end == -1:
+                starts.append(None)
+                continue
+            index = end + len(closing)
+            closing = None
+        starts.append(index)
+        while index < length:
+            character = line[index]
+            if (python and character == "#") or (not python and line.startswith("//", index)):
+                break
+            if not python and line.startswith("/*", index):
+                end = line.find("*/", index + 2)
+                if end == -1:
+                    closing = "*/"
+                    break
+                index = end + 2
+                continue
+            if character in ("'", '"', "`"):
+                delimiter = character * 3 if python and line.startswith(character * 3, index) else character
+                end = index + len(delimiter)
+                while end < length and not line.startswith(delimiter, end):
+                    end += 2 if line[end] == "\\" else 1
+                if end >= length:
+                    if len(delimiter) == 3 or delimiter == "`":
+                        closing = delimiter
+                    break
+                index = end + len(delimiter)
+                continue
+            index += 1
+    return starts
+
+
 def _string_literals(line: str, extension: str) -> list[tuple[str, int, str]]:
     """``(quote, column, body)`` for the string literals on one line (comments skipped)."""
     found: list[tuple[str, int, str]] = []
@@ -986,17 +1030,20 @@ def style_warnings(path: str, before: str, after: str, profile: dict, *, created
     warnings: list[dict] = []
     quotes = profile.get("quotes")
     jsx = extension in {"jsx", "tsx"}
+    starts = _code_starts(lines, extension)
     for index in added:
         if index >= len(lines) or len(warnings) >= MAX_REPORTED_ERRORS:
             continue
         line = lines[index]
         stripped = line.strip()
-        if stripped.startswith(("*", "/*", "//", "#")):
+        if stripped.startswith(("*", "/*", "//", "#")) or starts[index] is None:
             continue
         if quotes in {"single", "double"}:
             wrong = '"' if quotes == "single" else "'"
             other = "'" if quotes == "single" else '"'
-            for quote, column, body in _string_literals(line, extension):
+            code_start = starts[index] or 0
+            for quote, column, body in ((quote, column + code_start, body) for quote, column, body
+                                        in _string_literals(line[code_start:], extension)):
                 if quote != wrong or other in body:
                     continue
                 if jsx and line[:column].rstrip().endswith("="):

@@ -17,6 +17,7 @@ chunker (see test_import_following.py). No network.
 
 import unittest
 
+from agent.quality import style_warnings
 from api.query_router import validate_answer_references
 from retrieval import retriever
 from test_import_following import ImportFollowingStoreCase, _covering, _line_of, _methods
@@ -341,6 +342,36 @@ class NamedModuleUseTests(ImportFollowingStoreCase):
         self.assertTrue(any(window["start_line"] <= line <= window["end_line"] for window in windows))
         # A module the question does not name is not asked about.
         self.assertEqual(retriever._module_use_windows(chosen, {"src/click/testing.py": lines}, [], {"utils"}, {}), [])
+
+
+class DocstringQuoteStyleTests(unittest.TestCase):
+    BEFORE = 'def to_native_string(string, encoding="ascii"):\n    return string\n'
+
+    def test_quotes_in_docstring_prose_are_not_a_style_violation(self):
+        after = ('def to_native_string(string, encoding="ascii"):\n'
+                 '    """Given a string object, return the native string type.\n\n'
+                 "    The encoding (default: 'ascii') is used to decode it; 'utf-8' also works.\n"
+                 '    """\n'
+                 '    return string\n')
+        self.assertEqual(style_warnings("src/requests/_internal_utils.py", self.BEFORE, after, {"quotes": "double"},
+                                        created=False), [])
+
+    def test_a_wrong_quote_in_code_after_a_docstring_is_still_reported(self):
+        after = ('def to_native_string(string, encoding="ascii"):\n'
+                 '    """Return the native string type.\n\n'
+                 "    It decodes 'bytes'.\n"
+                 "    \"\"\"; mode = 'strict'\n"
+                 "    return string.decode('ascii')\n")
+        warnings = style_warnings("src/requests/_internal_utils.py", self.BEFORE, after, {"quotes": "double"},
+                                  created=False)
+        self.assertEqual([(item["line"], item["column"]) for item in warnings], [(5, 17), (6, 26)])
+
+    def test_template_literals_and_block_comments_spanning_lines_are_text(self):
+        before = "const a = 1;\n"
+        after = ("const a = 1;\n/*\n * Returns \"x\" or 'y'.\n */\nconst b = `line one\nsays \"hi\" here`;\n"
+                 "const c = \"z\";\n")
+        warnings = style_warnings("lib/a.js", before, after, {"quotes": "single"}, created=False)
+        self.assertEqual([item["line"] for item in warnings], [7])
 
 
 if __name__ == "__main__":
