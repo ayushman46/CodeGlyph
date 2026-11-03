@@ -482,3 +482,44 @@ test('on a phone the sources keep their line ranges, and a guessed line says whe
   const check = page.locator('[data-slot="answer-check"]').last();
   await expect(check).toContainText('wrong lines: ConfirmationError is declared at line 61 of this file');
 });
+
+test('a manifest source opens as the package manifest, and a phone keeps the file name whole (round 6)', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockApi(page);
+  const source = (file_path, start_line, end_line, method, reason) => ({
+    file_path, start_line, end_line, language: 'text', content: '', symbols: [], cited_in_answer: true,
+    retrieval_methods: [method], retrieval_reasons: [reason],
+    github_url: `https://github.com/calcom/cal.com/blob/${SHA}/${file_path}#L${start_line}-L${end_line}`,
+  });
+  const definition = 'packages/features/bookings/lib/handleConfirmation/internal/proxy-environment-helpers.ts';
+  await routeStream(page, () => [['done', done({
+    answer: `## Direct answer\nIt comes from \`${definition}:L30-L76\`, declared in \`package.json:L41\`.`,
+    citations: [
+      source(definition, 30, 76, 'imported_definition', 'Imported definition: `getEnvironmentProxies`, loaded by a.ts:49'),
+      source('package.json', 41, 41, 'external_package', 'External package declared in the manifest: debug ^4.4.0 (package.json:41)'),
+    ],
+    answer_references: [
+      { text: `${definition}:L30-L76`, file_path: definition, start_line: 30, end_line: 76, valid: true },
+      { text: 'package.json:L41', file_path: 'package.json', start_line: 41, end_line: 41, valid: true },
+    ],
+  })]]);
+  await page.goto('/app/r/cal.com');
+  await ask(page, 'Where do the proxy helpers come from?');
+
+  await page.locator('[data-slot="streaming-text-sources-trigger"]').last().click();
+  const list = page.locator('[data-slot="streaming-text-sources"]').last();
+  // The folder is cut, never the file name.
+  const name = list.locator('[data-slot="source-name"]').first();
+  await expect(name).toHaveText('proxy-environment-helpers.ts');
+  const nameBox = await name.boundingBox();
+  expect(await name.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(390);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+  // Opened from the source row under the answer, the manifest line is the manifest.
+  await list.locator('li', { hasText: 'package.json' }).first().locator('a, button').first().click();
+  const viewer = page.getByRole('complementary', { name: 'File package.json' }).first();
+  await expect(viewer).toBeVisible();
+  await expect(viewer.getByRole('button', { name: 'Package manifest' })).toBeVisible();
+  await expect(viewer.getByRole('button', { name: 'Cited lines' })).toHaveCount(0);
+});

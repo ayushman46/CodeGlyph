@@ -154,6 +154,12 @@ export const externalPackageLabel = (item) => {
  * snapshot" first: it may be invented, and the package is only a hint.
  */
 export const referenceReasonLabel = (item) => {
+  const unshown = Array.isArray(item?.unshown_lines) ? item.unshown_lines.filter((span) => Array.isArray(span) && Number(span[0])) : [];
+  if (item?.reason === 'range_outside_evidence' && unshown.length && !item.declared_at?.name) {
+    // A range across a gap between two shown sections: only the gap was missing.
+    const spans = unshown.map(([first, last]) => (Number(last) > Number(first) ? `${first}–${last}` : `${first}`));
+    return `lines ${spans.join(', ')} of this range were not part of this answer’s evidence (the rest were)`;
+  }
   if (item?.reason === 'range_outside_evidence' && item.declared_at?.name && Number(item.declared_at.line)) {
     // The cited lines are wrong, not merely unshown: the name is declared elsewhere in that file.
     return `wrong lines: ${item.declared_at.name} is declared at line ${Number(item.declared_at.line)} of this file, `
@@ -181,6 +187,18 @@ export const identifierIssueLabel = (item) => (
     ? `not found in the indexed code; it is called through the external package ${item.package}, whose source is not indexed`
     : 'not found in the indexed code'
 );
+
+/**
+ * Where a source row opens: its lines, and for an External package source
+ * (a manifest line) `from: 'manifest'`, so the viewer says "Package
+ * manifest" wherever it was opened from.
+ */
+export const citationTarget = (citation) => ({
+  path: citation?.file_path,
+  start: citation?.start_line || null,
+  end: citation?.end_line || null,
+  ...((citation?.retrieval_methods || []).includes('external_package') ? { from: 'manifest' } : {}),
+});
 
 /** Where to open an external package's declaration: its manifest line, or null. */
 export const manifestReference = (item) => (
@@ -213,7 +231,11 @@ export const resolveReference = (text, { citations = [], answerReferences } = {}
   if (Array.isArray(answerReferences)) {
     const key = referenceKey(text);
     const candidates = answerReferences.filter(Boolean);
-    const match = candidates.find((item) => referenceKey(item.text) === key)
+    // `path:L1017,L1023` is checked part by part: the chip takes the first
+    // part that failed, or the first part when every one is backed.
+    const parts = candidates.filter((item) => item.compound != null && referenceKey(item.compound) === key);
+    const match = (parts.length ? parts.find((item) => item.valid !== true) || parts[0] : null)
+      || candidates.find((item) => referenceKey(item.text) === key)
       || (reference && (
         candidates.find((item) => samePath(item.file_path, reference.path) && reference.start && item.start_line === reference.start)
         || candidates.find((item) => samePath(item.file_path, reference.path) && (!reference.start || item.start_line == null))

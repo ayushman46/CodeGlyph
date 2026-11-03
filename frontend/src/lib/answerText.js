@@ -78,6 +78,25 @@ export const absenceTerms = (markdown, limit = 3) => {
 };
 
 const IDENTIFIER_TOKEN = /[A-Za-z_$][\w$]*/g;
+
+/**
+ * Of the names an answer says it did not retrieve, those the evidence does
+ * not hold either: a name that occurs in a source's lines (`send_file` when
+ * the answer means Werkzeug's `send_file` but Flask's own is a source) is in
+ * the evidence, so "Not in the retrieved evidence" would be wrong for it.
+ *
+ * @param {string[]} terms
+ * @param {Array<{content?: string}>} citations
+ */
+export const termsNotInEvidence = (terms, citations = []) => {
+  const texts = (Array.isArray(citations) ? citations : []).map((citation) => String(citation?.content || '')).filter(Boolean);
+  return (terms || []).filter((term) => {
+    const name = String(term).split('.').pop();
+    const pattern = new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`);
+    return !texts.some((text) => pattern.test(text));
+  });
+};
+
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**

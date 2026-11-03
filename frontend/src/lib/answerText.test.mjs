@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { absenceTerms, markdownSection, pathsStatedAbsent, searchName, splitSearchMatches, unbackedPaths, withoutInterruptionNote } from './answerText.js';
+import { absenceTerms, markdownSection, pathsStatedAbsent, searchName, splitSearchMatches, termsNotInEvidence, unbackedPaths, withoutInterruptionNote } from './answerText.js';
 
 const ANSWER = [
   '## Direct answer',
@@ -134,4 +134,14 @@ test('pathsStatedAbsent keeps the paths the answer itself says are missing (roun
   ];
   assert.deepEqual([...pathsStatedAbsent(references)], ['lib/middleware/init.js', 'lib/router/layer.js']);
   assert.deepEqual([...pathsStatedAbsent(undefined)], []);
+});
+
+test('a name the sources hold is not offered as missing from the evidence (round 6)', () => {
+  const answer = 'The retrieved evidence does not include Werkzeug\'s `send_file` implementation or `safe_join`.';
+  const citations = [{ file_path: 'src/flask/helpers.py', content: 'def send_file(\n    path_or_file,\n) -> Response:\n    return werkzeug.utils.send_file(path)' }];
+  assert.deepEqual(absenceTerms(answer, 6), ['send_file', 'safe_join']);
+  assert.deepEqual(termsNotInEvidence(absenceTerms(answer, 6), citations), ['safe_join']);
+  // Part of a longer name is not the name.
+  assert.deepEqual(termsNotInEvidence(['send'], citations), ['send']);
+  assert.deepEqual(termsNotInEvidence(['send_file'], []), ['send_file']);
 });

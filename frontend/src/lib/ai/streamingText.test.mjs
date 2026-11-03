@@ -245,3 +245,15 @@ test('a source keeps its line range apart from its path, so a phone truncates on
   assert.equal(source.title, 'httpx/_auth.py:L126–142');
   assert.equal(bare.range, undefined);
 });
+
+test('a source keeps its file name whole: the folder is what truncates (round 6)', () => {
+  const [nested, root] = citationsToSources([
+    { file_path: 'httpx/_utils.py', start_line: 30, end_line: 76, cited_in_answer: true },
+    { file_path: 'pyproject.toml', start_line: 32, end_line: 32, cited_in_answer: true },
+  ]);
+  assert.equal(nested.folder, 'httpx/');
+  assert.equal(nested.name, '_utils.py');
+  assert.equal(nested.range, 'L30–76');
+  assert.equal(root.folder, '');
+  assert.equal(root.name, 'pyproject.toml');
+});

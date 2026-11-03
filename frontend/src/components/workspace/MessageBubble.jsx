@@ -8,9 +8,9 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { errorMessage, searchRepository } from '../../api/client';
 import { citationsToSources, shouldPaceReply } from '../../lib/ai/streamingText';
-import { absenceTerms, markdownSection, pathsStatedAbsent, searchName, splitSearchMatches, unbackedPaths, withoutInterruptionNote } from '../../lib/answerText';
+import { absenceTerms, markdownSection, pathsStatedAbsent, searchName, splitSearchMatches, termsNotInEvidence, unbackedPaths, withoutInterruptionNote } from '../../lib/answerText';
 import {
-  answerLinkTarget, basename, citationExcerpt, compactPath, formatLines, groupByDirectory, markdownWithPermalinks,
+  answerLinkTarget, basename, citationExcerpt, citationTarget, compactPath, formatLines, groupByDirectory, markdownWithPermalinks,
   identifierIssueLabel, manifestReference, matchCitation, normaliseCitationMarkdown, referenceReasonLabel, resolveReference, summariseReferences,
 } from '../../lib/citations';
 import { highlightLines } from '../../lib/prism';
@@ -712,9 +712,8 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
     }, message.id);
   }, [citations, openFile, message.id, serverResolved]);
 
-  const openCitation = useCallback((citation) => openFile({
-    path: citation.file_path, start: citation.start_line || null, end: citation.end_line || null,
-  }, message.id), [openFile, message.id]);
+  // A manifest source opens as "Package manifest", as from the warning chip.
+  const openCitation = useCallback((citation) => openFile(citationTarget(citation), message.id), [openFile, message.id]);
 
   const components = useMemo(() => ({
     code: ({ className, children, node, ...props }) => {
@@ -882,12 +881,15 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
   // Names the answer says it did not retrieve (flagged names have their own search).
   const flaggedNames = new Set([...missingNames.keys(), ...[...missingNames.values()].flat()]);
   const searchTerms = settled && modelAnswers && repoName
-    ? absenceTerms(message.content || '', 6).filter((term) => !flaggedNames.has(term)).slice(0, 3)
+    // A name the sources hold is in the evidence: no "Not in the retrieved evidence" hint for it.
+    ? termsNotInEvidence(absenceTerms(message.content || '', 6).filter((term) => !flaggedNames.has(term)), citations).slice(0, 3)
     : [];
   const showCheck = settled && !isError;
   // Files the answer names that do not exist in the index: its prose states
   // them as fact, so say so before the answer, not only in the footer.
-  const invented = showCheck && modelAnswers ? unbackedPaths(message.answer_references) : [];
+  // The reply for a named file that is not in the index is checked too.
+  const invented = showCheck && (modelAnswers || message.mode === 'repository_guidance')
+    ? unbackedPaths(message.answer_references) : [];
   // Of those, the ones the answer itself says are not in the repository.
   const statedAbsent = pathsStatedAbsent(message.answer_references);
   const presentedMissing = invented.filter((path) => !statedAbsent.has(path));

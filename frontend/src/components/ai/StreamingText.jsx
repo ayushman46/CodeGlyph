@@ -112,14 +112,19 @@ function ActionButton({ label, isPressed, className, children, onClick }) {
   );
 }
 
-/** The source's name: the path truncates first, its line range always stays visible. */
+/** The source's name: the folder truncates first, then the file name; the line range always stays visible. */
 function SourceTitle({ source }) {
   if (!source.path || !source.range) {
     return <span className="min-w-0 truncate underline decoration-line-strong underline-offset-2">{source.title}</span>;
   }
   return (
     <span data-slot="source-title" className="flex min-w-0 underline decoration-line-strong underline-offset-2" title={source.title}>
-      <span className="min-w-0 truncate">{source.path}</span>
+      {source.name ? (
+        <>
+          {source.folder && <span data-slot="source-folder" className="min-w-0 truncate">{source.folder}</span>}
+          <span data-slot="source-name" className="min-w-0 shrink-0 truncate">{source.name}</span>
+        </>
+      ) : <span className="min-w-0 truncate">{source.path}</span>}
       <span data-slot="source-range" className="shrink-0">:{source.range}</span>
     </span>
   );

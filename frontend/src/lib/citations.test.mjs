@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  answerLinkTarget, commitFromCitations, compactPath, githubBlobUrl, groupByDirectory, looksLikePath, markdownWithPermalinks,
+  answerLinkTarget, citationTarget, commitFromCitations, compactPath, githubBlobUrl, groupByDirectory, looksLikePath, markdownWithPermalinks,
   externalPackageLabel, identifierIssueLabel, manifestReference, retrievalMethodLabel, viewerTargetLabel, matchCitation, normaliseCitationMarkdown, parseReference,
   parseRepository, referenceReasonLabel, resolveReference,
   summariseReferences,
@@ -294,4 +294,36 @@ test('a reference outside the evidence whose name is declared elsewhere says the
   // Without a declaration elsewhere the plain wording stays.
   assert.equal(referenceReasonLabel({ ...guessed, declared_at: undefined }),
     'exists in the index but was not part of this answer’s evidence');
+});
+
+test('a range across a gap between shown sections names the lines that were not shown (round 6)', () => {
+  const item = { text: 'src/click/core.py', file_path: 'src/click/core.py', start_line: 1099, end_line: 1687, valid: false,
+    reason: 'range_outside_evidence', unshown_lines: [[1249, 1318]] };
+  assert.equal(referenceReasonLabel(item), 'lines 1249–1318 of this range were not part of this answer’s evidence (the rest were)');
+  assert.doesNotMatch(referenceReasonLabel(item), /exists in the index but was not part/);
+  // Wholly outside the evidence: the old wording.
+  assert.equal(referenceReasonLabel({ ...item, unshown_lines: undefined }), 'exists in the index but was not part of this answer’s evidence');
+});
+
+test('an External package source opens as the package manifest wherever it is opened from (round 6)', () => {
+  const manifest = { file_path: 'package.json', start_line: 41, end_line: 41, retrieval_methods: ['external_package'] };
+  assert.deepEqual(citationTarget(manifest), { path: 'package.json', start: 41, end: 41, from: 'manifest' });
+  assert.equal(viewerTargetLabel(citationTarget(manifest)), 'Package manifest');
+  const code = { file_path: 'lib/view.js', start_line: 52, end_line: 95, retrieval_methods: ['imported_definition'] };
+  assert.deepEqual(citationTarget(code), { path: 'lib/view.js', start: 52, end: 95 });
+  assert.equal(viewerTargetLabel(citationTarget(code)), 'Cited lines');
+});
+
+test('a compound reference renders from the part that failed (round 6)', () => {
+  const answerReferences = [
+    { text: 'src/click/termui.py:L1017', compound: 'src/click/termui.py:L1017,L1023', file_path: 'src/click/termui.py',
+      start_line: 1017, end_line: 1017, valid: true, reason: null },
+    { text: 'src/click/termui.py:L1023', compound: 'src/click/termui.py:L1017,L1023', file_path: 'src/click/termui.py',
+      start_line: 1023, end_line: 1023, valid: false, reason: 'range_outside_evidence' },
+  ];
+  const resolved = resolveReference('src/click/termui.py:L1017,L1023', { answerReferences });
+  assert.equal(resolved.status, 'outside_evidence');
+  assert.equal(resolved.reference.start, 1023);
+  const backed = answerReferences.map((item) => ({ ...item, valid: true, reason: null }));
+  assert.equal(resolveReference('src/click/termui.py:L1017,L1023', { answerReferences: backed }).status, 'verified');
 });

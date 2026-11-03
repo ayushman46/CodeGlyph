@@ -1,6 +1,6 @@
 import { ArrowLeft, FileCode2, Folder } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { basename, formatLines, groupByDirectory, partitionCitations, retrievalMethodLabel, viewerTargetLabel } from '../../lib/citations';
+import { basename, citationTarget, formatLines, groupByDirectory, partitionCitations, retrievalMethodLabel, viewerTargetLabel } from '../../lib/citations';
 import useStore from '../../store/useStore';
 import { ArtifactPanel } from '../ai/ArtifactPanel';
 import Badge from '../ui/Badge';
@@ -139,11 +139,12 @@ const SourcesPanel = ({ repo, onClose, autoFocus = false, panelRef }) => {
     if (!activeElement || activeElement === document.body || asideRef.current?.contains(activeElement)) sectionRef.current?.focus();
   }, [view]);
 
-  const open = (citation) => openFile({ path: citation.file_path, start: citation.start_line || null, end: citation.end_line || null });
+  const open = (citation) => openFile(citationTarget(citation));
 
   // A file opened from a citation shows "Cited lines"; one opened from code
   // search, a symbol, the file tree or a link names its line instead, and a
-  // manifest line opened from a package reference says so.
+  // manifest line (from a package reference or an External package source)
+  // says so.
   const targetLabel = viewerTargetLabel(file);
   const openLinkedFile = useCallback((target) => openFile({ path: target, from: 'link' }), [openFile]);
 

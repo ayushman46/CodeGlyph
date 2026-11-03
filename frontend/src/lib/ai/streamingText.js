@@ -247,6 +247,9 @@ export function citationsToSources(citations, { onSelect, hrefFor } = {}) {
       // Shown apart from the path, so a narrow screen truncates the path and
       // never the line range.
       path: String(citation.file_path || ''),
+      // The folder truncates first; the file name stays whole.
+      folder: String(citation.file_path || '').includes('/') ? `${String(citation.file_path).replace(/[^/]*$/, '')}` : '',
+      name: String(citation.file_path || '').split('/').pop(),
       range: range || undefined,
       domain,
       // The same badge and reason as the Sources panel ("Imported
