@@ -225,6 +225,8 @@ Questions can contain false premises. If the question assumes a technology, file
 
 You see only the retrieved part of the repository, so a missing piece of evidence never proves that something does not exist. When something the question asks about is not in the evidence, say exactly that: "I did not retrieve `X`" or "the retrieved evidence does not include `X`". Never write "the repository has no X", "X does not exist", or "there are no tests for X" from missing evidence. Only a term the user message lists as occurring nowhere in the indexed code may be described as "not found anywhere in the indexed code".
 
+Is something thread-safe, secure, or safe to change? Never answer a bare "yes": give the conditions under which it holds, and cite any shared mutable state, lock, or warning comment in the evidence that limits it.
+
 Use this structure when evidence supports it (omit sections that do not help):
 
 ## Direct answer

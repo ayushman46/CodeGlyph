@@ -28,6 +28,7 @@ chunker (see test_import_following.py). No network.
 import unittest
 
 from agent.agent import build_answer_messages, exact_search_notes
+from api.answer_trust import find_unverified_identifiers
 from api import query_router
 from api.query_router import build_citations, build_context_with_coverage
 from ingest.chunker import extract_symbols
@@ -373,6 +374,27 @@ class PartialCitationTests(unittest.TestCase):
         partial, complete = build_citations([chunk, whole], {"github_url": ""})
         self.assertEqual(partial["declaration_span"], [158, 748])
         self.assertNotIn("declaration_span", complete)
+
+
+class SuggestedNameTests(ImportFollowingStoreCase):
+    async def test_a_missing_name_written_only_under_where_to_start_is_flagged_and_labelled(self):
+        repo_id = await self.add_repo(REQUESTS_LIKE)
+        answer = (
+            "## Direct answer\n`Session` keeps cookies in `cookie_vault`.\n\n"
+            "## Where to start\n- Add a helper that takes `send_request` and `cookie_vault`.\n"
+        )
+        flagged = {item["text"]: item for item in await find_unverified_identifiers(self.store, repo_id, answer, [])}
+        # Both stay flagged; only the one never presented as existing is labelled.
+        self.assertTrue(flagged["send_request"]["suggested_only"])
+        self.assertNotIn("suggested_only", flagged["cookie_vault"])
+
+
+class SafetyClaimRuleTests(unittest.TestCase):
+    def test_a_safety_question_is_not_answered_with_a_bare_yes(self):
+        messages = build_answer_messages("Is pushing and popping an AppContext in src/flask/ctx.py thread-safe?", "ctx")
+        system = messages[0]["content"]
+        self.assertIn('Never answer a bare "yes"', system)
+        self.assertIn("shared mutable state, lock, or warning comment", system)
 
 
 if __name__ == "__main__":
