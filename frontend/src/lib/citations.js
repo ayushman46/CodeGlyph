@@ -188,8 +188,14 @@ export const referenceReasonLabel = (item) => {
 export const identifierIssueLabel = (item) => (
   item?.package
     ? `not found in the indexed code; it is called through the external package ${item.package}, whose source is not indexed`
-    : 'not found in the indexed code'
+    // Written only under "Where to start": still flagged, never hidden.
+    : item?.suggested_only
+      ? `not found in the indexed code; ${SUGGESTED_ONLY_NOTE}`
+      : 'not found in the indexed code'
 );
+
+/** Why a missing name written only among the answer's next steps may be new. */
+export const SUGGESTED_ONLY_NOTE = 'named only under “Where to start”: a new name the answer proposes, or a mistake';
 
 /**
  * Where a source row opens: its lines, and for an External package source

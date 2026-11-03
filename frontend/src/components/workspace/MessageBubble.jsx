@@ -11,7 +11,7 @@ import { citationsToSources, shouldPaceReply } from '../../lib/ai/streamingText'
 import { absenceTerms, markdownSection, pathsStatedAbsent, searchName, splitSearchMatches, termsNotInEvidence, unbackedPaths, withoutInterruptionNote } from '../../lib/answerText';
 import {
   answerLinkTarget, basename, citationExcerpt, citationTarget, compactPath, formatLines, groupByDirectory, markdownWithPermalinks,
-  identifierIssueLabel, manifestReference, matchCitation, normaliseCitationMarkdown, referenceReasonLabel, resolveReference, summariseReferences,
+  SUGGESTED_ONLY_NOTE, identifierIssueLabel, manifestReference, matchCitation, normaliseCitationMarkdown, referenceReasonLabel, resolveReference, summariseReferences,
 } from '../../lib/citations';
 import { highlightLines } from '../../lib/prism';
 import useStore from '../../store/useStore';
@@ -699,6 +699,11 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
       .filter((item) => item?.text)
       .map((item) => [String(item.text).trim(), item.names || []]),
   ), [message.unverified_identifiers]);
+  const suggestedOnly = useMemo(() => new Set(
+    (Array.isArray(message.unverified_identifiers) ? message.unverified_identifiers : [])
+      .filter((item) => item?.text && item.suggested_only)
+      .map((item) => String(item.text).trim()),
+  ), [message.unverified_identifiers]);
 
   // References the server resolved carry full repository paths.
   const serverResolved = Array.isArray(message.answer_references);
@@ -775,7 +780,7 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
       if (missing) {
         // A code name that occurs nowhere in the indexed code.
         return (
-          <code {...props} className="unverified-reference decoration-warning!" data-identifier-status="not-found" title={`Not found in the indexed code: ${missing.join(', ')}`}>
+          <code {...props} className="unverified-reference decoration-warning!" data-identifier-status="not-found" title={`Not found in the indexed code${suggestedOnly.has(text.trim()) ? ` (${SUGGESTED_ONLY_NOTE})` : ''}: ${missing.join(', ')}`}>
             <AlertTriangle className="mr-1 inline h-3 w-3 -translate-y-px text-warning" aria-hidden="true" />
             {children}
             <span className="sr-only"> (not found in the indexed code)</span>
@@ -809,7 +814,7 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
       </div>
     ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [citations, message.answer_references, message.id, repoName, openFile, openReference, missingNames, canCopySections, getSection]);
+  }), [citations, message.answer_references, message.id, repoName, openFile, openReference, missingNames, suggestedOnly, canCopySections, getSection]);
 
   // The Sources disclosure: cited sections first, each opening the file
   // viewer at its lines (a modified or middle click follows the GitHub

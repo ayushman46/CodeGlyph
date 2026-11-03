@@ -347,3 +347,10 @@ test('a partial definition window is named as such in the viewer (round 7)', () 
   assert.equal(partialDeclaration({ ...citation, declaration_span: [158, 197] }), null);
   assert.equal(viewerTargetLabel(citationTarget({ ...citation, declaration_span: undefined })), 'Cited lines');
 });
+
+test('a missing name written only among the next steps stays flagged, with where it was written (round 7)', () => {
+  assert.equal(identifierIssueLabel({ text: 'send_request', names: ['send_request'] }), 'not found in the indexed code');
+  const label = identifierIssueLabel({ text: 'send_request', names: ['send_request'], suggested_only: true });
+  assert.match(label, /^not found in the indexed code; named only under “Where to start”/);
+  assert.match(label, /or a mistake$/);
+});

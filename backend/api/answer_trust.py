@@ -390,11 +390,35 @@ async def find_unverified_identifiers(store, repo_id: str | None, answer: str, e
     if not missing:
         return []
     flagged = []
+    suggested = names_only_suggested(answer)
     for item in candidates:
         names = [name for name in item["names"] if name in missing]
         if names:
-            flagged.append({"text": item["text"], "names": names, **({"package": item["package"]} if item.get("package") else {})})
+            flagged.append({"text": item["text"], "names": names, **({"package": item["package"]} if item.get("package") else {}),
+                            **({"suggested_only": True} if item["text"] in suggested else {})})
     return flagged[:_MAX_FLAGS]
+
+
+# The answer template's section for next steps ("## Where to start"): what
+# to read, change or add. A missing name written only there may be a new
+# name the answer proposes (``send_request`` for a refactor) or a mistake;
+# it stays flagged, and the label says where it was written.
+_SUGGESTION_HEADING = re.compile(r"^\s{0,3}#{2,4}\s+where to start\b", re.IGNORECASE)
+_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+\S")
+
+
+def names_only_suggested(answer: str) -> set[str]:
+    """Backticked texts that occur only in the answer's "Where to start"
+    section (outside fenced code), never in the sections that describe the
+    code as it is."""
+    places: dict[str, set[bool]] = {}
+    in_suggestions = False
+    for line in _FENCED.sub(" ", str(answer or "")).split("\n"):
+        if _HEADING.match(line):
+            in_suggestions = bool(_SUGGESTION_HEADING.match(line))
+        for match in _INLINE_CODE.finditer(line):
+            places.setdefault(match.group(1).strip(), set()).add(in_suggestions)
+    return {text for text, where in places.items() if where == {True}}
 
 
 async def annotate_history_names(store, repo_id: str | None, history: list[dict]) -> None:
