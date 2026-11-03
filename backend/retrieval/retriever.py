@@ -3059,9 +3059,14 @@ def question_name_group(query: str, names: set[str] | frozenset[str] | None = No
                     break
                 kept.insert(0, word)
             words = kept
+        if words and _GROUP_KINDS[kind]:
+            # A kind that names carry is the head: "the error handlers" are
+            # ``*Handler`` names about errors, not ``_CollectErrors``.
+            return {"words": list(dict.fromkeys([*words, *_GROUP_KINDS[kind]])), "heads": list(_GROUP_KINDS[kind]),
+                    "kind": kind}
         if words:
-            # The word right before the kind is the head ("type" of
-            # "parameter type classes").
+            # Otherwise the word right before the kind is the head ("type"
+            # of "parameter type classes").
             return {"words": list(dict.fromkeys(words)), "heads": [words[-1]], "kind": kind}
         if _GROUP_KINDS[kind]:
             return {"words": list(_GROUP_KINDS[kind]), "heads": list(_GROUP_KINDS[kind]), "kind": kind}
@@ -3147,6 +3152,10 @@ def question_concepts(query: str) -> set[str]:
     """Stems of a question's content words, plus adjacent pairs joined
     (``pool manager`` also gives ``poolmanag``), file paths removed."""
     text = _without_file_paths(strip_answer_instructions(query))
+    # A code name the question writes (``handle_http_exception``) is a name,
+    # not a description: its parts are not concepts.
+    text = re.sub(r"`[^`\n]*`|[A-Za-z_$][\w$]*", lambda match: " " if match.group(0).startswith("`") or re.search(
+        r"_|[a-z0-9][A-Z]", match.group(0)) else match.group(0), text)
     words = [word for word in re.findall(r"[A-Za-z][A-Za-z0-9]*", text)
              if word.lower() not in QUERY_STOPWORDS and word.lower() not in _CONCEPT_FILLER]
     stems = {_concept_stem(word) for word in words if len(word) >= 3}
