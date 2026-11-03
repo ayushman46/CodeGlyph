@@ -822,7 +822,167 @@ R8_CASES = [
      "question": "Add a docstring to `to_native_string` in src/requests/_internal_utils.py",
      "expect": [("src/requests/_internal_utils.py", 26)]},
 ]
-CASES = [*CASES, *GUARD_CASES, *R7_CASES, *R8_CASES]
+# Guard set G2 (third independent review): 44 ordinary questions written
+# by a reviewer who had not seen the other cases, targets verified in the sim
+# database (N3's second target moved from the res.download docblock at 420 to
+# sendFile's error branch at 410; M1/M3 name a missing file, so the folder
+# listing must name the real file; M2's lib/router/index.js does not exist,
+# so the require('router') line and its manifest line are the targets).
+# Scored as the rank of each target among the sources the model sees;
+# ``base`` is that rank at caeedab (None = not shown). A target shown at the
+# base must stay shown; rank changes are printed.
+G2_CASES = [
+    {"id": "G2 E1 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [1, 3],
+     "question": "How does express pick and load the template engine when rendering a view?",
+     "expect": [("lib/view.js", 81), ("lib/application.js", 522)]},
+    {"id": "G2 E2 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [0],
+     "question": "Which tests cover res.sendFile?",
+     "expect": [("test/res.sendFile.js", None)]},
+    {"id": "G2 E3 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [3, 2],
+     "question": "Where is the trust proxy setting compiled into a function?",
+     "expect": [("lib/utils.js", 194), ("lib/application.js", 371)]},
+    {"id": "G2 E4 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [None],
+     "question": "How is req.ip tested?",
+     "expect": [("test/req.ip.js", None)]},
+    {"id": "G2 F1 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [0],
+     "question": "How does Flask turn an HTTPException into a response?",
+     "expect": [("src/flask/app.py", 841)]},
+    {"id": "G2 F2 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [3],
+     "question": "Where is the secret key used to sign the session cookie?",
+     "expect": [("src/flask/sessions.py", 303)]},
+    {"id": "G2 F3 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [2],
+     "question": "How is session_transaction tested?",
+     "expect": [("tests/test_testing.py", 157)]},
+    {"id": "G2 F4 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [None],
+     "question": "How do I run a Flask app with gunicorn in production?",
+     "expect": [("docs/deploying/gunicorn.rst", None)]},
+    {"id": "G2 F5 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [0],
+     "question": "How does flask send a file to the client?",
+     "expect": [("src/flask/helpers.py", 417)]},
+    {"id": "G2 C1 click", "user": "sim-first", "repo": "click", "workflow": "general", "base": [1],
+     "question": "How do I get the current context from inside a command?",
+     "expect": [("src/click/globals.py", 20)]},
+    {"id": "G2 C2 click", "user": "sim-first", "repo": "click", "workflow": "general", "base": [0],
+     "question": "How does click decide the width for wrapping help text?",
+     "expect": [("src/click/formatting.py", 141)]},
+    {"id": "G2 C3 click", "user": "sim-first", "repo": "click", "workflow": "general", "base": [0],
+     "question": "How does the help option get added to a command?",
+     "expect": [("src/click/core.py", 1222)]},
+    {"id": "G2 C4 click", "user": "sim-first", "repo": "click", "workflow": "general", "base": [1],
+     "question": "Where are option prompts documented?",
+     "expect": [("docs/prompts.md", None)]},
+    {"id": "G2 R1 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [1, 1],
+     "question": "How does requests decide whether to strip the Authorization header on a redirect?",
+     "expect": [("src/requests/sessions.py", 154), ("src/requests/sessions.py", 309)]},
+    {"id": "G2 R2 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [12, 23],
+     "question": "Where are proxies read from environment variables?",
+     "expect": [("src/requests/utils.py", 873), ("src/requests/sessions.py", 831)]},
+    {"id": "G2 R3 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [3],
+     "question": "Which tests cover should_strip_auth?",
+     "expect": [("tests/test_requests.py", 1940)]},
+    {"id": "G2 R4 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [0],
+     "question": "How does the HTTPAdapter configure retries?",
+     "expect": [("src/requests/adapters.py", 211)]},
+    {"id": "G2 K1 ky-http", "user": "sim-admin", "repo": "ky-http", "workflow": "general", "base": [None],
+     "question": "How are beforeRequest hooks run?",
+     "expect": [("source/core/Ky.ts", 1042)]},
+    {"id": "G2 K2 ky-http", "user": "sim-admin", "repo": "ky-http", "workflow": "general", "base": [2],
+     "question": "Which tests cover hooks?",
+     "expect": [("test/hooks.ts", None)]},
+    {"id": "G2 H1 httpx", "user": "sim-dev", "repo": "httpx", "workflow": "general", "base": [None, 0],
+     "question": "How does httpx follow redirects?",
+     "expect": [("httpx/_client.py", 475), ("httpx/_client.py", 964)]},
+    {"id": "G2 H2 httpx", "user": "sim-dev", "repo": "httpx", "workflow": "general", "base": [1, None],
+     "question": "What are the default timeouts and where are they configured?",
+     "expect": [("httpx/_config.py", 72), ("httpx/_config.py", 246)]},
+    {"id": "G2 H3 httpx", "user": "sim-dev", "repo": "httpx", "workflow": "general", "base": [0],
+     "question": "How are multipart file uploads encoded?",
+     "expect": [("httpx/_multipart.py", None)]},
+    {"id": "G2 H4 httpx", "user": "sim-dev", "repo": "httpx", "workflow": "general", "base": [0],
+     "question": "How do I set timeouts according to the docs?",
+     "expect": [("docs/advanced/timeouts.md", None)]},
+    {"id": "G2 V1 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [0],
+     "question": "How is the app context pushed?",
+     "expect": [("src/flask/ctx.py", 416)]},
+    {"id": "G2 V2 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [3],
+     "question": "How does Flask run teardown functions after a request?",
+     "expect": [("src/flask/app.py", 1471)]},
+    {"id": "G2 V3 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [0],
+     "question": "How do I register an error handler for the whole app?",
+     "expect": [("src/flask/sansio/scaffold.py", 650)]},
+    {"id": "G2 V4 click", "user": "sim-first", "repo": "click", "workflow": "general", "base": [None],
+     "question": "How do I get a parameter's value from an environment variable?",
+     "expect": [("src/click/core.py", 2868)]},
+    {"id": "G2 V5 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [0],
+     "question": "How do I get the encoding of a response?",
+     "expect": [("src/requests/models.py", 897)]},
+    {"id": "G2 V6 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [0],
+     "question": "How does res.send set the Content-Type header?",
+     "expect": [("lib/response.js", 126)]},
+    {"id": "G2 V7 httpx", "user": "sim-dev", "repo": "httpx", "workflow": "general", "base": [2],
+     "question": "How do I get the response text?",
+     "expect": [("httpx/_models.py", 642)]},
+    {"id": "G2 V8 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [1],
+     "question": "How does app.use mount a sub app?",
+     "expect": [("lib/application.js", 190)]},
+    {"id": "G2 V9 click", "user": "sim-first", "repo": "click", "workflow": "general", "base": [4],
+     "question": "How does click handle the version option?",
+     "expect": [("src/click/decorators.py", None)]},
+    {"id": "G2 V10 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [2, 0],
+     "question": "How does requests handle cookies on a session?",
+     "expect": [("src/requests/sessions.py", None), ("src/requests/cookies.py", None)]},
+    {"id": "G2 D1 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [4],
+     "question": "What is the recommended project layout for a larger Flask application?",
+     "expect": [("docs/patterns/packages.rst", None)]},
+    {"id": "G2 D2 click", "user": "sim-first", "repo": "click", "workflow": "general", "base": [None],
+     "question": "Where is the CliRunner pytest helper used by the test suite defined?",
+     "expect": [("tests/conftest.py", 7)]},
+    {"id": "G2 D3 httpx", "user": "sim-dev", "repo": "httpx", "workflow": "general", "base": [None],
+     "question": "What changed in the 0.28.0 release?",
+     "expect": [("CHANGELOG.md", 21)]},
+    {"id": "G2 D4 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [6],
+     "question": "Which version removed app.del and what replaced it?",
+     "expect": [("History.md", None)]},
+    {"id": "G2 D5 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [0],
+     "question": "How do I verify SSL with a custom CA bundle?",
+     "expect": [("src/requests/adapters.py", None)]},
+    {"id": "G2 D6 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [4],
+     "question": "How do the pytest fixtures create the app for each test?",
+     "expect": [("tests/conftest.py", None)]},
+    {"id": "G2 B1 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [0],
+     "question": "How does the blog blueprint in __init__.py get registered?",
+     "expect": [("examples/tutorial/flaskr/__init__.py", None)]},
+    {"id": "G2 B2 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [2],
+     "question": "How does the app factory in __init__.py work?",
+     "expect": [("examples/tutorial/flaskr/__init__.py", None)]},
+    {"id": "G2 N1 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [0, 0],
+     "question": "In src/flask/app.py, how does `full_dispatch_request` work?",
+     "expect": [("src/flask/app.py", 1023), ("src/flask/app.py", 1060)]},
+    {"id": "G2 N2 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [0, 0],
+     "question": "Explain `Session.request` in src/requests/sessions.py step by step",
+     "expect": [("src/requests/sessions.py", 557), ("src/requests/sessions.py", 620)]},
+    {"id": "G2 N3 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [0, 0],
+     "question": "In lib/response.js, how does `res.sendFile` handle errors?",
+     "expect": [("lib/response.js", 375), ("lib/response.js", 410)]},
+    {"id": "G2 N4 httpx", "user": "sim-dev", "repo": "httpx", "workflow": "general", "base": [0, 0],
+     "question": "In httpx/_client.py, how does `send` use `follow_redirects`?",
+     "expect": [("httpx/_client.py", 879), ("httpx/_client.py", 920)]},
+    {"id": "G2 N5 click", "user": "sim-first", "repo": "click", "workflow": "general", "base": [0, 0],
+     "question": "In src/click/core.py how does `Group.invoke` resolve the subcommand?",
+     "expect": [("src/click/core.py", 2052), ("src/click/core.py", 2080)]},
+    {"id": "G2 M1 httpx", "user": "sim-dev", "repo": "httpx", "workflow": "general", "base": [None],
+     "question": "What does httpx/_transports/http3.py do?",
+     "expect": [],
+     "generated": ["httpx/_transports/default.py"]},
+    {"id": "G2 M2 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [0, 2],
+     "question": "Explain lib/router/index.js",
+     "expect": [("lib/application.js", 26), ("package.json", 57)]},
+    {"id": "G2 M3 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [None],
+     "question": "What does src/flask/aplication.py define?",
+     "expect": [],
+     "generated": ["Directory listing for src/flask/"]},
+]
+CASES = [*CASES, *GUARD_CASES, *R7_CASES, *R8_CASES, *G2_CASES]
 
 
 _FOLLOWED_METHODS = {"imported_definition", "import_map", "external_package", "dependency"}
@@ -876,11 +1036,19 @@ async def evaluate(database: str, only: str | None = None) -> dict:
                 for item in shown
             ]
             hits = [
-                {"target": f"{path}:{line}" if line else path, "found": any(_covers(source, path, line) for source in sources)}
+                {"target": f"{path}:{line}" if line else path,
+                 "rank": next((index for index, source in enumerate(sources) if _covers(source, path, line)), None)}
                 for path, line in case["expect"]
             ]
             generated = "\n".join(str(item.get("content") or "") for item in shown if item.get("_synthetic"))
-            hits.extend({"target": f"generated: {text}", "found": text in generated} for text in case.get("generated", []))
+            hits.extend(
+                {"target": f"generated: {text}",
+                 "rank": next((index for index, item in enumerate(shown)
+                               if item.get("_synthetic") and text in str(item.get("content") or "")), None)}
+                for text in case.get("generated", [])
+            )
+            for hit in hits:
+                hit["found"] = hit["rank"] is not None
             avoid_ok = True
             avoid_count = 0
             if case.get("avoid"):
@@ -896,7 +1064,7 @@ async def evaluate(database: str, only: str | None = None) -> dict:
             followed = sum(1 for source in sources if set(source["methods"]) & _FOLLOWED_METHODS)
             followed_ok = not (case.get("no_followed") and followed)
             results.append({
-                "id": case["id"], "found": sum(hit["found"] for hit in hits), "total": len(hits),
+                "id": case["id"], "found": sum(hit["found"] for hit in hits), "total": len(hits), "base": case.get("base"),
                 "targets": hits, "avoid_ok": avoid_ok and first_ok and followed_ok, "avoid_count": avoid_count,
                 "first_ok": first_ok, "followed": followed, "followed_ok": followed_ok,
                 "sources": sources,
@@ -937,7 +1105,13 @@ def main() -> int:
             else f"  avoid-pattern sources: {result['avoid_count']}" if result.get("first_ok", True)
             else "  wrong first or unwanted source"
         )
-        print(f"{status} {result['found']}/{result['total']}  {result['id']}"
+        ranks = ""
+        if result["id"].startswith("G2 "):
+            show = lambda rank: "-" if rank is None else str(rank)
+            ranks = "  rank " + "/".join(show(hit.get("rank")) for hit in result.get("targets", []))
+            if result.get("base") is not None:
+                ranks += " (base " + "/".join(show(rank) for rank in result["base"]) + ")"
+        print(f"{status} {result['found']}/{result['total']}  {result['id']}{ranks}"
               + (f"  missing: {', '.join(missing)}" if missing else "") + extra)
         if args.verbose:
             for source in result.get("sources", []):
@@ -947,13 +1121,35 @@ def main() -> int:
     print(f"\nTarget recall {report['found']}/{report['total']} = {report['recall']:.0%}; "
           f"cases fully passing {report['cases_passed']}/{report['cases']}")
     for label, prefix in (("existing", None), ("R4", "R4 "), ("R5", "R5 "), ("R6", "R6 "),
-                          ("G ordinary", "G ord "), ("G import", "G imp "), ("R7", "R7 "), ("R8", "R8 ")):
+                          ("G ordinary", "G ord "), ("G import", "G imp "), ("R7", "R7 "), ("R8", "R8 "), ("G2", "G2 ")):
         group = [result for result in report["results"] if (result["id"].startswith(prefix) if prefix else
-                                                             not re.match(r"(?:R[4-8]|G) ", result["id"]))]
+                                                             not re.match(r"(?:R[4-8]|G|G2) ", result["id"]))]
         if group:
             passed = sum(1 for result in group if result.get("found") == result.get("total") and result.get("avoid_ok", True))
             print(f"  {label}: {sum(result['found'] for result in group)}/{sum(result['total'] for result in group)} "
                   f"targets, {passed}/{len(group)} cases")
+    g2 = [result for result in report["results"] if result["id"].startswith("G2 ") and result.get("base") is not None]
+    if g2:
+        lost, better, worse = [], [], []
+        for result in g2:
+            for hit, base in zip(result.get("targets", []), result["base"]):
+                now = hit.get("rank")
+                label = f"{result['id']} {hit['target']} {base}->{now}"
+                if base is not None and now is None:
+                    lost.append(label)
+                elif now is not None and (base is None or now < base):
+                    better.append(label)
+                elif now is not None and now > base:
+                    worse.append(label)
+        base_found = sum(rank is not None for result in g2 for rank in result["base"])
+        print(f"  G2 at base: {base_found}/{sum(len(result['base']) for result in g2)} targets; "
+              f"shown at base, not now (gate): {len(lost)}; better rank: {len(better)}; worse rank: {len(worse)}")
+        for label in lost:
+            print(f"    LOST  {label}")
+        for label in worse:
+            print(f"    worse {label}")
+        for label in better:
+            print(f"    better {label}")
     if args.json:
         Path(args.json).write_text(json.dumps(report, indent=1), encoding="utf-8")
     return 0
