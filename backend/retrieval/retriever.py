@@ -4468,6 +4468,12 @@ async def import_following_evidence(
     chosen = _expand_star_imports(chosen, files, helper.tokens)
     chosen = _expand_module_members(chosen, files, named_lines, helper.group, helper.tokens)
     chosen = _expand_group_by_bases(chosen, files, helper.group)
+    # Names the question writes as code (`compileTrust`, FLAG_NEEDS_VALUE)
+    # come before the members of a module import or a group, and each gets
+    # a window even past the usual bound.
+    explicit = set(_code_written_names(query))
+    chosen.sort(key=lambda item: item.get("name") not in explicit)
+    explicit_found = {(item["target"], item["name"]) for item in chosen if item.get("name") in explicit}
     # A group of names ("the error classes it exports"), the members of a
     # module import, or every name of the one or two modules the question
     # names (``from .exceptions import (...)``) each get a short window.
@@ -4476,12 +4482,13 @@ async def import_following_evidence(
     if len({target for target, _ in requested}) <= 2:
         wide |= requested
     section_cap = min(max(IMPORTED_DEFINITION_SECTIONS, named_modules), NAMED_MODULE_DEFINITION_SECTIONS)
-    section_cap = min(max(section_cap, len(wide)), MULTI_NAME_DEFINITION_SECTIONS)
+    section_cap = min(max(section_cap, len(wide), len(explicit_found)), MULTI_NAME_DEFINITION_SECTIONS)
     window_lines = (IMPORTED_DEFINITION_LINES if section_cap <= IMPORTED_DEFINITION_SECTIONS
                     else NAMED_MODULE_DEFINITION_LINES if section_cap <= NAMED_MODULE_DEFINITION_SECTIONS
                     else MULTI_NAME_DEFINITION_LINES)
 
     candidates: list[Dict] = []
+    hop_windows: list[Dict] = []
     reached: dict[int, list[str]] = {}
     shown: set[tuple[str, int]] = set()
     partial: list[str] = []
