@@ -611,6 +611,17 @@ def build_retrieval_fallback(chunks: list[dict], workflow: str = "general", reas
     return "\n".join(lines)
 
 
+def build_missing_files_response(paths: list[str]) -> str:
+    """The reply when the files a question names are not in the index and no
+    folder of theirs is indexed either."""
+    named = ", ".join(f"`{path}`" for path in list(dict.fromkeys(paths))[:5])
+    return (
+        f"{named} {'is' if len(paths) == 1 else 'are'} not in this repository's indexed files, so I won't guess what "
+        f"{'it contains' if len(paths) == 1 else 'they contain'}. Check the path, or ask about a file that is in the "
+        "repository; the code search in the overview lists the indexed files."
+    )
+
+
 def build_no_evidence_response() -> str:
     return (
         "I couldn't find source evidence for that in the indexed files, so I won't guess. I can help you explore this repository: "
@@ -1771,6 +1782,18 @@ async def answer_events(store, repo: dict, req, user_id: str, *, stream: bool,
             if skipped:
                 evidence_plan["skipped_files"] = skipped
                 answer, mode = build_skipped_files_response(skipped), "repository_guidance"
+            elif evidence_plan.get("missing_files"):
+                # A named path that is not in the index (and that no package
+                # explains): say so, with the same check and warning as an
+                # answer that names it.
+                answer, mode = build_missing_files_response(evidence_plan["missing_files"]), "repository_guidance"
+                try:
+                    answer, answer_references = await validate_answer_references(
+                        store, repo.get("id"), answer, [], staging_prefix=repo.get("staging_prefix"),
+                    )
+                except Exception:
+                    logger.warning("Answer reference validation failed", exc_info=True)
+                    answer_references = []
             else:
                 answer, mode = build_no_evidence_response(), "repository_guidance"
         else:

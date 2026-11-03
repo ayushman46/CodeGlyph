@@ -2668,6 +2668,34 @@ async def directory_listing_chunk(store, repo_id: str, directory: str) -> Dict |
     }
 
 
+async def missing_path_listings(store, repo_id: str, missing: list[str], evidence_plan: dict) -> list[Dict]:
+    """Listings of the nearest indexed folder of each missing path (at most
+    two folders), marked as such; [] when no folder of the path is indexed."""
+    listings: list[Dict] = []
+    seen: set[str] = set()
+    for path in missing:
+        parts = path.strip("/").split("/")[:-1]
+        while parts:
+            folder = "/".join(parts)
+            if folder in seen:
+                break
+            listing = await directory_listing_chunk(store, repo_id, folder)
+            if listing:
+                seen.add(folder)
+                listing["_retrieval_reasons"] = [f"Generated listing of {folder}/, the nearest indexed folder of "
+                                                 f"{path}, which is not in the index"]
+                listing["_evidence_plan"] = evidence_plan
+                listings.append(listing)
+                break
+            parts.pop()
+        if len(listings) >= 2:
+            break
+    if listings:
+        evidence_plan["directory_listing"] = listings[0]["file_path"]
+        evidence_plan["missing_file_listing"] = True
+    return listings
+
+
 def _path_matches_request(file_path: str, requested: str) -> bool:
     path, wanted = file_path.lower(), requested.lower()
     return path == wanted or path.endswith("/" + wanted)
@@ -4704,12 +4732,18 @@ async def _retrieve_context(
             # external package's job: show where the package is imported and
             # declared instead of nothing.
             try:
-                return await package_provenance_evidence(
+                provenance_rows = await package_provenance_evidence(
                     store, repo_id, query, evidence_plan, missing_paths=unresolved, staging_prefix=staging_prefix,
                 )
             except Exception as error:
                 logger.warning("Package provenance for missing files failed for %s (%s)", repo_id, type(error).__name__)
-                return []
+                provenance_rows = []
+            if provenance_rows:
+                return provenance_rows
+            # No package explains the path ("httpx/_transports/http3.py"):
+            # the real files of its nearest indexed folder, so the answer can
+            # say the file is not there and what is.
+            return await missing_path_listings(store, repo_id, unresolved, evidence_plan)
         else:
             if unresolved:
                 evidence_plan["missing_files"] = unresolved

@@ -333,7 +333,13 @@ The selected workflow is **{plan.get('label', workflow)}**. Its focus is: {workf
                 )
         else:
             notes.append(f"The resolved import graph lists no file that imports {targets}{tests_note}.")
-    if plan.get("directory_listing"):
+    if plan.get("directory_listing") and plan.get("missing_file_listing") and plan.get("missing_files"):
+        notes.append(
+            f"The requested file is not in the index, and the evidence is a generated listing of "
+            f"{plan['directory_listing']}, its nearest indexed folder. Say first that the file is not in the indexed "
+            "code (do not describe what it might contain or depend on), then name the files that are in that folder."
+        )
+    elif plan.get("directory_listing"):
         notes.append(
             f"The evidence starts with a generated listing of {plan['directory_listing']} from the repository file index. "
             "Describe the folder from that listing (its subfolders, file counts and kinds of files), then cite representative files."

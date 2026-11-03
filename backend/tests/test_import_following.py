@@ -333,8 +333,13 @@ class ImportFollowingTests(ImportFollowingStoreCase):
         self.assertIn("router ^2.2.0", note["content"])
         plan = chunks[0]["_evidence_plan"]
         self.assertEqual(plan["missing_files"], ["lib/router/index.js", "lib/router/route.js"])
-        # A missing path that names no package still returns nothing.
-        self.assertEqual(await self.retrieve(repo_id, "Explain lib/widgets/gadget.js"), [])
+        # A missing path that names no package gets no source evidence, only
+        # the listing of its nearest indexed folder (round 6: the reply must
+        # still say the file is not in the index and name the real files).
+        missing = await self.retrieve(repo_id, "Explain lib/widgets/gadget.js")
+        self.assertEqual([chunk.get("_synthetic") for chunk in missing], ["directory_listing"])
+        self.assertIn("lib/express.js", missing[0]["content"])
+        self.assertEqual(missing[0]["_evidence_plan"]["missing_files"], ["lib/widgets/gadget.js"])
         # Editing never invents evidence for a missing file.
         self.assertEqual(await self.retrieve(repo_id, "Fix the bug in lib/router/index.js", workflow="editing"), [])
 
