@@ -1002,7 +1002,12 @@ async def validate_answer_references(
         import_target = import_targets.get(path.lower()) if "/" not in path else None
         if import_target and not exact and not any(
                 item.lower() == path.lower() for item in (indexed or {}).get(path) or []):
-            candidates = [import_target]
+            # The import target only breaks a tie: an evidence file whose
+            # shown lines hold the cited range is the file meant (`index.ts:6`
+            # in the named source/index.ts, not its import core/index.ts).
+            pool = list(dict.fromkeys([*candidates, import_target]))
+            covering = [item for item in pool if start is not None and _range_inside(intervals.get(item, []), start, end)]
+            candidates = covering if len(covering) == 1 else [import_target]
         if len(candidates) > 1 and start is not None:
             # Several evidence files share the name: the one whose shown lines
             # contain the range is the intended one.
@@ -1095,6 +1100,26 @@ async def validate_answer_references(
 
 _ANSWER_NAME = re.compile(r"`([A-Za-z_$][\w$]*)(?:\(\))?`|(?<![\w$./`-])([A-Z][\w$]*[a-z][\w$]*)(?![\w$/.`])")
 DECLARED_ELSEWHERE_FILES = 8
+_DEFINITION_CLAIM = re.compile(
+    r"\b(?:defin(?:es|ed|ing|ition)|declar(?:es|ed|ing|ation)|implement(?:s|ed|ation)|lives?\s+(?:at|in|on))\b"
+    r"|\b(?:class|def|function|interface|enum|struct)\s+`?[A-Za-z_$]",
+    re.IGNORECASE,
+)
+# A list item or caption: the reference and a name joined only by a dash,
+# colon or parenthesis.
+_CAPTION_BEFORE = re.compile(r"(?:^|[\n(])\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*)?`?[A-Za-z_$][\w$.]*(?:\(\))?`?(?:\*\*)?\s*[:\u2014\u2013-]\s*`?$")
+_CAPTION_AFTER = re.compile(r"^`?\s*(?:[:\u2014\u2013(-]|\s-)\s*`?[A-Za-z_$][\w$.]*")
+
+
+def _sentence_around(text: str, start: int, end: int) -> str:
+    breaks = [match.end() for match in re.finditer(r"[.!?;](?=\s)", text[:start])]
+    after = re.search(r"[.!?;](?=\s|$)", text[end:])
+    return text[(breaks[-1] if breaks else 0): end + (after.start() if after else len(text) - end)]
+
+
+def _captioned(text: str, start: int, end: int) -> bool:
+    return bool(_CAPTION_BEFORE.search(text[:start]) or _CAPTION_AFTER.match(text[end:]))
+
 
 
 async def _note_declared_elsewhere(store, repo_id: str, answer: str, references: list[dict], results: list[dict], *,
@@ -1113,6 +1138,12 @@ async def _note_declared_elsewhere(store, repo_id: str, answer: str, references:
         line_start = answer.rfind("\n", 0, span_start) + 1
         line_end = answer.find("\n", span_end)
         text = answer[line_start: line_end if line_end >= 0 else len(answer)]
+        # Only a claim of where a name is defined: "`KyError` is declared at
+        # ...", or a reference captioned with the name ("`KyError.ts:1` —
+        # `KyError`"). "`run` calls `retry` at `jobs.py:L36`" cites a call.
+        sentence = _sentence_around(text, span_start - line_start, span_end - line_start)
+        if not (_DEFINITION_CLAIM.search(sentence) or _captioned(text, span_start - line_start, span_end - line_start)):
+            continue
         names = [first or second for first, second in _ANSWER_NAME.findall(text)]
         stem = str(item["file_path"]).rsplit("/", 1)[-1].split(".", 1)[0]
         names = sorted(dict.fromkeys(name for name in names if name and len(name) >= 3), key=lambda name: name != stem)
