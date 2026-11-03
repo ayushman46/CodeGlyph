@@ -530,6 +530,129 @@ CASES = [
     },
 ]
 
+# Off-script guard set (review 2). "G ord" cases are ordinary questions
+# about a named file that are not about imports: their targets are the
+# file's own sections that answer them, and they must never lose a target
+# against the base commit e3dec3f (before the provenance word lists).
+# ``no_followed`` cases also fail when imports are followed (an imported
+# definition, an import map, a manifest line or an importer window): nothing
+# in the question or the file's code names asks for them. The two "from the
+# environment" questions may follow: the files have code names for it. "G imp"
+# cases are import questions worded unlike R4-R6. None of these questions
+# shaped the heuristics; every target line was read from the indexed code.
+GUARD_CASES = [
+    {"id": "G ord express res.json", "user": "sim-onboard", "repo": "express", "no_followed": True, "workflow": "general",
+     "question": "Explain how lib/response.js sends a JSON response.",
+     "expect": [("lib/response.js", 236), ("lib/response.js", 126)]},  # res.json, res.send
+    {"id": "G ord express sendFile errors", "user": "sim-onboard", "repo": "express", "no_followed": True, "workflow": "general",
+     "question": "How does lib/response.js handle errors when sending a file?",
+     "expect": [("lib/response.js", 375), ("lib/response.js", 410), ("lib/response.js", 949)]},
+    {"id": "G ord express what does redirect do", "user": "sim-onboard", "repo": "express", "no_followed": True, "workflow": "general",
+     "question": "What does redirect do in lib/response.js?",
+     "expect": [("lib/response.js", 815)]},
+    {"id": "G ord express port from the environment", "user": "sim-onboard", "repo": "express", "no_followed": True, "workflow": "general",
+     "question": "Does lib/application.js take the port from the environment?",
+     "expect": [("lib/application.js", 598), ("lib/application.js", 91)]},  # app.listen, NODE_ENV
+    {"id": "G ord express attachment headers", "user": "sim-onboard", "repo": "express", "no_followed": True, "workflow": "general",
+     "question": "Which headers does lib/response.js set for file attachments?",
+     "expect": [("lib/response.js", 609)]},
+    {"id": "G ord express reading headers", "user": "sim-onboard", "repo": "express", "no_followed": True, "workflow": "general",
+     "question": "What does lib/request.js do to read request headers?",
+     "expect": [("lib/request.js", 64)]},
+    {"id": "G ord flask error handlers", "user": "sim-lead", "repo": "flask", "no_followed": True, "workflow": "general",
+     "question": "Summarize the error handlers in src/flask/app.py",
+     "expect": [("src/flask/app.py", 841), ("src/flask/app.py", 880), ("src/flask/app.py", 916)]},
+    {"id": "G ord flask two exception handlers", "user": "sim-lead", "repo": "flask", "no_followed": True, "workflow": "general",
+     "question": "Why does src/flask/app.py have both handle_http_exception and handle_user_exception?",
+     "expect": [("src/flask/app.py", 841), ("src/flask/app.py", 880)]},
+    {"id": "G ord flask config from environment", "user": "sim-lead", "repo": "flask", "no_followed": True, "workflow": "general",
+     "question": "How does src/flask/config.py load configuration from environment variables?",
+     "expect": [("src/flask/config.py", 102), ("src/flask/config.py", 126)]},  # from_envvar, from_prefixed_env
+    {"id": "G ord flask what does get_root_path do", "user": "sim-lead", "repo": "flask", "no_followed": True, "workflow": "general",
+     "question": "What does get_root_path do in src/flask/helpers.py?",
+     "expect": [("src/flask/helpers.py", 587)]},
+    {"id": "G ord flask file-sending helpers", "user": "sim-lead", "repo": "flask", "no_followed": True, "workflow": "general",
+     "question": "Which helpers in src/flask/helpers.py deal with sending files?",
+     "expect": [("src/flask/helpers.py", 417), ("src/flask/helpers.py", 543)]},
+    {"id": "G ord click hidden prompt", "user": "sim-first", "repo": "click", "no_followed": True, "workflow": "general",
+     "question": "How does src/click/termui.py prompt for a password without echoing it?",
+     "expect": [("src/click/termui.py", 236), ("src/click/termui.py", 79)]},
+    {"id": "G ord click explain exception classes", "user": "sim-first", "repo": "click", "no_followed": True, "workflow": "general",
+     "question": "Explain the classes in src/click/exceptions.py",
+     "expect": [("src/click/exceptions.py", 35), ("src/click/exceptions.py", 68), ("src/click/exceptions.py", 114)]},
+    {"id": "G ord click what does echo do", "user": "sim-first", "repo": "click", "no_followed": True, "workflow": "general",
+     "question": "What does echo do in src/click/utils.py?",
+     "expect": [("src/click/utils.py", 240)]},
+    {"id": "G ord click integer conversion", "user": "sim-first", "repo": "click", "no_followed": True, "workflow": "general",
+     "question": "How does src/click/types.py convert values to integers?",
+     "expect": [("src/click/types.py", 736), ("src/click/types.py", 593)]},
+    {"id": "G ord click refactor file helpers", "user": "sim-first", "repo": "click", "no_followed": True, "workflow": "editing",
+     "question": "Refactor the helpers in src/click/utils.py that open files.",
+     "expect": [("src/click/utils.py", 381)]},
+    {"id": "G ord requests redirects", "user": "sim-maint", "repo": "requests", "no_followed": True, "workflow": "general",
+     "question": "How does src/requests/sessions.py handle redirects?",
+     "expect": [("src/requests/sessions.py", 186), ("src/requests/sessions.py", 134)]},
+    {"id": "G ord requests header validation", "user": "sim-maint", "repo": "requests", "no_followed": True, "workflow": "general",
+     "question": "Which headers does src/requests/models.py validate, and how?",
+     "expect": [("src/requests/models.py", 565)]},
+    {"id": "G ord requests two timeout exception types", "user": "sim-maint", "repo": "requests", "no_followed": True, "workflow": "general",
+     "question": "Why are there two timeout exception types in src/requests/exceptions.py?",
+     "expect": [("src/requests/exceptions.py", 91), ("src/requests/exceptions.py", 98)]},
+    {"id": "G ord requests proxies from the environment", "user": "sim-maint", "repo": "requests", "workflow": "general",
+     "question": "Where does src/requests/utils.py get proxy settings from the environment?",
+     "expect": [("src/requests/utils.py", 873)]},
+    {"id": "G ord ky handle errors", "user": "sim-admin", "repo": "ky-http", "no_followed": True, "workflow": "general",
+     "question": "How does source/core/Ky.ts handle errors?",
+     "expect": [("source/core/Ky.ts", 783)]},
+    {"id": "G ord ky retry logic", "user": "sim-admin", "repo": "ky-http", "no_followed": True, "workflow": "general",
+     "question": "Explain the retry logic in source/core/Ky.ts",
+     "expect": [("source/core/Ky.ts", 1117), ("source/core/Ky.ts", 1125), ("source/core/Ky.ts", 688)]},
+    {"id": "G ord httpx headers require encoding", "user": "sim-dev", "repo": "httpx", "no_followed": True, "workflow": "general",
+     "question": "Which headers require encoding in httpx/_models.py?",
+     "expect": [("httpx/_models.py", 139), ("httpx/_models.py", 74), ("httpx/_models.py", 167)]},
+    {"id": "G ord httpx SSL context", "user": "sim-dev", "repo": "httpx", "no_followed": True, "workflow": "general",
+     "question": "How does httpx/_config.py build an SSL context?",
+     "expect": [("httpx/_config.py", 23)]},
+    {"id": "G ord httpx proxies from the environment", "user": "sim-dev", "repo": "httpx", "workflow": "general",
+     "question": "Does httpx/_client.py take proxy settings from the environment?",
+     "expect": [("httpx/_client.py", 239)]},
+    {"id": "G ord httpx authentication classes", "user": "sim-dev", "repo": "httpx", "no_followed": True, "workflow": "general",
+     "question": "Summarize the authentication classes in httpx/_auth.py",
+     "expect": [("httpx/_auth.py", 22), ("httpx/_auth.py", 126), ("httpx/_auth.py", 175)]},
+    {"id": "G imp express own modules pulled in", "user": "sim-onboard", "repo": "express", "workflow": "general",
+     "question": "Which of this repository's own modules does lib/express.js pull in, and what do they export?",
+     "expect": [("lib/express.js", 18), ("lib/application.js", 40), ("lib/request.js", 30), ("lib/response.js", 43)]},
+    {"id": "G imp flask re-exported classes implemented", "user": "sim-lead", "repo": "flask", "workflow": "general",
+     "question": "Where are Flask, Config and Blueprint, as re-exported by src/flask/__init__.py, actually implemented?",
+     "expect": [("src/flask/__init__.py", 2), ("src/flask/app.py", 108), ("src/flask/config.py", 50),
+                ("src/flask/blueprints.py", 18)]},
+    {"id": "G imp click decorators dependencies", "user": "sim-first", "repo": "click", "workflow": "general",
+     "question": "Which modules does src/click/decorators.py depend on, and where are the classes it gets from them defined?",
+     "expect": [("src/click/decorators.py", 8), ("src/click/core.py", 989), ("src/click/core.py", 3057)]},
+    {"id": "G imp requests api.py imports traced", "user": "sim-maint", "repo": "requests", "workflow": "general",
+     "question": "Follow src/requests/api.py's imports to the code they point at.",
+     "expect": [("src/requests/api.py", 15), ("src/requests/sessions.py", 395), ("src/requests/models.py", 732)]},
+    {"id": "G imp ky index implementations", "user": "sim-admin", "repo": "ky-http", "workflow": "general",
+     "question": "Show me the implementations behind what source/index.ts imports.",
+     "expect": [("source/index.ts", 3), ("source/core/Ky.ts", 348), ("source/utils/merge.ts", 63)]},
+    {"id": "G imp httpx _api.py dependencies", "user": "sim-dev", "repo": "httpx", "workflow": "general",
+     "question": "List the files httpx/_api.py depends on and the definitions it takes from them.",
+     "expect": [("httpx/_api.py", 6), ("httpx/_client.py", 594), ("httpx/_config.py", 246), ("httpx/_models.py", 515)]},
+    {"id": "G imp flask Request repo or dependency", "user": "sim-lead", "repo": "flask", "workflow": "general",
+     "question": "Is the Request class that src/flask/app.py uses defined in this repository or in a dependency?",
+     "expect": [("src/flask/app.py", 52), ("src/flask/wrappers.py", 18)]},
+    {"id": "G imp requests adapters third-party packages", "user": "sim-maint", "repo": "requests", "workflow": "general",
+     "question": "Which third-party packages does src/requests/adapters.py rely on, and where are they declared?",
+     "expect": [("src/requests/adapters.py", 31), ("pyproject.toml", 21)]},
+    {"id": "G imp click core.py helpers from utils", "user": "sim-first", "repo": "click", "workflow": "general",
+     "question": "Which helpers does src/click/core.py bring in from its utils module?",
+     "expect": [("src/click/core.py", 48), ("src/click/utils.py", 240)]},
+]
+CASES = [*CASES, *GUARD_CASES]
+
+
+_FOLLOWED_METHODS = {"imported_definition", "import_map", "external_package", "dependency"}
+
 
 def _covers(source: dict, path: str, line: int | None) -> bool:
     # Generated evidence (a listing, an import map) has no source lines.
@@ -594,9 +717,12 @@ async def evaluate(database: str, only: str | None = None) -> dict:
             first_ok = first_ok and not any(
                 _covers(source, path, line) for path, line in case.get("absent", []) for source in sources
             )
+            followed = sum(1 for source in sources if set(source["methods"]) & _FOLLOWED_METHODS)
+            followed_ok = not (case.get("no_followed") and followed)
             results.append({
                 "id": case["id"], "found": sum(hit["found"] for hit in hits), "total": len(hits),
-                "targets": hits, "avoid_ok": avoid_ok and first_ok, "avoid_count": avoid_count, "first_ok": first_ok,
+                "targets": hits, "avoid_ok": avoid_ok and first_ok and followed_ok, "avoid_count": avoid_count,
+                "first_ok": first_ok, "followed": followed, "followed_ok": followed_ok,
                 "sources": sources,
             })
     found = sum(result["found"] for result in results)
@@ -631,7 +757,9 @@ def main() -> int:
         status = "PASS" if result.get("found") == result.get("total") and result.get("avoid_ok", True) else "MISS"
         missing = [hit["target"] for hit in result.get("targets", []) if not hit["found"]]
         extra = "" if result.get("avoid_ok", True) else (
-            f"  avoid-pattern sources: {result['avoid_count']}" if result.get("first_ok", True) else "  wrong first or unwanted source"
+            f"  imports followed for an ordinary question: {result['followed']} sources" if not result.get("followed_ok", True)
+            else f"  avoid-pattern sources: {result['avoid_count']}" if result.get("first_ok", True)
+            else "  wrong first or unwanted source"
         )
         print(f"{status} {result['found']}/{result['total']}  {result['id']}"
               + (f"  missing: {', '.join(missing)}" if missing else "") + extra)
@@ -642,6 +770,14 @@ def main() -> int:
                       f"{','.join(source['methods'])}{generated}")
     print(f"\nTarget recall {report['found']}/{report['total']} = {report['recall']:.0%}; "
           f"cases fully passing {report['cases_passed']}/{report['cases']}")
+    for label, prefix in (("existing", None), ("R4", "R4 "), ("R5", "R5 "), ("R6", "R6 "),
+                          ("G ordinary", "G ord "), ("G import", "G imp ")):
+        group = [result for result in report["results"] if (result["id"].startswith(prefix) if prefix else
+                                                             not re.match(r"(?:R[4-6]|G) ", result["id"]))]
+        if group:
+            passed = sum(1 for result in group if result.get("found") == result.get("total") and result.get("avoid_ok", True))
+            print(f"  {label}: {sum(result['found'] for result in group)}/{sum(result['total'] for result in group)} "
+                  f"targets, {passed}/{len(group)} cases")
     if args.json:
         Path(args.json).write_text(json.dumps(report, indent=1), encoding="utf-8")
     return 0
