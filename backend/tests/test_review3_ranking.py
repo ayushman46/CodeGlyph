@@ -27,6 +27,8 @@
 * A dynamic import is found after a string holding ``//`` or ``#`` (a URL is
   not a comment), and a nested call is its whole argument
   (``require(path.join(dir, name))``).
+* A declaration's end is not cut at a comment or string line written at
+  column 0 inside its body, so a long window is never called whole.
 * Keyword-less method signatures are a JavaScript/TypeScript shape; in Java,
   Rust, PHP or Python files ``synchronized (lock) {`` or ``match (a, b) {``
   is control flow, not a declaration.
@@ -312,6 +314,24 @@ class DynamicImportParsingTests(unittest.TestCase):
             (2, "importlib.import_module('json')  # import_module(x)"),
         ])
         self.assertEqual([(item["line"], item["text"]) for item in found], [(1, "importlib.import_module(name)")])
+
+
+class DeclarationExtentTests(unittest.TestCase):
+    def test_column_zero_comments_and_strings_do_not_end_a_body(self):
+        source = (
+            "def build(name):\n    \"\"\"Build it.\"\"\"\n    value = 1\n# a column-0 comment inside the body\n"
+            "    value += 2\n    text = \"\"\"\nfirst line at column 0\n\"\"\"\n    return text + name\n\n\n"
+            "def other():\n    return 1\n"
+        )
+        lines = dict(enumerate(source.split("\n"), 1))
+        self.assertEqual(retriever._declaration_extent(lines, 1), _line_of(source, "return text + name"))
+        self.assertEqual(retriever._declaration_extent(lines, _line_of(source, "def other")),
+                         _line_of(source, "return 1"))
+        script = "function f() {\n  const t = `\nline at 0\n`;\n// note\n  return t;\n}\n\nfunction g() {}\n"
+        lines = dict(enumerate(script.split("\n"), 1))
+        self.assertEqual(retriever._declaration_extent(lines, 1), 7)
+        outline = {entry["name"]: entry for entry in file_outline(source, "pkg/build.py")}
+        self.assertEqual(outline["build"]["end_line"], _line_of(source, "return text + name"))
 
 
 class KeywordlessMethodLanguageTests(unittest.TestCase):

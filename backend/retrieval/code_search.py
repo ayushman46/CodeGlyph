@@ -157,23 +157,41 @@ def _indent(line: str) -> int:
     return len(line[: len(line) - len(stripped)].expandtabs(4))
 
 
+_COMMENT_STARTS = ("#", "//", "/*", "* ", "*/", "--")
+
+
 def _block_end(lines: list[str], index: int, indent: int) -> int:
     """Last line (1-based) of the declaration on ``lines[index]``.
 
     A block ends before the first non-blank line indented no deeper than the
     declaration. At the same depth, ``)``/``]`` (the end of a multi-line
     signature) and ``{`` (a brace on its own line) continue it, and ``}`` or
-    ``end`` close it.
+    ``end`` close it. Comments at the left edge and the lines of a
+    multi-line string the body opens (a docstring or template written at
+    column 0) do not end it, so a long body is never taken for a short one.
     """
     last = index
+    quote: str | None = None
     for position in range(index + 1, len(lines)):
         text = lines[position]
         stripped = text.strip()
+        if quote:
+            # Inside a multi-line string of the body, whatever its indent.
+            last = position
+            if text.count(quote) % 2:
+                quote = None
+            continue
         if not stripped:
             continue
         depth = _indent(text)
+        if depth <= indent and stripped.startswith(_COMMENT_STARTS):
+            # A comment (or ``#ifdef``) at the left edge does not end the
+            # body; the next code line decides.
+            continue
         if depth > indent:
             last = position
+            if not stripped.startswith(_COMMENT_STARTS):
+                quote = next((mark for mark in ('"""', "'''", "`") if text.count(mark) % 2), None)
             continue
         if depth == indent and stripped[0] in ")]{":
             last = position
