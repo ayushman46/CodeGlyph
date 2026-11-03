@@ -286,3 +286,6 @@ Eval (fresh sim.db copy) ccf0038 / 49581b9 / now: existing 62/64 all; R4 24, R5 
 Timing (sim DB, keyword-only, min of 2 runs, mean/max s): default questions 0.037/0.072 base, 0.493/1.698 at 49581b9, 0.070/0.232 now (worst +0.195 s, R10 D6); impact 0.082/0.243, 0.422/1.352, 0.103/0.326; tests-cover 0.046/0.074, 0.106/0.180, 0.075/0.126; whole eval 9.2 s, 24.2 s, 11.0 s.
 Live (Fast, sim.db copy, 6 questions, 0 unverified except the trap): httpx Python versions (pyproject.toml:9, no changelog), flask tests for url_for _external (8 tests, accurate reasons; the answer says all 8 cover `_external`, one only uses url_for), SAMESITE go/no-go (app.py:222 and sessions.py:213, "Go with conditions"), express R10 D6 (application.js:97, req.query.js:17, "No-go"), trap setup.cfg/settings.json (both flagged not_in_index, stated absent), "By default, does httpx follow redirects?" (No, follow_redirects=False; no CLI-flag window).
 Checkpoint: final blind measurement round next (no tuning on it).
+
+### Final measurement setup (round 10)
+Blind A/B: the same 18 self-written questions asked of the build at the start of the night (bb40637, worktree in scratchpad, API on :8222, own DB copy) and the current build (151dca4, :8000/:5180), Fast model, scored with identical rules. Nothing from this round is used for tuning.
