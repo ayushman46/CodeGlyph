@@ -1189,7 +1189,148 @@ R10_CASES = [
      "expect": [("lib/application.js", 97), ("lib/application.js", 367), ("lib/utils.js", 162), ("lib/request.js", 231),
                 ("test/req.query.js", 17)]},
 ]
-CASES = [*CASES, *GUARD_CASES, *R7_CASES, *R8_CASES, *G2_CASES, *R9_CASES, *R10_CASES]
+# Guard set G3 (fourth independent review): 44 questions written by a
+# reviewer who had not seen the other cases, targets verified in the sim
+# database (W5 moved from the template_folder assignment at 93 to the line
+# that turns it into a search path, Scaffold.jinja_loader at 279). Held out
+# like G2: scored as the rank of each target among the shown sources, with
+# base the rank at ccf0038; a target shown at the base must stay shown.
+G3_CASES = [
+    {"id": "G3 E1 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [0, 0],
+     "question": "How does res.cookie handle the signed option?",
+     "expect": [("lib/response.js", 748), ("lib/response.js", 761)]},
+    {"id": "G3 E2 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [0],
+     "question": "Which tests cover res.attachment?",
+     "expect": [("test/res.attachment.js", None)]},
+    {"id": "G3 E3 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [2, None],
+     "question": "Can I flip the etag setting from weak to strong? What would break?",
+     "expect": [("lib/application.js", 95), ("lib/utils.js", 130)]},
+    {"id": "G3 E4 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [None],
+     "question": "When was res.redirect('back') support removed?",
+     "expect": [("History.md", 108)]},
+    {"id": "G3 E5 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [0],
+     "question": "How does req.hostname respect the trust proxy setting?",
+     "expect": [("lib/request.js", 444)]},
+    {"id": "G3 E6 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [None],
+     "question": "What does the default error handler do when a route throws an error?",
+     "expect": [("lib/application.js", 154)]},
+    {"id": "G3 F1 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [2, 0],
+     "question": "How does Flask pick the JSON provider it uses for jsonify?",
+     "expect": [("src/flask/sansio/app.py", 327), ("src/flask/json/provider.py", 124)]},
+    {"id": "G3 F2 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [0, None],
+     "question": "Should we change the default of SESSION_COOKIE_SAMESITE to Lax? What depends on it?",
+     "expect": [("src/flask/app.py", 222), ("src/flask/sessions.py", 213)]},
+    {"id": "G3 F3 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [0],
+     "question": "Why does stream_with_context need an active request?",
+     "expect": [("src/flask/helpers.py", 63)]},
+    {"id": "G3 F4 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [0],
+     "question": "How should I configure logging according to the docs?",
+     "expect": [("docs/logging.rst", None)]},
+    {"id": "G3 F5 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [3],
+     "question": "Which tests cover url_for with _external?",
+     "expect": [("tests/test_helpers.py", 112)]},
+    {"id": "G3 C1 click", "user": "sim-first", "repo": "click", "workflow": "general", "base": [0, None],
+     "question": "How does click apply token_normalize_func when resolving a subcommand name?",
+     "expect": [("src/click/core.py", 2120), ("src/click/core.py", 491)]},
+    {"id": "G3 C2 click", "user": "sim-first", "repo": "click", "workflow": "general", "base": [None],
+     "question": "What breaks if we change the default of show_default on Context?",
+     "expect": [("src/click/core.py", 529)]},
+    {"id": "G3 C3 click", "user": "sim-first", "repo": "click", "workflow": "general", "base": [2, 0],
+     "question": "Which tests cover catch_exceptions in CliRunner.invoke?",
+     "expect": [("tests/test_testing.py", 167), ("src/click/testing.py", 650)]},
+    {"id": "G3 C4 click", "user": "sim-first", "repo": "click", "workflow": "general", "base": [None, 0],
+     "question": "Where is auto_envvar_prefix turned into the environment variable name for an option?",
+     "expect": [("src/click/core.py", 2868), ("src/click/core.py", 512)]},
+    {"id": "G3 R1 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [0],
+     "question": "How does requests merge session-level and request-level settings like headers?",
+     "expect": [("src/requests/sessions.py", 76)]},
+    {"id": "G3 R2 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [None, None],
+     "question": "Is it safe to flip trust_env to False by default? What would break?",
+     "expect": [("src/requests/sessions.py", 492), ("src/requests/sessions.py", 845)]},
+    {"id": "G3 R3 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [0],
+     "question": "When was support for Python 3.7 dropped?",
+     "expect": [("HISTORY.md", 190)]},
+    {"id": "G3 R4 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [0],
+     "question": "How are cookies from a response copied into the session's cookie jar?",
+     "expect": [("src/requests/cookies.py", 135)]},
+    {"id": "G3 K1 ky-http", "user": "sim-admin", "repo": "ky-http", "workflow": "general", "base": [0],
+     "question": "How does ky apply jitter to the retry delay?",
+     "expect": [("source/core/Ky.ts", 675)]},
+    {"id": "G3 K2 ky-http", "user": "sim-admin", "repo": "ky-http", "workflow": "general", "base": [None],
+     "question": "What would break if we changed the default timeout from 10 seconds?",
+     "expect": [("source/core/Ky.ts", 218)]},
+    {"id": "G3 K3 ky-http", "user": "sim-admin", "repo": "ky-http", "workflow": "general", "base": [3],
+     "question": "Which tests cover throwHttpErrors?",
+     "expect": [("test/main.ts", 2350)]},
+    {"id": "G3 H1 httpx", "user": "sim-dev", "repo": "httpx", "workflow": "general", "base": [1],
+     "question": "How does httpx combine base_url with a relative request URL?",
+     "expect": [("httpx/_client.py", 391)]},
+    {"id": "G3 H2 httpx", "user": "sim-dev", "repo": "httpx", "workflow": "general", "base": [12, 0],
+     "question": "Should we change the default max_redirects? Where is it set?",
+     "expect": [("httpx/_config.py", 248), ("httpx/_client.py", 198)]},
+    {"id": "G3 H3 httpx", "user": "sim-dev", "repo": "httpx", "workflow": "general", "base": [4],
+     "question": "Which tests cover Response.raise_for_status?",
+     "expect": [("tests/models/test_responses.py", 91)]},
+    {"id": "G3 H4 httpx", "user": "sim-dev", "repo": "httpx", "workflow": "general", "base": [None],
+     "question": "What changed in the 0.27.0 release?",
+     "expect": [("CHANGELOG.md", 66)]},
+    {"id": "G3 H5 httpx", "user": "sim-dev", "repo": "httpx", "workflow": "general", "base": [0, 3],
+     "question": "Where does httpx/_api.py get Client from and where is Client defined?",
+     "expect": [("httpx/_api.py", 6), ("httpx/_client.py", 594)]},
+    {"id": "G3 N1 httpx", "user": "sim-dev", "repo": "httpx", "workflow": "general", "base": [0],
+     "question": "Which Python versions does httpx support and where would I change that?",
+     "expect": [("pyproject.toml", 9)]},
+    {"id": "G3 N2 ky-http", "user": "sim-admin", "repo": "ky-http", "workflow": "general", "base": [0],
+     "question": "What does source/index.ts export by default?",
+     "expect": [("source/index.ts", 60)]},
+    {"id": "G3 N3 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [None],
+     "question": "Which release of urllib3 does requests need, and what changed to require it?",
+     "expect": [("pyproject.toml", None)]},
+    {"id": "G3 N4 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [4],
+     "question": "Which Node.js versions does express support and where would I change that?",
+     "expect": [("package.json", 83)]},
+    {"id": "G3 N5 ky-http", "user": "sim-admin", "repo": "ky-http", "workflow": "general", "base": [0],
+     "question": "Which Node versions are supported and how do I add Node 24 to the engines field?",
+     "expect": [("package.json", 22)]},
+    {"id": "G3 N6 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [None],
+     "question": "What version of urllib3 is required, and where would I change the pin?",
+     "expect": [("pyproject.toml", 21)]},
+    {"id": "G3 N7 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [None],
+     "question": "Which Python versions does requests support, and where would I change the minimum?",
+     "expect": [("pyproject.toml", 17)]},
+    {"id": "G3 W1 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [None],
+     "question": "In a nutshell, how does requests pick a connection adapter for a URL?",
+     "expect": [("src/requests/sessions.py", 870)]},
+    {"id": "G3 W2 httpx", "user": "sim-dev", "repo": "httpx", "workflow": "general", "base": [3],
+     "question": "Under the hood, how does httpx decode a gzip-compressed response body?",
+     "expect": [("httpx/_decoders.py", 85)]},
+    {"id": "G3 W3 click", "user": "sim-first", "repo": "click", "workflow": "general", "base": [0],
+     "question": "In practice, how does click work out the program name shown in the usage line?",
+     "expect": [("src/click/utils.py", 550)]},
+    {"id": "G3 W4 express", "user": "sim-onboard", "repo": "express", "workflow": "general", "base": [None],
+     "question": "Conceptually, how does express locate the view file for res.render?",
+     "expect": [("lib/view.js", 104)]},
+    {"id": "G3 W5 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [1],
+     "question": "Roughly speaking, how does a blueprint's template_folder get searched?",
+     "expect": [("src/flask/sansio/scaffold.py", 279)]},
+    {"id": "G3 W6 ky-http", "user": "sim-admin", "repo": "ky-http", "workflow": "general", "base": [1],
+     "question": "Out of curiosity, how does ky merge headers from defaults and per-request options?",
+     "expect": [("source/utils/merge.ts", None)]},
+    {"id": "G3 T1 flask", "user": "sim-lead", "repo": "flask", "workflow": "general", "base": [0, 0],
+     "question": "How does flask register error handlers and match an exception to one?",
+     "expect": [("src/flask/sansio/scaffold.py", 650), ("src/flask/sansio/scaffold.py", 665)]},
+    {"id": "G3 T2 click", "user": "sim-first", "repo": "click", "workflow": "general", "base": [0, 0],
+     "question": "How does the help option get created for a command, and what are its option names?",
+     "expect": [("src/click/core.py", 1222), ("src/click/core.py", 1207)]},
+    {"id": "G3 T3 requests", "user": "sim-maint", "repo": "requests", "workflow": "general", "base": [1, 0],
+     "question": "How are proxies rebuilt when a request is redirected?",
+     "expect": [("src/requests/sessions.py", 334), ("src/requests/utils.py", 911)]},
+    {"id": "G3 T4 httpx", "user": "sim-dev", "repo": "httpx", "workflow": "general", "base": [0],
+     "question": "How does httpx handle event hooks for requests and responses?",
+     "expect": [("httpx/_client.py", None)]},
+
+]
+CASES = [*CASES, *GUARD_CASES, *R7_CASES, *R8_CASES, *G2_CASES, *R9_CASES, *R10_CASES, *G3_CASES]
 
 
 _FOLLOWED_METHODS = {"imported_definition", "import_map", "external_package", "dependency"}
@@ -1313,7 +1454,7 @@ def main() -> int:
             else "  wrong first or unwanted source"
         )
         ranks = ""
-        if result["id"].startswith("G2 "):
+        if result["id"].startswith(("G2 ", "G3 ")):
             show = lambda rank: "-" if rank is None else str(rank)
             ranks = "  rank " + "/".join(show(hit.get("rank")) for hit in result.get("targets", []))
             if result.get("base") is not None:
@@ -1328,17 +1469,21 @@ def main() -> int:
     print(f"\nTarget recall {report['found']}/{report['total']} = {report['recall']:.0%}; "
           f"cases fully passing {report['cases_passed']}/{report['cases']}")
     for label, prefix in (("existing", None), ("R4", "R4 "), ("R5", "R5 "), ("R6", "R6 "),
-                          ("G ordinary", "G ord "), ("G import", "G imp "), ("R7", "R7 "), ("R8", "R8 "), ("G2", "G2 "), ("R9", "R9 "), ("R10", "R10 ")):
+                          ("G ordinary", "G ord "), ("G import", "G imp "), ("R7", "R7 "), ("R8", "R8 "), ("G2", "G2 "), ("R9", "R9 "), ("R10", "R10 "),
+                          ("G3", "G3 ")):
         group = [result for result in report["results"] if (result["id"].startswith(prefix) if prefix else
-                                                             not re.match(r"(?:R[4-9]|R10|G|G2) ", result["id"]))]
+                                                             not re.match(r"(?:R[4-9]|R10|G|G2|G3) ", result["id"]))]
         if group:
             passed = sum(1 for result in group if result.get("found") == result.get("total") and result.get("avoid_ok", True))
             print(f"  {label}: {sum(result['found'] for result in group)}/{sum(result['total'] for result in group)} "
                   f"targets, {passed}/{len(group)} cases")
-    g2 = [result for result in report["results"] if result["id"].startswith("G2 ") and result.get("base") is not None]
-    if g2:
+    for guard in ("G2", "G3"):
+        held_out = [result for result in report["results"]
+                    if result["id"].startswith(guard + " ") and result.get("base") is not None]
+        if not held_out:
+            continue
         lost, better, worse = [], [], []
-        for result in g2:
+        for result in held_out:
             for hit, base in zip(result.get("targets", []), result["base"]):
                 now = hit.get("rank")
                 label = f"{result['id']} {hit['target']} {base}->{now}"
@@ -1348,8 +1493,8 @@ def main() -> int:
                     better.append(label)
                 elif now is not None and now > base:
                     worse.append(label)
-        base_found = sum(rank is not None for result in g2 for rank in result["base"])
-        print(f"  G2 at base: {base_found}/{sum(len(result['base']) for result in g2)} targets; "
+        base_found = sum(rank is not None for result in held_out for rank in result["base"])
+        print(f"  {guard} at base: {base_found}/{sum(len(result['base']) for result in held_out)} targets; "
               f"shown at base, not now (gate): {len(lost)}; better rank: {len(better)}; worse rank: {len(worse)}")
         for label in lost:
             print(f"    LOST  {label}")
