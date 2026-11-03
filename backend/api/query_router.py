@@ -49,6 +49,7 @@ from retrieval.retriever import (
     extract_qualified_names,
     extract_question_identifiers,
     extract_requested_file_paths,
+    is_doc_path,
     is_impact_question,
     is_overview_file,
     is_test_path,
@@ -1422,6 +1423,22 @@ async def validate_answer_references(
 _DOTTED_MEMBER = re.compile(r"^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$")
 
 
+_STRING_LITERAL = re.compile(r"""(['"`])(?:\\.|(?!\1).)*\1""")
+_COMMENT_LINE = re.compile(r"^\s*(?:#|//|/?\*)")
+_COMMENT_TAIL = re.compile(r"\s(?:#|//).*$")
+
+
+def _code_text(content: str) -> str:
+    """``content`` without comment lines, trailing comments and the text of
+    string literals (approximate, line by line)."""
+    kept = []
+    for line in content.split("\n"):
+        if _COMMENT_LINE.match(line):
+            continue
+        kept.append(_COMMENT_TAIL.sub("", _STRING_LITERAL.sub(lambda match: match.group(1) * 2, line)))
+    return "\n".join(kept)
+
+
 def is_member_reference(path: str, evidence_chunks: list[dict]) -> bool:
     """Whether a bare ``name.member`` the answer wrote (`express.json`) is a
     member of code in the evidence rather than a file: the evidence code uses
@@ -1438,10 +1455,12 @@ def is_member_reference(path: str, evidence_chunks: list[dict]) -> bool:
         rf"(?:function\*?|class|const|let|var)\s+{member}\b|(?:async\s+)?def\s+{member}\b|class\s+{member}\b|"
         rf"{member}\s*=(?!=))", re.MULTILINE)
     for chunk in evidence_chunks:
-        if chunk.get("_synthetic"):
+        if chunk.get("_synthetic") or is_doc_path(str(chunk.get("file_path") or "")):
             continue
         content = str(chunk.get("content") or "")
-        if used.search(content):
+        # Code only: "# proxies configured in setup.cfg" or a string that
+        # mentions ``config.json`` is prose about a file, not a member.
+        if used.search(_code_text(content)):
             return True
         name = str(chunk.get("file_path") or "").rsplit("/", 1)[-1]
         if name.rsplit(".", 1)[0] == match.group(1) and exported.search(content):

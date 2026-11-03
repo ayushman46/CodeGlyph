@@ -6,13 +6,47 @@
   manifest), so the changelog is neither admitted nor ranked up for it. A
   version number alone admits the changelog without ranking it up.
 
+* The import-claim check reads "requires" as an import only for a
+  JavaScript file naming module-shaped names (``body-parser``, not
+  ``secret_key`` or ``bodyParser``); a local star import covers the names
+  its target exports; ``node:events`` is ``events``; "imports `X` from
+  `types`" holds when the file imports ``types``. Each flag carries the
+  sentence that makes the claim, which the UI marks.
+* ``setup.cfg`` mentioned in a comment or a string of the evidence is not a
+  member of shown code: an invented file named without lines stays flagged.
+
 Database tests use a temporary embedded libSQL file seeded through the real
 chunker (see test_import_following.py). No network.
 """
 
 import unittest
 
+from api.answer_trust import find_unverified_identifiers
+from api.query_router import is_member_reference, validate_answer_references
 from retrieval import retriever
+from test_import_following import ImportFollowingStoreCase
+
+
+STAR_PACKAGE = {
+    "pyproject.toml": '[project]\nname = "httpx"\n',
+    "httpx/__init__.py": "from ._client import *\nfrom ._config import *\n\n__all__ = [\"Client\", \"Timeout\"]\n",
+    "httpx/_client.py": "__all__ = [\"Client\", \"AsyncClient\"]\n\n\nclass Client:\n    pass\n\n\nclass AsyncClient:\n    pass\n",
+    "httpx/_config.py": "class Timeout:\n    pass\n\n\ndef _private():\n    pass\n",
+    "httpx/_sessions.py": (
+        "from . import _config\n\n\n"
+        "def get_signing_serializer(app):\n    if not app.secret_key:\n        return None\n    return app\n"
+    ),
+}
+EXPRESS_REQUIRES = {
+    "package.json": '{\n  "name": "express",\n  "dependencies": {\n    "body-parser": "^2.3.0"\n  }\n}\n',
+    "lib/express.js": (
+        "'use strict';\n\n"
+        "var bodyParser = require('body-parser')\n"
+        "var EventEmitter = require('node:events').EventEmitter;\n\n"
+        "exports = module.exports = createApplication;\n\n"
+        "function createApplication() {\n  return new EventEmitter();\n}\n"
+    ),
+}
 
 
 class ReleaseHistoryTests(unittest.TestCase):
@@ -42,6 +76,70 @@ class ReleaseHistoryTests(unittest.TestCase):
         plan = retriever.build_evidence_plan("Does 0.28 still accept the proxies argument?")
         self.assertTrue(plan["changelog_allowed"])
         self.assertFalse(plan["changelog_boost"])
+
+
+class ImportClaimTests(ImportFollowingStoreCase):
+    async def flags(self, files: dict, path: str, answer: str) -> list[tuple[str, str | None]]:
+        repo_id = await self.add_repo(files)
+        evidence = [{"file_path": path, "start_line": 1, "end_line": 12, "content": files[path]}]
+        return [(item["text"], item.get("not_imported_by"))
+                for item in await find_unverified_identifiers(self.store, repo_id, answer, evidence)]
+
+    async def test_prose_requires_is_not_an_import_claim(self):
+        self.assertEqual(await self.flags(
+            STAR_PACKAGE, "httpx/_sessions.py",
+            "`get_signing_serializer` in `httpx/_sessions.py` requires `secret_key` to be set."), [])
+        self.assertEqual(await self.flags(
+            EXPRESS_REQUIRES, "lib/express.js", "`lib/express.js` requires `bodyParser` and `EventEmitter`."), [])
+
+    async def test_a_javascript_file_requiring_packages_is_checked_with_node_prefixes_stripped(self):
+        self.assertEqual(await self.flags(
+            EXPRESS_REQUIRES, "lib/express.js", "`lib/express.js` requires `body-parser` and `events`."), [])
+        self.assertEqual(await self.flags(
+            EXPRESS_REQUIRES, "lib/express.js", "`lib/express.js` requires `body-parser` and `lodash`."),
+            [("lodash", "lib/express.js")])
+
+    async def test_local_star_imports_cover_the_names_their_targets_export(self):
+        self.assertEqual(await self.flags(
+            STAR_PACKAGE, "httpx/__init__.py", "`httpx/__init__.py` imports `Client`, `AsyncClient` and `Timeout`."), [])
+        self.assertEqual(await self.flags(
+            STAR_PACKAGE, "httpx/__init__.py", "`httpx/__init__.py` imports `Client` and `Clinet`."),
+            [("Clinet", "httpx/__init__.py")])
+
+    async def test_names_imported_from_an_imported_module_hold(self):
+        self.assertEqual(await self.flags(
+            STAR_PACKAGE, "httpx/_sessions.py", "`httpx/_sessions.py` imports `Timeout` from `_config`."), [])
+        self.assertEqual(await self.flags(
+            STAR_PACKAGE, "httpx/_sessions.py", "`httpx/_sessions.py` imports `Client` from `_client`."),
+            [("_client", "httpx/_sessions.py")])
+
+    async def test_each_flag_carries_the_sentence_that_makes_the_claim(self):
+        repo_id = await self.add_repo(EXPRESS_REQUIRES)
+        claim = "`lib/express.js` requires `body-parser` and `lodash`."
+        evidence = [{"file_path": "lib/express.js", "start_line": 1, "end_line": 9,
+                     "content": EXPRESS_REQUIRES["lib/express.js"]}]
+        flagged = await find_unverified_identifiers(
+            self.store, repo_id, f"Use `lodash` elsewhere. {claim}", evidence)
+        self.assertEqual([(item["text"], item.get("sentence")) for item in flagged], [("lodash", claim)])
+
+
+class MemberReferenceTests(ImportFollowingStoreCase):
+    def test_a_file_named_in_a_comment_or_string_is_not_a_member(self):
+        evidence = [{"file_path": "src/requests/utils.py",
+                     "content": "# proxies configured in setup.cfg are read\nx = 1\nhelp = 'see config.json'\n"},
+                    {"file_path": "docs/usage.md", "content": "Run setup.cfg checks.\n"}]
+        self.assertFalse(is_member_reference("setup.cfg", evidence))
+        self.assertFalse(is_member_reference("config.json", evidence))
+        self.assertTrue(is_member_reference("express.json", [
+            {"file_path": "lib/app.js", "content": "app.use(express.json())  // parse bodies\n"}]))
+
+    async def test_an_invented_file_named_without_lines_is_flagged(self):
+        repo_id = await self.add_repo(STAR_PACKAGE)
+        evidence = [{"file_path": "httpx/_config.py", "start_line": 1, "end_line": 2,
+                     "content": "# limits may also come from setup.cfg\nclass Timeout:\n    pass\n"}]
+        _, references = await validate_answer_references(
+            self.store, repo_id, "The default timeout is read from `setup.cfg`.", evidence)
+        self.assertEqual([(item["text"], item["valid"]) for item in references], [("setup.cfg", False)])
 
 
 if __name__ == "__main__":
