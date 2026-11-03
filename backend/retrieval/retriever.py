@@ -182,9 +182,13 @@ _NARRATIVE_WORDING_PATTERN = re.compile(
 MAX_QUESTION_TERMS = 12
 
 
-def is_overview_file(file_path: str) -> bool:
-    """Return whether a path is orientation/documentation-only evidence."""
+def is_overview_file(file_path: str, *, changelog_allowed: bool = False) -> bool:
+    """Return whether a path is orientation/documentation-only evidence. A
+    release-history question (``changelog_allowed``) is answered by the
+    changelog, which then is evidence like any document."""
     basename = file_path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if changelog_allowed and _CHANGELOG_NAME.search(basename):
+        return False
     return basename in OVERVIEW_FILE_NAMES
 
 
@@ -200,7 +204,7 @@ def is_explicit_overview_request(query: str) -> bool:
     return bool(DOCUMENTATION_REQUEST_PATTERN.search(query))
 
 
-def overview_file_sql(alias: str = "c") -> str:
+def overview_file_sql(alias: str = "c", *, changelog_allowed: bool = False) -> str:
     """Build a static SQL predicate for overview-file exclusion.
 
     The names are constants, not user input, so this remains parameter-safe
@@ -208,6 +212,8 @@ def overview_file_sql(alias: str = "c") -> str:
     """
     parts = []
     for name in sorted(OVERVIEW_FILE_NAMES):
+        if changelog_allowed and _CHANGELOG_NAME.search(name):
+            continue
         parts.extend([f"lower({alias}.file_path) = '{name}'", f"lower({alias}.file_path) LIKE '%/{name}'"])
     return "(" + " OR ".join(parts) + ")"
 
@@ -646,6 +652,7 @@ async def sparse_search(
     include_overview_files: bool = False,
     staging_prefix: str | None = None,
     demote_auxiliary: bool = False,
+    changelog_allowed: bool = False,
 ) -> list[Dict]:
     """Keyword candidates by BM25. With ``demote_auxiliary`` the limit
     applies to the code alone and the best AUXILIARY_KEYWORD_CANDIDATES
@@ -662,9 +669,14 @@ async def sparse_search(
     # the LIKE implementation as a compatibility fallback for databases that
     # were created before this migration.
     fts_expression = fts_match_expression(terms)
+    # A version number ("0.28.0") is a phrase of its digit tokens to FTS.
+    versions = [f'"{" ".join(re.findall(r"[0-9]+", version))}"' for version in VERSION_NUMBER_PATTERN.findall(query)]
+    if versions:
+        fts_expression = " OR ".join(dict.fromkeys([*versions, *([fts_expression] if fts_expression else [])]))
     if not fts_expression:
         return []
-    overview_filter = "" if include_overview_files else f" AND NOT {overview_file_sql('c')}"
+    overview_filter = "" if include_overview_files else (
+        f" AND NOT {overview_file_sql('c', changelog_allowed=changelog_allowed)}")
     staging_filter, staging_args = ("", []) if not staging_prefix else (" AND c.id NOT LIKE ?", [f"{staging_prefix}%"])
     demoted = auxiliary_path_sql(
         "c", tests=not (plan or {}).get("tests_requested"), docs=not (plan or {}).get("docs_requested"),
@@ -2003,12 +2015,21 @@ def question_wants_tests(query: str) -> bool:
 # "Which version removed app.del?", "What changed in the 0.28.0 release?":
 # release history, which a changelog (History.md, CHANGES.rst) records.
 _HISTORY_VERB = r"(?:remov|add|introduc|deprecat|chang|drop|replac|renam|fix)\w*"
+# Passive "when was X removed?" is about a release; "when does X change"
+# is not, so the passive form only, without "change"/"fix".
+_HISTORY_PARTICIPLE = r"(?:removed|added|introduced|deprecated|dropped|replaced|renamed)"
 RELEASE_HISTORY_QUESTION_PATTERN = re.compile(
-    rf"\b(?:which|what)\s+(?:version|release)\b[^?]*?\b{_HISTORY_VERB}"
+    rf"\b(?:which|what)\s+(?:[\w.-]+\s+)?(?:version|release)s?\b[^?]*?\b{_HISTORY_VERB}"
     rf"|\b{_HISTORY_VERB}\b[^?]*?\b(?:in|since)\s+(?:the\s+)?(?:version\s+|release\s+)?v?\d+\.\d+"
-    r"|\bv?\d+\.\d+(?:\.\d+)?\s+release\b|\brelease\s+notes?\b",
+    rf"|\bwhen\s+(?:was|were)\b[^?]*?\b{_HISTORY_PARTICIPLE}\b"
+    r"|\bv?\d+\.\d+(?:\.\d+)?\s+release\b|\brelease\s+notes?\b|\bchange-?logs?\b",
     re.IGNORECASE,
 )
+VERSION_NUMBER_PATTERN = re.compile(r"(?<![\w.])v?(\d+\.\d+(?:\.\d+)?)(?![\w.]*\w)")
+
+
+def is_release_history_question(query: str) -> bool:
+    return bool(RELEASE_HISTORY_QUESTION_PATTERN.search(NEGATED_SCOPE_PATTERN.sub(" ", query or "")))
 
 
 def question_wants_docs(query: str) -> bool:
@@ -2052,6 +2073,45 @@ def docs_dominate_keywords(rows: list[Dict]) -> bool:
 # How many times the best code's BM25 strength the best document must reach
 # for the documents to answer the question (``docs_dominate_keywords``).
 DOCS_DOMINANCE = 2.0
+
+_MARKDOWN_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
+_RST_UNDERLINE = re.compile(r"^([=\-~^\"'*+#`:.])\1{2,}\s*$")
+
+
+def document_headings(chunk: Dict) -> list[str]:
+    """Section titles in a documentation chunk: Markdown ``#`` headings and
+    reStructuredText titles (a line underlined with ``===``/``---``)."""
+    lines = str(chunk.get("content") or "").split("\n")
+    headings: list[str] = []
+    in_fence = False
+    for position, line in enumerate(lines):
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        found = _MARKDOWN_HEADING.match(line)
+        if found:
+            headings.append(found.group(1))
+        elif position + 1 < len(lines) and line.strip() and _RST_UNDERLINE.match(lines[position + 1]) \
+                and len(lines[position + 1].strip()) >= len(line.strip()) - 1 and not _RST_UNDERLINE.match(line):
+            headings.append(line.strip())
+    return headings
+
+
+def heading_matches_question(chunk: Dict, terms: list[str]) -> bool:
+    """Whether a documentation section is titled with the question's topic:
+    one of its headings has two or more content words and every one of them
+    is a word of the question ("Custom Type Completion" for "how do I give
+    my custom parameter type tab completion?")."""
+    if not terms or not is_doc_path(str(chunk.get("file_path") or "")):
+        return False
+    for heading in document_headings(chunk):
+        words = [word for word in _name_words(re.sub(r"[{}`:~<>\[\]()]", " ", heading))
+                 if len(word) >= 3 and word not in QUERY_STOPWORDS]
+        if len(words) >= 2 and all(any(_word_matches(word, term) for term in terms) for word in words):
+            return True
+    return False
 
 
 def _path_noise_penalties(query: str, docs_dominant: bool = False) -> list[tuple[re.Pattern, float]]:
@@ -5250,6 +5310,10 @@ async def _retrieve_context(
         search_text = retrieval_query
     include_overview_files = include_overview or question_requests_overview_files(query, requested_paths)
     evidence_plan["overview_files_allowed"] = include_overview_files
+    # A release-history question is answered by the changelog.
+    changelog_allowed = is_release_history_question(query)
+    if changelog_allowed:
+        evidence_plan["changelog_allowed"] = True
     editing_mode = workflow == "editing"
     issue_request = bool(evidence_plan.get("issue_reference"))
     previously_cited = {str(path) for path in (boost_paths or []) if path}
@@ -5386,7 +5450,7 @@ async def _retrieve_context(
         sparse_search(
             store, repo_id, search_text, limit=sparse_limit, plan=evidence_plan,
             include_overview_files=include_overview_files, staging_prefix=staging_prefix,
-            demote_auxiliary=not editing_mode and not issue_request,
+            demote_auxiliary=not editing_mode and not issue_request, changelog_allowed=changelog_allowed,
         )
     )
     plan_hints = evidence_plan.get("path_hints", [])[:8]
@@ -5534,7 +5598,7 @@ async def _retrieve_context(
             path = str(hit.get("file_path") or "")
             if not path or path in semantic_file_ranks:
                 continue
-            if not include_overview_files and is_overview_file(path):
+            if not include_overview_files and is_overview_file(path, changelog_allowed=changelog_allowed):
                 continue
             semantic_file_ranks[path] = rank
             rank += 1
@@ -5562,10 +5626,13 @@ async def _retrieve_context(
     # that provide a compatibility/mock store and makes the citation contract
     # explicit at the final evidence boundary.
     if not include_overview_files:
-        dense_chunks = [chunk for chunk in dense_chunks if not is_overview_file(str(chunk.get("file_path", "")))]
-        file_semantic_chunks = [chunk for chunk in file_semantic_chunks if not is_overview_file(str(chunk.get("file_path", "")))]
-        sparse_chunks = [chunk for chunk in sparse_chunks if not is_overview_file(str(chunk.get("file_path", "")))]
-        plan_results = [chunk for chunk in plan_results if not is_overview_file(str(chunk.get("file_path", "")))]
+        def kept(chunk: Dict) -> bool:
+            return not is_overview_file(str(chunk.get("file_path", "")), changelog_allowed=changelog_allowed)
+
+        dense_chunks = [chunk for chunk in dense_chunks if kept(chunk)]
+        file_semantic_chunks = [chunk for chunk in file_semantic_chunks if kept(chunk)]
+        sparse_chunks = [chunk for chunk in sparse_chunks if kept(chunk)]
+        plan_results = [chunk for chunk in plan_results if kept(chunk)]
 
     # Path-hint SQL uses a LIKE pattern for portability. Confirm every hint on
     # path-token boundaries before it can become a citation, so ``api`` never
@@ -5596,8 +5663,16 @@ async def _retrieve_context(
     # A question about tests is answered by tests, however the docs match.
     noise_penalties = _path_noise_penalties(query, docs_dominant=not editing_mode and not wants_tests
                                             and docs_dominate_keywords(sparse_chunks))
+    # A documentation section titled with the question's topic competes with
+    # the code instead of being demoted as restated vocabulary.
+    titled_docs = set() if editing_mode or wants_tests else {
+        str(chunk.get("id")) for chunk in [*sparse_chunks, *dense_chunks]
+        if heading_matches_question(chunk, question_terms)
+    }
 
     def demoted(chunk_or_path) -> bool:
+        if not isinstance(chunk_or_path, str) and str(chunk_or_path.get("id")) in titled_docs:
+            return False
         path = chunk_or_path if isinstance(chunk_or_path, str) else str(chunk_or_path.get("file_path") or "")
         lowered = path.lower()
         return any(pattern.search(lowered) for pattern, _ in noise_penalties)
@@ -5759,7 +5834,7 @@ async def _retrieve_context(
         ):
             scores[chunk_id] = scores.get(chunk_id, 0.0) + PATH_HINT_BOOST
         for pattern, penalty in noise_penalties:
-            if pattern.search(lowered_path):
+            if pattern.search(lowered_path) and chunk_id not in titled_docs:
                 scores[chunk_id] = scores.get(chunk_id, 0.0) - penalty
                 break
         if path in previously_cited:
@@ -5830,7 +5905,7 @@ async def _retrieve_context(
     if not include_overview_files:
         ranked_chunks = [
             chunk for chunk in ranked_chunks
-            if not is_overview_file(str(chunk.get("file_path", "")))
+            if not is_overview_file(str(chunk.get("file_path", "")), changelog_allowed=changelog_allowed)
         ]
     # "Library code (not tests or docs)": an explicit exclusion removes that
     # evidence outright whenever anything else matched.

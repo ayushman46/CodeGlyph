@@ -1954,7 +1954,8 @@ async def answer_events(store, repo: dict, req, user_id: str, *, stream: bool,
         # Final citation boundary: orientation files only for explicit
         # documentation or repository-overview requests.
         if not evidence_plan.get("overview_files_allowed"):
-            chunks = [chunk for chunk in chunks if not is_overview_file(str(chunk.get("file_path", "")))]
+            chunks = [chunk for chunk in chunks if not is_overview_file(
+                str(chunk.get("file_path", "")), changelog_allowed=bool(evidence_plan.get("changelog_allowed")))]
         if impact_task is not None:
             try:
                 impact_chunks = await impact_task
