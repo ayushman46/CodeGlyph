@@ -702,10 +702,63 @@ def invalidate(repo_id: str) -> None:
         _INDEX_CACHE.pop(key, None)
 
 
+# A manifest in one of these folders describes a subproject (an example
+# application, a test fixture, the docs build), not the repository's code.
+_SUBPROJECT_DIR = re.compile(r"(?:^|/)(?:examples?|tests?|docs?|benchmarks?|fixtures?)/")
+
+
+def is_subproject_manifest(path: str) -> bool:
+    return bool(_SUBPROJECT_DIR.search(str(path or "")))
+
+
 def _manifest_rank(path: str) -> tuple:
     depth = path.count("/")
-    noisy = bool(re.search(r"(?:^|/)(?:examples?|tests?|docs?|benchmarks?|fixtures?)/", path))
+    noisy = is_subproject_manifest(path)
     return noisy, depth, posixpath.basename(path) != "package.json" and posixpath.basename(path) != "pyproject.toml", path
+
+
+_PROJECT_TABLES = {"pyproject.toml": ("project", "tool.poetry"), "setup.cfg": ("metadata",)}
+
+
+def _manifest_project_name(path: str, text: str) -> tuple[str, str] | None:
+    """``(ecosystem, name)`` the manifest publishes this project as, or None."""
+    name = posixpath.basename(path)
+    if name == "package.json":
+        try:
+            value = json.loads(text).get("name")
+        except (ValueError, AttributeError):
+            return None
+        return ("npm", value) if isinstance(value, str) and value else None
+    tables, table = _PROJECT_TABLES.get(name, ()), ""
+    for line in str(text or "").split("\n"):
+        header = _TOML_TABLE.match(line)
+        if header:
+            table = header.group(1).strip()
+            continue
+        entry = _TOML_KEY_VALUE.match(line) if table in tables else None
+        if entry and entry.group(1) == "name":
+            value = entry.group(2).split("#", 1)[0].strip().strip("\"'").strip()
+            return ("python", value) if re.fullmatch(r"[A-Za-z0-9][\w.-]*", value) else None
+    return None
+
+
+async def _own_python_packages(store, repo_id: str, stage_sql: str, stage_args: list) -> set[str]:
+    """Top-level Python packages of the repository: ``src/<pkg>/__init__.py``
+    and ``<pkg>/__init__.py`` at the root."""
+    rows = await store.fetch_all(
+        "SELECT DISTINCT file_path FROM chunks WHERE repo_id = ? AND ("
+        "(file_path GLOB '*/__init__.py' AND file_path NOT GLOB '*/*/__init__.py') OR "
+        "(file_path GLOB 'src/*/__init__.py' AND file_path NOT GLOB 'src/*/*/__init__.py'))"
+        f"{stage_sql} LIMIT 50",
+        [repo_id, *stage_args],
+    )
+    names = set()
+    for row in rows or []:
+        parts = str(row.get("file_path") or "").split("/")
+        package = parts[-2] if len(parts) >= 2 else ""
+        if package.isidentifier() and not is_subproject_manifest(package + "/"):
+            names.add(package)
+    return names
 
 
 async def dependency_index(store, repo_id: str, *, staging_prefix: str | None = None) -> dict:
@@ -714,9 +767,13 @@ async def dependency_index(store, repo_id: str, *, staging_prefix: str | None = 
     Returns ``{"manifests": [paths], "npm": {name: [dependency]},
     "python": {import name (lowercase): [dependency]}, "local": {name:
     [dependency]}}``. ``local`` holds npm entries whose version is a
-    ``workspace:``/``file:``/``link:``/``portal:`` reference: packages of this
-    repository, never external code. Cached for two minutes per repository
-    (indexing invalidates it).
+    ``workspace:``/``file:``/``link:``/``portal:`` reference, or that name
+    one of the repository's own packages: packages of this repository, never
+    external code. ``own`` lists those own package names (a top-level Python
+    package folder, the name a root or non-subproject manifest publishes),
+    which are never external: an example's manifest that depends on
+    ``flask`` does not make the Flask repository's ``flask`` a download.
+    Cached for two minutes per repository (indexing invalidates it).
     """
     key = (repo_id, staging_prefix or "")
     cached = _INDEX_CACHE.get(key)
@@ -738,23 +795,40 @@ async def dependency_index(store, repo_id: str, *, staging_prefix: str | None = 
         key=_manifest_rank,
     )[:MAX_MANIFESTS]
     index: dict = {"manifests": manifests, "npm": {}, "python": {}, "local": {}}
+    try:
+        own = {("python", name) for name in await _own_python_packages(store, repo_id, stage_sql, stage_args)}
+    except Exception as error:
+        logger.debug("Package folders unavailable (%s)", type(error).__name__)
+        own = set()
     if manifests:
         from retrieval.code_search import indexed_file_lines
 
         files = await indexed_file_lines(store, repo_id, manifests, staging_prefix=staging_prefix)
+        texts = {}
         for path in manifests:
             lines = files.get(path) or {}
-            if not lines:
-                continue
-            text = "\n".join(lines.get(number, "") for number in range(1, max(lines) + 1))
+            if lines:
+                texts[path] = "\n".join(lines.get(number, "") for number in range(1, max(lines) + 1))
+        for path, text in texts.items():
+            published = _manifest_project_name(path, text) if not is_subproject_manifest(path) else None
+            if published and published[0] == "npm":
+                own.add(published)
+            elif published:
+                own.update(("python", name) for name in python_import_names(published[1]))
+        own_npm = {name for ecosystem, name in own if ecosystem == "npm"}
+        own_python = {name.lower() for ecosystem, name in own if ecosystem == "python"}
+        for path, text in texts.items():
             for dependency in parse_manifest(path, text):
-                if dependency["ecosystem"] == "npm" and is_local_version(dependency.get("version")):
+                if dependency["ecosystem"] == "npm" and (
+                        is_local_version(dependency.get("version")) or dependency["name"] in own_npm):
                     index["local"].setdefault(dependency["name"], []).append(dependency)
                 elif dependency["ecosystem"] == "npm":
                     index["npm"].setdefault(dependency["name"], []).append(dependency)
                 else:
                     for name in python_import_names(dependency["name"]):
-                        index["python"].setdefault(name.lower(), []).append(dependency)
+                        if name.lower() not in own_python:
+                            index["python"].setdefault(name.lower(), []).append(dependency)
+    index["own"] = sorted({name for _, name in own})
     _INDEX_CACHE[key] = (now, index)
     if len(_INDEX_CACHE) > 256:
         oldest = min(_INDEX_CACHE, key=lambda item: _INDEX_CACHE[item][0])
@@ -771,11 +845,18 @@ def is_local_version(version: str | None) -> bool:
 
 
 def declared_package(index: dict, ecosystem: str, name: str, near_path: str | None = None) -> dict | None:
-    """The manifest entry declaring ``name``: the manifest nearest ``near_path`` first, then the root."""
+    """The manifest entry declaring ``name``: the manifest nearest ``near_path`` first, then the root.
+
+    For a file (``near_path``), a subproject's manifest (examples/celery/
+    pyproject.toml) counts only for files inside that subproject."""
     entries = (index.get(ecosystem) or {}).get(name if ecosystem == "npm" else str(name).lower()) or []
+    directory = posixpath.dirname(near_path or "")
+    if near_path:
+        entries = [entry for entry in entries if not is_subproject_manifest(entry["manifest_path"])
+                   or directory.startswith(posixpath.dirname(entry["manifest_path"]) + "/")
+                   or directory == posixpath.dirname(entry["manifest_path"])]
     if not entries:
         return None
-    directory = posixpath.dirname(near_path or "")
 
     def distance(entry: dict) -> tuple:
         manifest_dir = posixpath.dirname(entry["manifest_path"])
@@ -1042,7 +1123,7 @@ async def packages_for_paths(store, repo_id: str, paths: list[str], *, index: di
             # own package ``flask``) is not the package it is named like.
             candidates = [candidate for candidate in candidates if candidate != folder]
         for candidate in candidates:
-            dependency = match_package_name(index, candidate, exact_case=True)
+            dependency = match_package_name(index, candidate, near_path=path, exact_case=True)
             if dependency:
                 found[path] = {"dependency": dependency, "matched": "name", "imported_as": None, "site": None}
                 break

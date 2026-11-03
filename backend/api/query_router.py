@@ -1393,6 +1393,12 @@ async def validate_answer_references(
     pending = [(item, reference) for item, reference in zip(results, references) if item["reason"] == "not_in_index"]
     if pending:
         await _resolve_import_paths(store, repo_id, pending, {k: v for k, v in import_paths.items() if v}, intervals)
+    # `flask.json` in a Flask checkout is the module src/flask/json/__init__.py.
+    dotted = [(item, reference["path"]) for item, reference in zip(results, references)
+              if item["reason"] == "not_in_index" and reference["start"] is None
+              and _DOTTED_MODULE.match(reference["path"])]
+    if dotted and repo_id:
+        await _resolve_own_modules(store, repo_id, dotted, staging_prefix=staging_prefix)
     # `express.json` is the member `json` of the module the evidence shows
     # as express (lib/express.js exports it) or of a name the evidence code
     # uses as ``express.json``: a name, not a file, so it is not checked as one.
@@ -1421,6 +1427,33 @@ async def validate_answer_references(
 
 
 _DOTTED_MEMBER = re.compile(r"^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$")
+_DOTTED_MODULE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$")
+
+
+async def _resolve_own_modules(store, repo_id: str, items: list[tuple[dict, str]], *,
+                               staging_prefix: str | None = None) -> None:
+    """A dotted name whose first part is one of the repository's own Python
+    packages (``flask.json``) names that module's file when the index has
+    it (src/flask/json/__init__.py or src/flask/json.py); otherwise it
+    stays unverified. Never raises."""
+    try:
+        own = set((await provenance.dependency_index(store, repo_id, staging_prefix=staging_prefix)).get("own") or [])
+    except Exception as error:
+        logger.debug("Own packages unavailable (%s)", type(error).__name__)
+        return
+    wanted: dict[int, list[str]] = {}
+    for position, (_, name) in enumerate(items):
+        parts = name.split(".")
+        if parts[0] in own:
+            module = "/".join(parts)
+            wanted[position] = [f"{root}{module}{suffix}" for root in ("src/", "") for suffix in (".py", "/__init__.py")]
+    if not wanted:
+        return
+    indexed = await _indexed_paths_for(store, repo_id, [path for paths in wanted.values() for path in paths])
+    for position, paths in wanted.items():
+        found = next((path for path in paths if path in ((indexed or {}).get(path) or [])), None)
+        if found:
+            items[position][0].update({"file_path": found, "valid": True, "reason": None})
 
 
 _STRING_LITERAL = re.compile(r"""(['"`])(?:\\.|(?!\1).)*\1""")
@@ -1450,6 +1483,12 @@ def is_member_reference(path: str, evidence_chunks: list[dict]) -> bool:
         return False
     stem, member = (re.escape(part) for part in match.groups())
     used = re.compile(rf"(?<![\w$./'\"`]){stem}\s*\.\s*{member}(?![\w$'\"`/.-])")
+    # ``current_app.json.*``: a chain on a name the evidence binds (imports
+    # or declares) and whose code uses ``current_app.json.<member>``.
+    chained = re.compile(rf"(?<![\w$./'\"`]){stem}\s*\.\s*{member}\s*\.\s*[A-Za-z_$]")
+    declared = re.compile(
+        rf"^\s*(?:(?:export\s+)?(?:async\s+)?(?:def|class|function\*?|const|let|var)\s+{stem}\b|{stem}\s*(?::[^=\n]+)?=(?!=))",
+        re.MULTILINE)
     exported = re.compile(
         rf"^\s*(?:(?:module\.)?exports\.{member}\s*=(?!=)|export\s+(?:default\s+)?(?:async\s+)?"
         rf"(?:function\*?|class|const|let|var)\s+{member}\b|(?:async\s+)?def\s+{member}\b|class\s+{member}\b|"
@@ -1460,12 +1499,28 @@ def is_member_reference(path: str, evidence_chunks: list[dict]) -> bool:
         content = str(chunk.get("content") or "")
         # Code only: "# proxies configured in setup.cfg" or a string that
         # mentions ``config.json`` is prose about a file, not a member.
-        if used.search(_code_text(content)):
+        code = _code_text(content)
+        if used.search(code):
+            return True
+        if chained.search(code) and any(
+                str(other.get("file_path") or "") == str(chunk.get("file_path") or "")
+                and _binds(other, match.group(1), declared) for other in evidence_chunks if not other.get("_synthetic")):
             return True
         name = str(chunk.get("file_path") or "").rsplit("/", 1)[-1]
         if name.rsplit(".", 1)[0] == match.group(1) and exported.search(content):
             return True
     return False
+
+
+def _binds(chunk: dict, name: str, declared: re.Pattern[str]) -> bool:
+    """Whether ``chunk`` imports ``name`` or declares it in code."""
+    content = str(chunk.get("content") or "")
+    if declared.search(_code_text(content)):
+        return True
+    path = str(chunk.get("file_path") or "")
+    numbered = list(enumerate(content.split("\n"), int(chunk.get("start_line") or 1)))
+    return any(local == name for statement in provenance.import_statements(path, numbered)
+               for local, _ in statement["bindings"])
 
 
 _ANSWER_NAME = re.compile(r"`([A-Za-z_$][\w$]*)(?:\(\))?`|(?<![\w$./`-])([A-Z][\w$]*[a-z][\w$]*)(?![\w$/.`])")

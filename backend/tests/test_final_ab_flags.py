@@ -10,12 +10,27 @@ Q5, httpx Q6), the files the real repositories' import lines (trimmed).
   without the extension (a TypeScript ``.js`` specifier names the ``.ts``
   file), and a dotted module name (``flask.globals``) holds when an import
   resolves to that module. A module the file does not import stays flagged.
+* A repository is never an external dependency of itself: its own
+  top-level packages (``src/flask/``, ``httpx/__init__.py``, the root
+  manifest's name) are local, so ``flask`` declared by an example's
+  manifest (examples/celery/pyproject.toml) is not "the external package
+  flask". An example's, test's or docs' manifest only labels files inside
+  that subproject. ``flask.json`` written in an answer is the module
+  src/flask/json/__init__.py.
+* ``current_app.json.*`` is a member chain, not a path: its first part is
+  bound in the evidence (``from ..globals import current_app``) and the
+  evidence code uses ``current_app.json.``. An invented path whose first
+  part is not used that way stays flagged.
 
 Database tests use a temporary embedded libSQL file seeded through the real
 chunker (see test_import_following.py). No network.
 """
 
+import unittest
+
 from api.answer_trust import find_unverified_identifiers
+from api.query_router import is_member_reference, validate_answer_references
+from retrieval import provenance
 from test_import_following import ImportFollowingStoreCase
 
 
@@ -191,3 +206,60 @@ class RelativeImportClaimTests(ImportFollowingStoreCase):
         self.assertEqual(await self.flags(HTTPX, ("httpx/_api.py",), HTTPX_CLAIM.replace("._config", "._settings")),
                          [("._settings", "httpx/_api.py")])
 
+
+class OwnPackageTests(ImportFollowingStoreCase):
+    async def test_the_repository_is_not_an_external_dependency_of_itself(self):
+        repo_id = await self.add_repo(FLASK)
+        index = await provenance.dependency_index(self.store, repo_id)
+        self.assertIn("flask", index["own"])
+        self.assertIsNone(provenance.match_package_name(index, "flask", exact_case=True))
+        # A real third-party package of the example is still declared there.
+        self.assertEqual(provenance.declared_package(index, "python", "celery", "examples/celery/src/task_app/x.py")
+                         ["manifest_path"], "examples/celery/pyproject.toml")
+
+    async def test_an_example_manifest_does_not_label_the_main_source_tree(self):
+        repo_id = await self.add_repo(FLASK)
+        found, _ = await provenance.packages_for_paths(
+            self.store, repo_id, ["src/flask/celery.py", "examples/celery/src/task_app/celery.py"])
+        self.assertNotIn("src/flask/celery.py", found)
+        self.assertEqual(found["examples/celery/src/task_app/celery.py"]["dependency"]["manifest_path"],
+                         "examples/celery/pyproject.toml")
+
+    async def test_flask_answer_has_no_unverified_references(self):
+        repo_id = await self.add_repo(FLASK)
+        evidence = _evidence(FLASK, "src/flask/json/__init__.py", "src/flask/globals.py", "src/flask/json/provider.py")
+        _, references = await validate_answer_references(self.store, repo_id, FLASK_ANSWER, evidence)
+        self.assertEqual([(item["text"], item["reason"]) for item in references if not item["valid"]], [])
+        module = [item for item in references if item["text"] == "flask.json"]
+        self.assertEqual(module[0]["file_path"], "src/flask/json/__init__.py")
+        self.assertNotIn("package", module[0])
+
+    async def test_invented_paths_stay_flagged_without_a_package_label(self):
+        repo_id = await self.add_repo(FLASK)
+        evidence = _evidence(FLASK, "src/flask/json/__init__.py", "src/flask/globals.py")
+        answer = ("See `flask.yaml`, `settings.json`, `current_app.settings.json` and "
+                  "`src/flask/json/settings.py` for the configuration.")
+        _, references = await validate_answer_references(self.store, repo_id, answer, evidence)
+        flagged = {item["text"]: item for item in references if not item["valid"]}
+        self.assertEqual(set(flagged), {"flask.yaml", "settings.json", "current_app.settings.json",
+                                        "src/flask/json/settings.py"})
+        self.assertTrue(all(item["reason"] == "not_in_index" and "package" not in item for item in flagged.values()))
+
+
+class MemberChainTests(unittest.TestCase):
+    def test_a_chain_on_a_name_bound_in_the_evidence_is_a_member(self):
+        evidence = _evidence(FLASK, "src/flask/json/__init__.py")
+        self.assertTrue(is_member_reference("current_app.json", evidence))
+
+    def test_a_chain_on_an_unbound_or_unused_name_stays_a_path(self):
+        evidence = _evidence(FLASK, "src/flask/json/__init__.py")
+        # ``app.json.dumps()`` is only written in a docstring; ``app`` is not bound.
+        self.assertFalse(is_member_reference("app.json", evidence))
+        # Bound, but the code never uses ``current_app.settings``.
+        self.assertFalse(is_member_reference("current_app.settings", evidence))
+        # ``_json`` is bound, but ``_json.config`` is not used.
+        self.assertFalse(is_member_reference("_json.config", evidence))
+
+
+if __name__ == "__main__":
+    unittest.main()
