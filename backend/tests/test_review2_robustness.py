@@ -261,6 +261,46 @@ class FollowOnlyWhenTheCodeSaysSoTests(ImportFollowingStoreCase):
         self.assertTrue(_covering(chunks, "src/server.ts", _line_of(SERVER, "process.env.PORT")))
 
 
+class GuardSetFindingTests(ImportFollowingStoreCase):
+    """Found by the off-script guard set in retrieval_eval.py ("G" cases)."""
+
+    def test_a_kind_that_names_carry_is_the_head_of_the_group(self):
+        group = retriever.question_name_group("Summarize the error handlers in src/flask/app.py")
+        self.assertEqual(group["heads"], ["handler"])
+        self.assertEqual(retriever.group_match_score("_CollectErrors", group), 0)
+        self.assertTrue(retriever.group_match_score("ErrorHandler", group))
+
+    def test_code_names_in_the_question_are_not_concepts(self):
+        concepts = retriever.question_concepts(
+            "Why does src/flask/app.py have both handle_http_exception and handle_user_exception?")
+        self.assertFalse(retriever.name_matches_concepts("HTTPException", concepts, single_word=False))
+        self.assertTrue(retriever.name_matches_concepts("url_for", retriever.question_concepts("build URLs"),
+                                                        single_word=True))
+
+    def test_a_named_file_as_the_subject_of_an_import_verb(self):
+        outgoing = retriever.is_outgoing_import_question
+        for question in ("Show me the implementations behind what source/index.ts imports.",
+                         "List the files httpx/_api.py depends on.", "Follow src/requests/api.py's imports.",
+                         "Which helpers does src/click/core.py bring in from its utils module?"):
+            self.assertTrue(outgoing(question), question)
+        for question in ("How does src/flask/config.py load configuration from environment variables?",
+                         "Which fields in src/forms/signup.ts require validation?",
+                         "Which modules import httpx/_client.py?"):
+            self.assertFalse(outgoing(question), question)
+
+    async def test_subject_wording_follows_every_import_or_the_module_it_names(self):
+        repo_id = await self.add_repo(CLICK_REPO)
+        followed = lambda chunks: {chunk["file_path"] for chunk in chunks  # noqa: E731
+                                   if chunk.get("_retrieval_methods") == ["imported_definition"]}
+        # "to the code" is a place, not a purpose: nothing narrows the list,
+        # and the module import reaches the name the file uses.
+        chunks = await self.retrieve(repo_id, "Follow src/clk/core.py's imports to the code they point at.")
+        self.assertEqual(followed(chunks), {"src/clk/types.py", "src/clk/utils.py", "src/clk/parser.py"})
+        # "its utils module" names ``.utils``.
+        chunks = await self.retrieve(repo_id, "Which helpers does src/clk/core.py bring in from its utils module?")
+        self.assertEqual(followed(chunks), {"src/clk/utils.py"})
+
+
 class CountTests(unittest.TestCase):
     def test_imports_strings_and_comments_are_not_calls(self):
         """Finding 7."""

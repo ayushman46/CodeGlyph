@@ -2907,16 +2907,22 @@ NARROWED_IMPORTS_PATTERN = re.compile(
 def _narrows_imports(query: str, statements: list[Dict], language: str | None) -> bool:
     """Whether "what does X import <for|to|from|that|which> ..." narrows X's
     imports. "From" narrows only when what follows is one of X's modules
-    (``.exceptions``, ``_client.py``, ``urllib3``), not "from other modules"."""
+    (``.exceptions``, ``_client.py``, ``urllib3``, "its utils module"), not
+    "from other modules"; "to" only as a purpose ("to build URLs")."""
     for match in NARROWED_IMPORTS_PATTERN.finditer(query):
-        if match.group(1).lower() != "from":
+        word = match.group(1).lower()
+        following = query[match.end():]
+        if word == "to" and re.match(r"\s*(?:" + "|".join(_GROUP_DETERMINERS) + r")\b", following, re.IGNORECASE):
+            # "its imports to the code they point at": a place, not a purpose.
+            continue
+        if word != "from":
             return True
-        found = re.match(r"\s*(?:the\s+)?([^\s,;!?]+)", query[match.end():])
+        found = re.match(r"\s*(?:(?:the|its|their|this|that)\s+)?([^\s,;!?]+)", following, re.IGNORECASE)
         token = found.group(1).strip("`'\"").rstrip(".:") if found else ""
         if not token:
             continue
         if FILE_PATH_PATTERN.fullmatch(token) or token.startswith((".", "/", "@")) or any(
-                specifier_named_in_question(f"from {token}", statement["specifier"], language=language)
+                specifier_named_in_question(f"from {following.strip()}", statement["specifier"], language=language)
                 for statement in statements):
             return True
     return False
@@ -2951,8 +2957,23 @@ _DEFAULT_EXPORT_OBJECT = re.compile(
 )
 
 
+# A named file as the subject of an import verb: "what source/index.ts
+# imports", "the files httpx/_api.py depends on", "does lib/express.js pull
+# in", "src/requests/api.py's imports". (As the object, "which modules
+# import X", it is an importer question.)
+# "Load" and "require" also mean loading data and needing something ("does
+# config.py load configuration from ...", "require validation"): only
+# without an object of their own.
+FILE_SUBJECT_IMPORT_PATTERN = re.compile(
+    r"(?<![\w./-])(?:[\w.-]+/)*[\w-]+\.[A-Za-z]{1,5}`?(?:'s)?\s+(?:[a-z]+\s+)?"
+    r"(?:(?:imports?|re-?exports?|depends?\s+on|rel(?:y|ies)\s+on|pulls?\s+in|brings?\s+in)\b"
+    r"|(?:loads?|requires?)(?=\s*(?:[?.,;:!]|$|\b(?:and|or|from|which|that)\b)))",
+    re.IGNORECASE,
+)
+
+
 def is_outgoing_import_question(query: str) -> bool:
-    return bool(OUTGOING_IMPORT_QUESTION_PATTERN.search(query))
+    return bool(OUTGOING_IMPORT_QUESTION_PATTERN.search(query) or FILE_SUBJECT_IMPORT_PATTERN.search(query))
 
 
 def concept_words(query: str) -> list[str]:
@@ -3197,7 +3218,11 @@ def specifier_named_in_question(query: str, specifier: str, *, language: str | N
         if len(token.lstrip("./@")) < 3 or FILE_PATH_PATTERN.fullmatch(token):
             continue
         token_bare = re.sub(r"\.(?:[cm]?[jt]sx?|py|pyi)$", "", token)
-        same = token_bare in {lowered, bare} or bare.startswith(token_bare + "/") or (
+        # A plain word that is one of the module path's names ("utils" for
+        # ``.utils`` or ``../utils/merge.js``), still only with the
+        # from/import/module wording below.
+        segment = not re.search(r"[-/.@]", token) and token_bare in re.split(r"[/.]+", bare.lstrip("./"))
+        same = segment or token_bare in {lowered, bare} or bare.startswith(token_bare + "/") or (
             language == "python" and not token_bare.startswith(".") and lowered.startswith(token_bare + ".")
         ) or (language == "python" and token_bare.startswith(".") and lowered.startswith(token_bare + "."))
         if not same:
@@ -3542,8 +3567,11 @@ async def import_following_evidence(
     # "What does A import from B?" names both files; only A's imports are followed.
     imported_by_named = {str(edge.get("target_file")) for source in paths for edge in edges.get(source, [])}
     sources = [path for path in paths if path not in imported_by_named] or paths[:1]
+    # "What does X import?" asks for the whole list; "X imports ..." /
+    # "what X depends on" asks for it unless the question names what.
     file_imports_question = bool(FILE_IMPORTS_QUESTION_PATTERN.search(query))
-    whole_file = False
+    subject_question = bool(FILE_SUBJECT_IMPORT_PATTERN.search(query))
+    whole_file = listed = False
     exports_first = bool(EXPORT_QUESTION_PATTERN.search(query))
 
     plan: list[dict] = []
@@ -3558,8 +3586,9 @@ async def import_following_evidence(
         language = provenance.language_of(path)
         # "What does X import from other modules?" is the whole list; "...
         # from .exceptions?" (a module of the file) narrows it.
-        whole_file = whole_file or file_imports_question and (
-            not _narrows_imports(query, statements, language) or bool(_ALL_LOCAL_IMPORTS.search(query)))
+        unnarrowed = not _narrows_imports(query, statements, language) or bool(_ALL_LOCAL_IMPORTS.search(query))
+        whole_file = whole_file or file_imports_question and unnarrowed
+        listed = listed or whole_file or subject_question and unnarrowed
         file_edges = edges.get(path, [])
         bindings: dict[str, tuple[Dict, str]] = {}
         named_module = False
@@ -3612,10 +3641,10 @@ async def import_following_evidence(
                     how, name = "member", member
                 python_module = bool(target) and target.endswith((".py", ".pyi")) and (
                     imported != "*" or statement["text"].startswith("import "))
-                if how == "module" and not member and local and priority < 2 and python_module:
+                if how == "module" and not member and local and python_module:
                     # ``from . import types`` / ``import click.types as t``:
                     # the module's names this file uses (``types.ParamType``).
-                    how, wide = "module_members", True
+                    how, wide = "module_members", wide or priority < 2
                 elif how == "module" and not member and imported == "*":
                     how = "star"
                 if target and (name or how in {"default", "star", "module_members"}):
@@ -3685,12 +3714,18 @@ async def import_following_evidence(
                     want(1, statement, imported, member)
         # 3. "What does X load?", or an entry file that is mostly imports:
         # everything it imports, unless the question named the module.
-        if (whole_file or _is_thin_entry(lines, statements)) and not named_module:
+        if (listed or _is_thin_entry(lines, statements)) and not named_module:
             for statement in statements:
-                # "What does index.ts export?": its re-exports first.
+                # "What does index.ts export?": its re-exports first. Imports
+                # of named values come before a whole module (``from . import
+                # utils``) and type-only imports, which name no runtime code.
                 rank = 0 if exports_first and statement["reexport"] else 1 if exports_first else 0
+                indirect = bool(re.match(r"(?:import|export)\s+type\b", statement["text"])) or bool(
+                    statement["kind"] == "local" and statement["bindings"]
+                    and _binding_targets(statement, statement["bindings"][0][1], statement["targets"])[1] == "module")
+                rank = rank * 2 + int(indirect)
                 if statement["bindings"]:
-                    want(2, statement, statement["bindings"][0][1], rank=rank)
+                    want(2, statement, statement["bindings"][0][1], rank=rank, local=statement["bindings"][0][0])
                 else:
                     want(2, statement, "default", rank=rank)
     # "Error classes": ``KyError`` (an error) rather than ``BeforeErrorHook``
@@ -3872,8 +3907,11 @@ def _expand_module_members(chosen: list[dict], files: dict[str, dict[int, str]],
             members = [member for member in members if _type_like(member)]
         order = {member: position for position, member in enumerate(members)}
         members.sort(key=lambda member: (member not in tokens, -group_match_score(member, group), order[member]))
+        # The whole-file list ("what does X import?") shows one name per
+        # import, a module import included; asked-about modules show more.
+        limit = MULTI_NAME_DEFINITION_SECTIONS if item.get("wide") else 1
         expanded.extend({**item, "name": member, "how": "member", "via_module": item["local"]}
-                        for member in members[:MULTI_NAME_DEFINITION_SECTIONS])
+                        for member in members[:limit])
     return expanded
 
 
