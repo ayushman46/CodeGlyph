@@ -415,6 +415,33 @@ class CountAndImportClaimTests(ImportFollowingStoreCase):
         self.assertEqual(await find_unverified_identifiers(self.store, repo_id, answer, evidence), [])
 
 
+class WholeAppRankingTests(unittest.TestCase):
+    TYPES = ("class Choice(ParamType):\n    name = 'choice'\n\n    def convert(self, value):\n        return value\n\n"
+             "    def shell_complete(\n        self, ctx, param, incomplete\n    ):\n        return []\n\n\n"
+             "class _OptionParser:\n    def _match_long_opt(self, opt):\n        return opt\n")
+
+    def test_a_method_of_the_named_class_carrying_another_question_word_holds_both(self):
+        found = retriever.callable_term_names(
+            self.TYPES, ["tests", "cover", "tab", "completion", "choice", "values", "logic"], path="src/click/types.py")
+        self.assertEqual(found, {"choice": {"Choice.shell_complete"}, "completion": {"Choice.shell_complete"}})
+
+    def test_one_word_of_a_compound_class_name_does_not_name_the_class(self):
+        found = retriever.callable_term_names(self.TYPES, ["help", "wrap", "long", "option"], path="src/click/parser.py")
+        self.assertNotIn("_OptionParser._match_long_opt", {name for names in found.values() for name in names})
+
+    def test_a_word_only_documentation_uses_marks_its_sections(self):
+        rows = [
+            {"id": "code", "file_path": "src/requests/adapters.py", "content": "DEFAULT_RETRIES = 0\nmax_retries = 0"},
+            {"id": "doc", "file_path": "docs/user/advanced.rst",
+             "content": "Example: Automatic Retries\n--------------------------\nretries = Retry(backoff_factor=0.1)"},
+            {"id": "other", "file_path": "docs/user/quickstart.rst", "content": "Make a request with retries."},
+        ]
+        self.assertEqual(retriever.docs_only_term_sections(rows, ["retries", "backoff"]), {"doc"})
+        # A word the code uses too is not the documentation's.
+        rows[0]["content"] += "\nbackoff = 1"
+        self.assertEqual(retriever.docs_only_term_sections(rows, ["retries", "backoff"]), set())
+
+
 class DocstringQuoteStyleTests(unittest.TestCase):
     BEFORE = 'def to_native_string(string, encoding="ascii"):\n    return string\n'
 

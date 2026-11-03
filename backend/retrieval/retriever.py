@@ -1029,10 +1029,27 @@ def callable_term_names(content: str, terms: list[str], conventions: frozenset[s
     found: dict[str, set[str]] = {}
     if not wanted:
         return found
+    # A method of a class the question names, whose own name carries another
+    # question word (``Choice.shell_complete`` for "completion of Choice
+    # values"), holds both words as one qualified name. The method's word may
+    # be the verb of the question's noun ("complete" for "completion").
+    nouns = {_noun_stem(term): term for term in terms if len(term) >= 3 and _noun_stem(term)}
+    owner: tuple[str, int, list[str]] | None = None
     for line in str(content or "").split("\n"):
+        stripped = line.lstrip()
+        indent = len(line) - len(stripped)
+        if owner and stripped and indent <= owner[1]:
+            owner = None
+        declaration = line_declaration(line, path=path)
+        if declaration and declaration[1] == "class":
+            # The question names the class itself ("Choice"), not one word of it.
+            class_words = _name_words(declaration[0])
+            class_terms = [wanted[provenance.word_stem(class_words[0])]] if (
+                len(class_words) == 1 and provenance.word_stem(class_words[0]) in wanted) else []
+            owner = (declaration[0], indent, class_terms)
+            continue
         if "(" not in line:
             continue
-        declaration = line_declaration(line, path=path)
         if not declaration or declaration[1] not in _CALLABLE_KINDS:
             continue
         words = _name_words(declaration[0])
@@ -1042,7 +1059,22 @@ def callable_term_names(content: str, terms: list[str], conventions: frozenset[s
             term = wanted.get(provenance.word_stem(word))
             if term:
                 found.setdefault(term, set()).add(declaration[0])
+        if owner and owner[2] and indent > owner[1]:
+            own = {wanted.get(provenance.word_stem(word)) or nouns.get(provenance.word_stem(word)) for word in words} - {None}
+            if own - set(owner[2]):
+                qualified = f"{owner[0]}.{declaration[0]}"
+                for term in {*own, *owner[2]}:
+                    found.setdefault(term, set()).add(qualified)
     return found
+
+
+def _noun_stem(term: str) -> str | None:
+    """The verb stem of a noun made with -ion ("completion" -> "complet",
+    the stem of "complete"), or None."""
+    from retrieval import provenance
+
+    match = re.match(r"^([a-z]{4,})ions?$", term.lower())
+    return provenance.word_stem(match.group(1) + "e") if match else None
 
 
 # Words that open accessor, predicate and dispatcher names in every
@@ -2101,6 +2133,31 @@ def document_headings(chunk: Dict) -> list[str]:
                 and len(lines[position + 1].strip()) >= len(line.strip()) - 1 and not _RST_UNDERLINE.match(line):
             headings.append(line.strip())
     return headings
+
+
+DOCS_ONLY_TERM_SECTIONS = 2
+
+
+def docs_only_term_sections(rows: list[Dict], terms: list[str]) -> set[str]:
+    """Ids of the documentation sections that hold a question word no code
+    or test among the keyword candidates uses ("backoff" for "how do I turn
+    on retries with backoff?": only docs/user/advanced.rst's Automatic
+    Retries section has it), when at most DOCS_ONLY_TERM_SECTIONS do: the
+    word is the documentation's, so those sections are where it is answered."""
+    found: set[str] = set()
+    for term in terms:
+        if len(term) < 4:
+            continue
+        pattern = _term_regex(term)
+        docs = [row for row in rows if is_doc_path(str(row.get("file_path") or ""))
+                and pattern.search(str(row.get("content") or "").lower())]
+        if not docs or len(docs) > DOCS_ONLY_TERM_SECTIONS:
+            continue
+        if any(pattern.search(str(row.get("content") or "").lower()) for row in rows
+               if not is_doc_path(str(row.get("file_path") or ""))):
+            continue
+        found.update(str(row.get("id")) for row in docs)
+    return found
 
 
 def heading_matches_question(chunk: Dict, terms: list[str]) -> bool:
@@ -6078,7 +6135,7 @@ async def _retrieve_context(
     titled_docs = set() if editing_mode or wants_tests else {
         str(chunk.get("id")) for chunk in [*sparse_chunks, *dense_chunks]
         if heading_matches_question(chunk, question_terms)
-    }
+    } | docs_only_term_sections(sparse_chunks, question_terms)
 
     def demoted(chunk_or_path) -> bool:
         if not isinstance(chunk_or_path, str) and str(chunk_or_path.get("id")) in titled_docs:
