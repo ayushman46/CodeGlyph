@@ -1392,6 +1392,14 @@ async def validate_answer_references(
     pending = [(item, reference) for item, reference in zip(results, references) if item["reason"] == "not_in_index"]
     if pending:
         await _resolve_import_paths(store, repo_id, pending, {k: v for k, v in import_paths.items() if v}, intervals)
+    # `express.json` is the member `json` of the module the evidence shows
+    # as express (lib/express.js exports it) or of a name the evidence code
+    # uses as ``express.json``: a name, not a file, so it is not checked as one.
+    members = [index for index, (item, reference) in enumerate(zip(results, references))
+               if item["reason"] == "not_in_index" and reference["start"] is None
+               and is_member_reference(reference["path"], evidence_chunks)]
+    if members:
+        results = [item for index, item in enumerate(results) if index not in set(members)]
     missing = [item for item in results if item["reason"] == "not_in_index"]
     for item in missing:
         # "`lib/router/index.js` is not in this repository": the answer itself
@@ -1409,6 +1417,36 @@ async def validate_answer_references(
         pieces.append(answer[cursor:])
         answer = "".join(pieces)
     return answer, results
+
+
+_DOTTED_MEMBER = re.compile(r"^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$")
+
+
+def is_member_reference(path: str, evidence_chunks: list[dict]) -> bool:
+    """Whether a bare ``name.member`` the answer wrote (`express.json`) is a
+    member of code in the evidence rather than a file: the evidence code uses
+    ``name.member`` (outside a string), or a shown file named ``name``
+    (lib/express.js) exports or declares ``member``. A dotted name the
+    evidence never shows that way (an invented ``settings.json``) stays a path."""
+    match = _DOTTED_MEMBER.match(str(path or ""))
+    if not match:
+        return False
+    stem, member = (re.escape(part) for part in match.groups())
+    used = re.compile(rf"(?<![\w$./'\"`]){stem}\s*\.\s*{member}(?![\w$'\"`/.-])")
+    exported = re.compile(
+        rf"^\s*(?:(?:module\.)?exports\.{member}\s*=(?!=)|export\s+(?:default\s+)?(?:async\s+)?"
+        rf"(?:function\*?|class|const|let|var)\s+{member}\b|(?:async\s+)?def\s+{member}\b|class\s+{member}\b|"
+        rf"{member}\s*=(?!=))", re.MULTILINE)
+    for chunk in evidence_chunks:
+        if chunk.get("_synthetic"):
+            continue
+        content = str(chunk.get("content") or "")
+        if used.search(content):
+            return True
+        name = str(chunk.get("file_path") or "").rsplit("/", 1)[-1]
+        if name.rsplit(".", 1)[0] == match.group(1) and exported.search(content):
+            return True
+    return False
 
 
 _ANSWER_NAME = re.compile(r"`([A-Za-z_$][\w$]*)(?:\(\))?`|(?<![\w$./`-])([A-Z][\w$]*[a-z][\w$]*)(?![\w$/.`])")

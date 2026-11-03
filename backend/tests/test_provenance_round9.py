@@ -17,6 +17,7 @@ chunker (see test_import_following.py). No network.
 
 import unittest
 
+from api.query_router import validate_answer_references
 from retrieval import retriever
 from test_import_following import ImportFollowingStoreCase, _covering, _line_of, _methods
 from test_provenance_round8 import TRANSPORTS
@@ -107,6 +108,45 @@ QUERY_PARSER_APP = {
     ),
 }
 
+EXPRESS_MIDDLEWARE = {
+    "package.json": (
+        '{\n  "name": "express",\n  "dependencies": {\n    "body-parser": "^2.3.0",\n    "router": "^2.2.0",\n'
+        '    "serve-static": "^2.2.0"\n  }\n}\n'
+    ),
+    "lib/express.js": (
+        "'use strict';\n\n"
+        "var bodyParser = require('body-parser')\n"
+        "var Router = require('router');\n\n"
+        "exports = module.exports = createApplication;\n\n"
+        "function createApplication() {\n  return {};\n}\n\n"
+        "exports.Router = Router;\n"
+        "exports.json = bodyParser.json\n"
+        "exports.raw = bodyParser.raw\n"
+        "exports.static = require('serve-static');\n"
+    ),
+}
+
+PROXY_ERRORS = {
+    "pyproject.toml": '[project]\nname = "requests"\ndependencies = [\n    "idna>=2.5,<4",\n    "urllib3>=1.26,<3",\n]\n',
+    "src/requests/exceptions.py": (
+        "class RequestException(IOError):\n    pass\n\n\n"
+        "class ConnectionError(RequestException):\n    pass\n\n\n"
+        "class ProxyError(ConnectionError):\n    \"\"\"A proxy error occurred.\"\"\"\n"
+    ),
+    "src/requests/adapters.py": (
+        "import os.path\n\n"
+        "from urllib3.exceptions import ProxyError as _ProxyError\n"
+        "from urllib3.exceptions import ReadTimeoutError\n\n"
+        "from .exceptions import ConnectionError, ProxyError\n\n\n"
+        "class HTTPAdapter:\n"
+        "    def send(self, request):\n"
+        "        try:\n"
+        "            return request\n"
+        "        except _ProxyError as e:\n"
+        "            raise ProxyError(e)\n"
+    ),
+}
+
 
 class StarBoundNameTests(ImportFollowingStoreCase):
     async def test_names_written_as_code_are_followed_through_star_imports_without_import_wording(self):
@@ -167,6 +207,63 @@ class SettingLiteralTests(ImportFollowingStoreCase):
         evidence = await retriever.setting_literal_evidence(
             self.store, repo_id, "What sets the default query parser?", {})
         self.assertEqual(evidence, [])
+
+
+class ManifestForEveryPackageTests(ImportFollowingStoreCase):
+    async def test_a_member_assigned_from_a_package_binding_gets_that_packages_manifest_line(self):
+        repo_id = await self.add_repo(EXPRESS_MIDDLEWARE)
+        chunks = await self.retrieve(
+            repo_id, "Where do `express.json()` and `express.static()` actually come from? Is that code in "
+                     "lib/express.js or somewhere else?")
+        manifest = EXPRESS_MIDDLEWARE["package.json"]
+        for needle in ('"body-parser"', '"serve-static"'):
+            found = _covering(chunks, "package.json", _line_of(manifest, needle))
+            self.assertTrue(found, needle)
+            self.assertIn("external_package", _methods(found))
+        plan = chunks[0]["_evidence_plan"]
+        # A call is not a file request: nothing is reported missing.
+        self.assertNotIn("express.json", plan.get("missing_files") or [])
+        self.assertEqual(plan.get("requested_files"), ["lib/express.js"])
+
+    async def test_an_aliased_package_import_of_the_asked_name_gets_its_manifest_line(self):
+        repo_id = await self.add_repo(PROXY_ERRORS)
+        chunks = await self.retrieve(
+            repo_id, "src/requests/adapters.py seems to have two different `ProxyError`s. Which is which and where "
+                     "is each one defined?")
+        manifest = _covering(chunks, "pyproject.toml", _line_of(PROXY_ERRORS["pyproject.toml"], '"urllib3'))
+        self.assertTrue(manifest)
+        self.assertIn("imported by src/requests/adapters.py:3", manifest[0]["_retrieval_reasons"][0])
+        self.assertTrue(_covering(chunks, "src/requests/exceptions.py",
+                                  _line_of(PROXY_ERRORS["src/requests/exceptions.py"], "class ProxyError")))
+        # The package imported under another name only (ReadTimeoutError) is not what was asked.
+        self.assertFalse(_covering(chunks, "pyproject.toml", _line_of(PROXY_ERRORS["pyproject.toml"], '"idna')))
+
+    def test_a_call_is_not_a_file_path(self):
+        self.assertEqual(retriever.extract_requested_file_paths("Where does `express.json()` come from?"), [])
+        self.assertEqual(retriever.extract_requested_file_paths("What is in config.json?"), ["config.json"])
+
+
+class MemberReferenceTests(ImportFollowingStoreCase):
+    async def test_a_member_of_shown_code_is_not_a_missing_file_but_an_invented_path_is(self):
+        repo_id = await self.add_repo(EXPRESS_MIDDLEWARE)
+        evidence = [{"file_path": "lib/express.js", "start_line": 1, "end_line": 14,
+                     "content": EXPRESS_MIDDLEWARE["lib/express.js"]}]
+        answer = ("`express.json` comes from `body-parser` and `express.static` from `serve-static` "
+                  "(`lib/express.js:L12-L14`). Settings live in `settings.json` and `express.yaml`.")
+        _, references = await validate_answer_references(self.store, repo_id, answer, evidence)
+        flagged = {item["text"] for item in references if not item["valid"]}
+        self.assertNotIn("express.json", flagged)
+        self.assertNotIn("express.static", flagged)
+        self.assertIn("settings.json", flagged)
+        self.assertIn("express.yaml", flagged)
+        self.assertTrue(any(item["valid"] and item["file_path"] == "lib/express.js" for item in references))
+
+    async def test_a_dotted_name_used_only_inside_a_string_stays_a_path(self):
+        repo_id = await self.add_repo(EXPRESS_MIDDLEWARE)
+        evidence = [{"file_path": "lib/load.js", "start_line": 1, "end_line": 1,
+                     "content": "var config = require(\"config.json\");"}]
+        _, references = await validate_answer_references(self.store, repo_id, "It reads `config.json`.", evidence)
+        self.assertEqual([item["reason"] for item in references], ["not_in_index"])
 
 
 if __name__ == "__main__":

@@ -21,8 +21,9 @@ FILE_PATH_PATTERN = re.compile(
     r"sql|prisma|sh|bash|zsh|ps1|yaml|yml|json|jsonc|toml|ini|cfg|conf|env|md|mdx|rst|txt|html|css|scss|"
     r"sass|less|xml|graphql|gql|proto|dockerfile|lock"
     # A sentence full stop may follow the path ("... in src/a.ts."), but a
-    # longer dotted name ("a.ts.bak") is not this path.
-    r"))(?![\w*-])(?!\.[\w*])",
+    # longer dotted name ("a.ts.bak") is not this path, and a call
+    # (`express.json()`) is a method, not a file.
+    r"))(?![\w*-])(?!\.[\w*])(?!\()",
     re.IGNORECASE,
 )
 # Technology names that look like file names ("Next.js", "Node.js"). Without a
@@ -2157,7 +2158,7 @@ _QUALIFIED_MEMBER_STOPWORDS = {
     "html", "txt", "rs", "go", "rb", "java", "php", "sh", "sql", "lock", "cfg", "ini", "xml", "vue", "svelte",
     "env", "com", "org", "net", "io", "dev", "ai", "co",
 }
-_BACKTICK_TOKEN = re.compile(r"`([A-Za-z_$][\w$.]{1,80})`")
+_BACKTICK_TOKEN = re.compile(r"`([A-Za-z_$][\w$.]{1,80})(?:\(\))?`")
 # A single capitalised word is a symbol only when the question calls it one:
 # "the Booking model", "the Stripe class", "where is Booking defined".
 _TYPED_SYMBOL = re.compile(
@@ -3963,6 +3964,26 @@ def _declaration_line(lines: dict[int, str], name: str, path: str | None = None)
     return nested
 
 
+_ASSIGNMENT_TARGET = (
+    r"^(?:module\.)?exports\.{name}\s*=(?!=)",
+    r"^(?:export\s+)?(?:var|let|const)\s+{name}\s*=(?!=)",
+    r"^{name}\s*(?::[^=]+)?=(?!=)",
+)
+
+
+def _value_assignment_line(lines: dict[int, str], name: str) -> int | None:
+    """The top-level line that assigns ``name`` a value (``exports.json =
+    ...``, ``const x = ...``, ``x = ...``), or None."""
+    patterns = [re.compile(pattern.format(name=re.escape(name))) for pattern in _ASSIGNMENT_TARGET]
+    for number in sorted(lines):
+        text = lines[number]
+        if text[:1].isspace():
+            continue
+        if any(pattern.match(text) for pattern in patterns):
+            return number
+    return None
+
+
 def _declaration_extent(lines: dict[int, str], line: int) -> int:
     """The last line of the declaration on ``line`` (its closing brace or
     last indented line)."""
@@ -4225,7 +4246,9 @@ def follows_imports(query: str, rows: list[Dict], actual_paths: list[str], unres
         tokens = _question_tokens(query, local | declared)
         # A package's binding counts when the question says import/export
         # or writes it like code; "the React hooks" alone is not about imports.
-        if tokens & local or any(_identifier_shaped(token) or IMPORT_WORDING.search(query) for token in tokens & package):
+        written = set(_code_written_names(query))
+        if tokens & local or any(_identifier_shaped(token) or token in written or IMPORT_WORDING.search(query)
+                                 for token in tokens & package):
             return True
         # ``from .wsgi import *`` / ``export * from './x'`` binds names the
         # file never spells out: a name the question writes as code that the
@@ -4435,7 +4458,10 @@ async def import_following_evidence(
             for position, (local, imported) in enumerate(statement["bindings"]):
                 name = local if local not in {"default", "*"} else imported
                 score = group_match_score(name, group)
-                if local in tokens or statement.get("requested"):
+                # ``from urllib3.exceptions import ProxyError as _ProxyError``
+                # is the ``ProxyError`` the question asks about too.
+                if local in tokens or imported in tokens and imported not in {"default", "*", ""} \
+                        or statement.get("requested"):
                     want(0, statement, imported, rank=position if statement.get("requested") else 0, local=local)
                 elif score and statement["kind"] == "local" and (
                         not group_kind_wants_types or _type_like(name)
@@ -4466,6 +4492,18 @@ async def import_following_evidence(
                 if called or not calls_only:
                     statement, imported = bindings[local]
                     want(1, statement, imported, member)
+        # A name the question uses that the file assigns from an import
+        # (``exports.json = bodyParser.json``, ``get = api.get``): the code
+        # is that import's, so it is followed like an imported name.
+        for token in sorted(tokens - set(bindings)):
+            number = _value_assignment_line(lines, token)
+            if number is None:
+                continue
+            for local, member, _ in _uses_in_lines(lines, number, number, bindings):
+                if local != token:
+                    statement, imported = bindings[local]
+                    want(0, statement, imported, member, local=local)
+                    break
         # 3. "What does X load?", or an entry file that is mostly imports:
         # everything it imports, unless the question named the module.
         if (listed or _is_thin_entry(lines, statements)) and not named_module:
