@@ -151,58 +151,101 @@ def answer_code_names(answer: str) -> list[dict]:
     return list(found.values())
 
 
-# A sentence that says something was not retrieved or not found. Mirrors
-# absenceTerms() in frontend/src/lib/answerText.js, plus "does not exist" and
-# "there is no", which answers written before the BUG-06 wording used.
-_ABSENCE = re.compile(
-    r"\b(?:did\s+not|didn't|could\s+not|couldn't)\s+(?:retrieve|find|see)\b"
-    r"|\b(?:was|were|is|are)\s+not\s+(?:retrieved|in\s+the\s+(?:retrieved\s+)?evidence|shown\s+in\s+the\s+evidence)\b"
-    r"|\bnot\s+(?:part\s+of|included\s+in)\s+the\s+(?:retrieved\s+)?evidence\b"
-    r"|\b(?:evidence|retrieved\s+(?:code|lines|files))\s+(?:does|do)\s+not\s+(?:include|contain|show)\b"
-    r"|\bno\s+(?:evidence|retrieved\s+code)\s+(?:of|for|shows)\b"
-    r"|\bnot\s+found\s+(?:in|anywhere\s+in)\s+the\s+(?:retrieved\s+evidence|evidence|indexed\s+code)\b"
-    r"|\b(?:does|do)\s+not\s+exist\b|\bthere\s+(?:is|are)\s+no\b"
-    # "lib/router/index.js is not in this repository", "routing does not live
-    # in lib/router/", "both files are absent from this repository's index".
-    r"|\b(?:is|are|was|were)\s+(?:not|absent)\s+(?:in|from|part\s+of|present\s+in)\s+(?:this|the)\s+"
-    r"(?:repository|repo|index|indexed\s+(?:code|snapshot|files?)|codebase|project|retrieved\s+evidence)\b"
-    r"|\b(?:does|do|did)\s+not\s+(?:live|exist|appear|reside)\s+(?:in|at|under|anywhere)\b"
-    r"|\b(?:doesn't|don't|didn't)\s+(?:live|exist|appear|reside)\b"
-    r"|\babsent\s+from\b|\bno\s+such\s+(?:file|folder|module|path)\b|\bnot\s+present\s+in\b"
+# Saying that a name or path is missing ("`lib/router/index.js` is not in
+# this repository", "I did not retrieve `validate_token`", "there is no
+# `x.js`") counts only when the absence phrase is about that name: the name
+# is the subject or object of the phrase within the same clause, joined to it
+# only by other names and connecting words. "`lru.ts` evicts the oldest entry;
+# there is no TTL" or "`queue.js` drops jobs that don't exist" say nothing
+# about the file being missing.
+_LINK = (r"(?:\s+|,|`[^`\n]*`|\([^()\n]*\)|\b(?:and|or|nor|both|either|also|the|a|an|any|file|files|folder|"
+         r"folders|module|modules|path|paths|class|function|method|name|helper|code|itself)\b)*?")
+_OBJECT_LINK = (r"(?:\s+|,|:|`[^`\n]*`|\([^()\n]*\)|\b(?:and|or|nor|both|either|also|the|a|an|any|file|files|folder|"
+                r"folders|module|modules|path|paths|class|function|method|name|helper|code|definition|declaration|"
+                r"implementation|source|of|for|called|named|such|as|like|where|how|whether|what|which|is|are|"
+                r"defined|declared)\b)*?")
+_PLACE = (r"(?:this|the)\s+(?:repository|repo|index|indexed\s+(?:code|snapshot|files?)|codebase|project|"
+          r"(?:retrieved\s+)?evidence|retrieved\s+code)\b")
+_ABSENT_PREDICATE = re.compile(
+    r"^" + _LINK + r"(?:"
+    r"(?:is|are|was|were)\s+(?:not|absent)\s+(?:in|from|part\s+of|present\s+in|found\s+in|included\s+in|shown\s+in)\s+"
+    + _PLACE +
+    r"|(?:is|are|was|were)\s+not\s+(?:retrieved|indexed|listed|among|present|shown|found)\b"
+    r"|(?:is|are|was|were)\s+(?:absent|missing|nonexistent)\b"
+    r"|(?:does|do|did)\s+not\s+exist\b|(?:doesn't|don't|didn't)\s+exist\b"
+    r"|(?:does|do|did)\s+not\s+(?:appear|live|reside)\s+(?:in|at|under|among|anywhere)\b"
+    r"|(?:doesn't|don't|didn't)\s+(?:appear|live|reside)\s+(?:in|at|under|among|anywhere)\b"
     # A hypothetical: "where `lib/router/layer.js` would come from if it existed".
-    r"|\bif\s+(?:it|they|that|this|those|these|either|both)(?:\s+files?)?\s+(?:existed|exist|were\s+(?:there|present|real))\b"
-    # "neither `a.js` nor `b.js` appears among them", "is not listed/indexed".
-    r"|\bneither\b[^\n]{0,200}?\bnor\b|\bnot\s+(?:among|listed|indexed)\b",
+    r"|would\s+\w+(?:\s+\w+){0,3}?\s+if\s+(?:it|they|that|this|those|these|either|both)(?:\s+files?)?\s+"
+    r"(?:existed|were\s+(?:there|present|real))\b"
+    r")",
     re.IGNORECASE,
 )
+_ABSENT_LEAD = re.compile(
+    r"(?:\b(?:did\s+not|didn't|could\s+not|couldn't|cannot|can't|do\s+not|don't)\s+(?:retrieve|find|see|locate)"
+    r"|\b(?:evidence|retrieved\s+(?:code|lines|files|evidence)|index)\s+(?:does|do)\s+not\s+(?:include|contain|show|have)"
+    r"|\bno\s+(?:evidence|retrieved\s+code)\s+(?:of|for|shows)"
+    r"|\bthere\s+(?:is|are|was|were)\s+no|\bno\s+such"
+    r"|\b(?:does|do|did)\s+not\s+(?:live|reside)\s+(?:in|at|under)|\b(?:doesn't|don't|didn't)\s+(?:live|reside)\s+(?:in|at|under)"
+    # "Both files are absent from this repository's index: `a.js` and `b.js`."
+    r"|\b(?:is|are|was|were)\s+(?:not|absent)\s+(?:in|from)\s+" + _PLACE + r"(?:'s\s+index)?\s*:"
+    r"|(?P<neither>\bneither))" + _OBJECT_LINK + r"$",
+    re.IGNORECASE,
+)
+# "Neither `a.js` nor `b.js` appears among them": the names, then the verb.
+_NEITHER_VERB = re.compile(r"^" + _LINK + r"(?:exists?|appears?|is|are|was|were|lives?)\b", re.IGNORECASE)
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-Z`*_(])")
+# Clauses: a semicolon, a dash, or a comma that starts a new clause (not one
+# that continues a list of names: "`a.js`, `b.js` and `c.js` are not ...").
+_CLAUSE_BREAK = re.compile(r"\s*(?:;|—|–|\s-\s)\s*|,\s+(?!`|(?:and|or|nor)\s+`)")
+_REFERENCE_SUFFIX = re.compile(r"^(?::L?\d+(?:\s*[-–]\s*L?\d+)?)?`?")
+
+
+def _clauses(answer: str):
+    for line in _FENCED.sub(" ", str(answer or "")).split("\n"):
+        for sentence in _SENTENCE_BREAK.split(line):
+            yield from _CLAUSE_BREAK.split(sentence)
+
+
+def _absence_governs(clause: str, start: int, end: int) -> bool:
+    """Whether the clause says that the name at ``clause[start:end]`` is missing."""
+    prefix = clause[:start]
+    prefix = prefix[:-1] if prefix.endswith("`") else prefix
+    rest = _REFERENCE_SUFFIX.sub("", clause[end:], count=1)
+    if _ABSENT_PREDICATE.match(rest):
+        return True
+    lead = _ABSENT_LEAD.search(prefix[-200:])
+    if not lead:
+        return False
+    if lead.group("neither"):
+        return "nor" in (lead.group(0) + rest).lower() and bool(_NEITHER_VERB.match(rest) or _ABSENT_PREDICATE.match(rest))
+    return True
 
 
 def names_presented_as_existing(answer: str) -> set[str]:
-    """Backticked texts that appear in at least one sentence not saying they are missing."""
+    """Backticked texts named at least once without the clause saying they are missing."""
     presented: set[str] = set()
-    for line in _FENCED.sub(" ", str(answer or "")).split("\n"):
-        for sentence in _SENTENCE_BREAK.split(line):
-            if not _ABSENCE.search(sentence):
-                presented.update(match.group(1).strip() for match in _INLINE_CODE.finditer(sentence))
+    for clause in _clauses(answer):
+        for match in _INLINE_CODE.finditer(clause):
+            if not _absence_governs(clause, match.start(1), match.end(1)):
+                presented.add(match.group(1).strip())
     return presented
 
 
 def stated_absent(answer: str, text: str) -> bool:
-    """Whether every sentence of the answer that names ``text`` says it is
-    missing ("`lib/router/index.js` is not in this repository"), so the
-    answer does not present it as existing. False when it is never named."""
+    """Whether every place the answer names ``text`` says it is missing
+    ("`lib/router/index.js` is not in this repository"), so the answer does
+    not present it as existing. False when it is never named."""
     needle = str(text or "").strip().strip("`")
     if not needle:
         return False
     pattern = re.compile(rf"(?<![\w./-]){re.escape(needle)}(?![\w/-])")
     seen = False
-    for line in _FENCED.sub(" ", str(answer or "")).split("\n"):
-        for sentence in _SENTENCE_BREAK.split(line):
-            if pattern.search(sentence):
-                seen = True
-                if not _ABSENCE.search(sentence):
-                    return False
+    for clause in _clauses(answer):
+        for match in pattern.finditer(clause):
+            seen = True
+            if not _absence_governs(clause, match.start(), match.end()):
+                return False
     return seen
 
 
