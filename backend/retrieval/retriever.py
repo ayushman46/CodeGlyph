@@ -7358,6 +7358,81 @@ async def setting_literal_evidence(store, repo_id: str, query: str, evidence_pla
     return windows
 
 
+_DEFAULT_CONSTANT = re.compile(r"^([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\s*(?::[^=\n]+)?=(?!=)")
+DEFAULT_CONSTANT_WINDOWS = 3
+
+
+async def default_constant_evidence(store, repo_id: str, query: str, evidence_plan: dict, *,
+                                    staging_prefix: str | None = None) -> list[Dict]:
+    """The module constants that hold a default the question asks about:
+    ``DEFAULT_POOLSIZE = 10`` and ``DEFAULT_RETRIES = 0`` for "the default
+    connection pool size and retry count". A top-level constant whose name
+    has DEFAULT and otherwise only question words (adjacent words may be
+    joined: "pool size" is POOLSIZE) is shown as a small window, code only."""
+    text = _without_file_paths(strip_answer_instructions(query))
+    words = [word.lower() for word in re.findall(r"[A-Za-z][A-Za-z0-9]*", text)]
+    content = [word for word in words if len(word) >= 3 and word not in QUERY_STOPWORDS
+               and not DEFAULT_VALUE_PATTERN.fullmatch(word)]
+    joined = [first + second for first, second in zip(words, words[1:])
+              if len(first) >= 3 and len(second) >= 3 and first not in QUERY_STOPWORDS]
+    wanted = list(dict.fromkeys([*content, *joined]))
+    if not wanted:
+        return []
+    try:
+        rows, _ = await evidence_candidate_rows_for(store, repo_id, [f"default {word}" for word in wanted][:24],
+                                                    staging_prefix=staging_prefix)
+    except Exception as error:
+        logger.debug("Default constant search failed (%s)", type(error).__name__)
+        return []
+    found: dict[str, dict[int, str]] = {}
+    for row in exclude_staged(rows, staging_prefix):
+        path = str(row.get("file_path") or "")
+        if is_test_path(path) or is_doc_path(path) or is_overview_file(path):
+            continue
+        start = int(row.get("start_line") or 1)
+        for offset, line in enumerate(str(row.get("content") or "").split("\n")):
+            match = _DEFAULT_CONSTANT.match(line)
+            if not match:
+                continue
+            parts = match.group(1).lower().split("_")
+            rest = [part for part in parts if part != "default"]
+            if "default" in parts and rest and all(any(_same_word(part, word) for word in wanted) for part in rest):
+                found.setdefault(path, {})[start + offset] = match.group(1)
+    if not found:
+        return []
+    planned = [(path, first, last, matched) for path in sorted(found, key=lambda item: (-len(found[item]), item))
+               for first, last, matched in _group_lines(list(found[path]), context=1)][:DEFAULT_CONSTANT_WINDOWS]
+    files, _ = await _read_files(store, repo_id, list(dict.fromkeys(item[0] for item in planned)), staging_prefix)
+    windows: list[Dict] = []
+    for path, first, last, matched in planned:
+        names = ", ".join(f"`{found[path][number]}`" for number in matched)
+        window = _evidence_window(path, files.get(path) or {}, first, last, language=None, label=None,
+                                  method="exact_search", evidence_plan=evidence_plan,
+                                  reason=f"Declares {names}, the default{'s' if len(matched) > 1 else ''} the question "
+                                         f"asks about ({_line_list(matched)})")
+        if window:
+            window["_reserve_budget"] = True
+            windows.append(window)
+    return windows
+
+
+def _same_word(first: str, second: str) -> bool:
+    """One word in two forms: ``retries``/``retry``, ``sizes``/``size`` (no abbreviations)."""
+    from retrieval import provenance
+
+    def base(word: str) -> str:
+        word = word.lower()
+        return word[:-3] + "y" if word.endswith("ies") and len(word) > 4 else word
+    return base(first) == base(second) or provenance.word_stem(base(first)) == provenance.word_stem(base(second))
+
+
+async def evidence_candidate_rows_for(store, repo_id: str, phrases: list[str], *,
+                                      staging_prefix: str | None = None) -> tuple[list[Dict], bool]:
+    from retrieval.code_search import evidence_candidate_rows
+
+    return await evidence_candidate_rows(store, repo_id, phrases, staging_prefix=staging_prefix, limit=60)
+
+
 async def exact_question_evidence(store, repo_id: str, query: str, evidence_plan: dict, *,
                                   staging_prefix: str | None = None) -> tuple[list[Dict], list[Dict]]:
     """The exact-search evidence a question needs: ``(lead, docs)``.
@@ -7378,6 +7453,8 @@ async def exact_question_evidence(store, repo_id: str, query: str, evidence_plan
         jobs["docs"] = doc_mention_evidence(store, repo_id, query, evidence_plan, staging_prefix=staging_prefix)
     if is_impact_question(query) or DEFAULT_VALUE_PATTERN.search(query):
         jobs["settings"] = setting_literal_evidence(store, repo_id, query, evidence_plan, staging_prefix=staging_prefix)
+    if DEFAULT_VALUE_PATTERN.search(query):
+        jobs["defaults"] = default_constant_evidence(store, repo_id, query, evidence_plan, staging_prefix=staging_prefix)
     lead: list[Dict] = []
     docs: list[Dict] = []
     if not jobs:

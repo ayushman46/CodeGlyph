@@ -442,6 +442,32 @@ class WholeAppRankingTests(unittest.TestCase):
         self.assertEqual(retriever.docs_only_term_sections(rows, ["retries", "backoff"]), set())
 
 
+ADAPTER_DEFAULTS = {
+    "pyproject.toml": '[project]\nname = "requests"\n',
+    "src/requests/adapters.py": (
+        "import os\n\n"
+        + "".join(f"def helper_{index}(value):\n    return value\n\n\n" for index in range(30))
+        + "DEFAULT_POOLBLOCK = False\nDEFAULT_POOLSIZE = 10\nDEFAULT_RETRIES = 0\nDEFAULT_POOL_TIMEOUT = None\n\n\n"
+        "class HTTPAdapter:\n"
+        "    def __init__(self, pool_connections=DEFAULT_POOLSIZE, max_retries=DEFAULT_RETRIES):\n"
+        "        self.max_retries = max_retries\n"
+    ),
+}
+
+
+class DefaultConstantTests(ImportFollowingStoreCase):
+    async def test_constants_named_default_and_the_question_words_are_shown(self):
+        repo_id = await self.add_repo(ADAPTER_DEFAULTS)
+        windows = await retriever.default_constant_evidence(
+            self.store, repo_id, "What are the default connection pool size and retry count, and where are they set?", {})
+        text = ADAPTER_DEFAULTS["src/requests/adapters.py"]
+        shown = {number for window in windows for number in range(window["start_line"], window["end_line"] + 1)}
+        self.assertIn(_line_of(text, "DEFAULT_POOLSIZE = 10"), shown)
+        self.assertIn(_line_of(text, "DEFAULT_RETRIES = 0"), shown)
+        self.assertNotIn("DEFAULT_POOLBLOCK", " ".join(window["_retrieval_reasons"][0] for window in windows))
+        self.assertNotIn("DEFAULT_POOL_TIMEOUT", " ".join(window["_retrieval_reasons"][0] for window in windows))
+
+
 class DocstringQuoteStyleTests(unittest.TestCase):
     BEFORE = 'def to_native_string(string, encoding="ascii"):\n    return string\n'
 
