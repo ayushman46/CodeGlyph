@@ -199,23 +199,30 @@ class ImportPathReferenceTests(ImportFollowingStoreCase):
         abort = _line_of(KY_LIKE["source/utils/timeout.ts"], "abortController?.abort()")
         answer = (f"`source/core/Ky.ts` imports it from `source/utils/timeout.js`, which aborts at "
                   f"`source/utils/timeout.js:L{abort}`; the import is written `./utils/timeout.js` relative to source/.")
-        repaired, references = await validate_answer_references(self.store, repo_id, answer, shown)
+        checked, references = await validate_answer_references(self.store, repo_id, answer, shown)
         by_text = {item["text"]: item for item in references}
-        self.assertIn("source/utils/timeout.ts", by_text)
-        self.assertTrue(by_text["source/utils/timeout.ts"]["valid"])
-        self.assertTrue(by_text[f"source/utils/timeout.ts:L{abort}"]["valid"])
+        # Labelled, not rewritten (review 3): the reference keeps what the
+        # answer wrote and opens the file the import resolves to.
+        self.assertEqual(checked, answer)
+        self.assertEqual(by_text["source/utils/timeout.js"]["file_path"], "source/utils/timeout.ts")
+        self.assertEqual(by_text["source/utils/timeout.js"]["import_path"], "source/utils/timeout.js")
+        self.assertTrue(by_text["source/utils/timeout.js"]["valid"])
+        self.assertTrue(by_text[f"source/utils/timeout.js:L{abort}"]["valid"])
         self.assertEqual(by_text["./utils/timeout.js"]["file_path"], "source/utils/timeout.ts")
         self.assertTrue(by_text["./utils/timeout.js"]["valid"])
-        self.assertIn("`source/utils/timeout.ts`", repaired)
-        self.assertNotIn("`source/utils/timeout.js`", repaired)
+        self.assertFalse([item for item in references if item.get("repaired")])
         self.assertFalse([item for item in references if item["reason"] == "not_in_index"])
 
     async def test_the_graph_resolves_it_without_an_import_map_and_a_wrong_path_stays_flagged(self):
         repo_id = await self.add_repo(KY_LIKE)
         answer = "It lives in `source/utils/timeout.js`; `source/utils/retry.js` and `source/core/timeout.js` do not exist."
-        _, references = await validate_answer_references(self.store, repo_id, answer, [])
+        # The import is on a line the evidence shows (Ky.ts's imports).
+        source = KY_LIKE["source/core/Ky.ts"]
+        imports = [{"file_path": "source/core/Ky.ts", "start_line": 1,
+                    "end_line": _line_of(source, "import timeout from"), "content": source}]
+        _, references = await validate_answer_references(self.store, repo_id, answer, imports)
         by_path = {item["text"]: item for item in references}
-        self.assertEqual(by_path["source/utils/timeout.ts"]["file_path"], "source/utils/timeout.ts")
+        self.assertEqual(by_path["source/utils/timeout.js"]["file_path"], "source/utils/timeout.ts")
         self.assertEqual(by_path["source/utils/retry.js"]["reason"], "not_in_index")
         # No import is written ``source/core/timeout.js``: never mapped to timeout.ts.
         self.assertEqual(by_path["source/core/timeout.js"]["reason"], "not_in_index")

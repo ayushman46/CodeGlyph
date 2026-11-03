@@ -176,7 +176,7 @@ const ChipPreview = ({ id, anchor, reference, status, excerpt, loading, language
   );
 };
 
-const CitationChip = ({ reference, status, label, onOpen, citation, repoName }) => {
+const CitationChip = ({ reference, status, label, onOpen, citation, repoName, note }) => {
   const [anchor, setAnchor] = useState(null);
   const timer = useRef(0);
   const previewId = useId();
@@ -228,7 +228,7 @@ const CitationChip = ({ reference, status, label, onOpen, citation, repoName }) 
       <button
         type="button"
         data-reference-status={status}
-        title={outside ? STATUS_COPY.outside_evidence.label : undefined}
+        title={outside ? STATUS_COPY.outside_evidence.label : note || undefined}
         onClick={() => {
           hide();
           onOpen();
@@ -245,7 +245,7 @@ const CitationChip = ({ reference, status, label, onOpen, citation, repoName }) 
             hide();
           }
         }}
-        aria-label={outside ? `${label} (exists in the index but was not part of this answer’s evidence)` : label}
+        aria-label={outside ? `${label} (exists in the index but was not part of this answer’s evidence)` : note ? `${label} (${note})` : label}
         aria-describedby={anchor ? previewId : undefined}
         className={`mx-0.5 inline-flex max-w-[min(100%,26rem)] items-center gap-1 rounded-md border bg-surface-2 px-1.5 py-[1px] align-baseline font-mono text-[0.8em] text-ink-2 transition-colors hover:border-accent/50 hover:bg-accent-soft hover:text-accent-strong ${border}`}
       >
@@ -771,6 +771,7 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
             status={resolved.status}
             citation={index >= 0 ? citations[index] : null}
             repoName={repoName}
+            note={resolved.note}
             label={reference.start ? `${reference.path}:${reference.start}${reference.end && reference.end !== reference.start ? `–${reference.end}` : ''}` : reference.path}
             onOpen={() => openReference(reference)}
           />

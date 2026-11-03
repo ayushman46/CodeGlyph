@@ -14,6 +14,12 @@
 * A bare shared file name (``__init__.py``) is chosen by the question's other
   words in the candidates' text before the package's main file; when that
   leaves several, all stay.
+* An answer path that is not in the index counts as an import path only for
+  an import on a line the evidence shows, with the target's own file name
+  and the extension the import is written with (or the ``.ts`` file a
+  written ``.js`` resolves to): an invented ``lib/express.ts`` or
+  ``examples/auth.js`` (for ``examples/auth/index.js``) stays flagged, and
+  the answer text is labelled, never rewritten.
 * Keyword-less method signatures are a JavaScript/TypeScript shape; in Java,
   Rust, PHP or Python files ``synchronized (lock) {`` or ``match (a, b) {``
   is control flow, not a declaration.
@@ -24,7 +30,7 @@ chunker (see test_import_following.py). No network.
 
 import unittest
 
-from api.query_router import build_context_with_coverage
+from api.query_router import build_context_with_coverage, validate_answer_references
 from retrieval import retriever
 from retrieval.code_search import file_outline, line_declaration
 from test_import_following import ImportFollowingStoreCase, _covering, _line_of
@@ -208,6 +214,54 @@ class BareNameContentTests(ImportFollowingStoreCase):
         self.assertEqual(retriever.choose_bare_name_file(
             "What does the json __init__.py define?", "__init__.py", candidates, {"demo"}, contents),
             "src/demo/json/__init__.py")
+
+
+EXPRESS_LIKE = {
+    "package.json": '{\n  "name": "demo"\n}\n',
+    "index.js": "'use strict';\n\nmodule.exports = require('./lib/express');\n",
+    "lib/express.js": "exports = module.exports = createApplication;\n\nfunction createApplication() {\n  return {};\n}\n",
+    "examples/auth/index.js": "var express = require('../../');\n\nvar app = module.exports = express();\n"
+                              + "".join(f"app.get('/{index}', function (req, res) {{ res.end(); }});\n" for index in range(30)),
+    "examples/index.js": "var auth = require('./auth');\n\nauth.listen(3000);\n",
+}
+
+
+class ImportPathLabelTests(ImportFollowingStoreCase):
+    def _shown(self, path: str) -> list[dict]:
+        text = EXPRESS_LIKE[path]
+        return [{"file_path": path, "start_line": 1, "end_line": text.count("\n"), "content": text}]
+
+    async def test_an_invented_extension_or_folder_file_is_not_an_import_path(self):
+        repo_id = await self.add_repo(EXPRESS_LIKE)
+        evidence = [*self._shown("index.js"), *self._shown("examples/index.js")]
+        answer = ("The entry loads `lib/express.ts`, and the auth example is `examples/auth.js` "
+                  "(`examples/auth.js:L10-L20`).")
+        checked, references = await validate_answer_references(self.store, repo_id, answer, evidence)
+        self.assertEqual(checked, answer)
+        by_text = {item["text"]: item for item in references}
+        for text in ("lib/express.ts", "examples/auth.js", "examples/auth.js:L10-L20"):
+            self.assertFalse(by_text[text]["valid"], text)
+            self.assertEqual(by_text[text]["reason"], "not_in_index", text)
+
+    async def test_an_import_the_evidence_does_not_show_resolves_nothing(self):
+        repo_id = await self.add_repo(KY_TIMEOUT)
+        answer = "It lives in `source/utils/timeout.js`."
+        _, references = await validate_answer_references(self.store, repo_id, answer, [])
+        self.assertEqual(references[0]["reason"], "not_in_index")
+        shown = [{"file_path": "source/core/Ky.ts", "start_line": 1, "end_line": 1,
+                  "content": KY_TIMEOUT["source/core/Ky.ts"]}]
+        checked, references = await validate_answer_references(self.store, repo_id, answer, shown)
+        self.assertEqual(checked, answer)
+        self.assertTrue(references[0]["valid"])
+        self.assertEqual(references[0]["file_path"], "source/utils/timeout.ts")
+        self.assertEqual(references[0]["import_path"], "source/utils/timeout.js")
+
+
+KY_TIMEOUT = {
+    "package.json": '{\n  "name": "ky"\n}\n',
+    "source/core/Ky.ts": "import timeout from '../utils/timeout.js';\n\nexport const run = () => timeout();\n",
+    "source/utils/timeout.ts": "export default async function timeout(): Promise<void> {\n\treturn;\n}\n",
+}
 
 
 class KeywordlessMethodLanguageTests(unittest.TestCase):

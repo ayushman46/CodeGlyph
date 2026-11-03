@@ -229,6 +229,9 @@ export const partialDeclaration = (citation) => {
   return null;
 };
 
+/** "written as the import path …; resolves to …" for a reference the server resolved through an import. */
+export const importPathNote = (item) => `written as the import path ${item.import_path}; resolves to ${item.file_path}`;
+
 /** Where to open an external package's declaration: its manifest line, or null. */
 export const manifestReference = (item) => (
   item?.manifest_path && Number(item.manifest_line)
@@ -253,7 +256,10 @@ export const manifestReference = (item) => (
  * `external` status: not invented code, but not this repository's either; it
  * carries `manifest` (the manifest line to open).
  *
- * @returns {{status: 'verified'|'cited'|'path'|'outside_evidence'|'external'|'unverified', reference: {path: string, start: number|null, end: number|null}, reason?: string, label?: string, candidates?: string[], manifest?: {path: string, start: number, end: number}|null}|null}
+ * A verified reference written as an import path carries `note` ("written as
+ * the import path …; resolves to …").
+ *
+ * @returns {{status: 'verified'|'cited'|'path'|'outside_evidence'|'external'|'unverified', reference: {path: string, start: number|null, end: number|null}, reason?: string, label?: string, note?: string, candidates?: string[], manifest?: {path: string, start: number, end: number}|null}|null}
  */
 export const resolveReference = (text, { citations = [], answerReferences } = {}) => {
   const reference = parseReference(text);
@@ -273,7 +279,13 @@ export const resolveReference = (text, { citations = [], answerReferences } = {}
     const start = Number(match.start_line) || reference?.start || null;
     const end = Number(match.end_line) || reference?.end || start;
     const resolved = { path: match.file_path || reference?.path || key, start, end: end && start && end < start ? start : end };
-    if (match.valid === true) return { status: 'verified', reference: resolved };
+    if (match.valid === true) {
+      // Written as an import path (`source/utils/timeout.js`): the chip opens
+      // the file the import resolves to and says so; the text is not changed.
+      return match.import_path && match.file_path && !samePath(match.import_path, match.file_path)
+        ? { status: 'verified', reference: resolved, note: importPathNote(match) }
+        : { status: 'verified', reference: resolved };
+    }
     const detail = { reason: match.reason || null, label: referenceReasonLabel(match) };
     if (Array.isArray(match.candidates) && match.candidates.length) detail.candidates = match.candidates.map(String);
     if (match.reason === 'range_outside_evidence' && match.file_path) return { status: 'outside_evidence', reference: resolved, ...detail };

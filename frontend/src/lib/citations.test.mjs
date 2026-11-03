@@ -354,3 +354,15 @@ test('a missing name written only among the next steps stays flagged, with where
   assert.match(label, /^not found in the indexed code; named only under “Where to start”/);
   assert.match(label, /or a mistake$/);
 });
+
+test('resolveReference: a reference resolved through an import path keeps its text and says where it resolves', () => {
+  const answerReferences = [
+    { text: 'source/utils/timeout.js', file_path: 'source/utils/timeout.ts', import_path: 'source/utils/timeout.js', start_line: null, end_line: null, valid: true, reason: null },
+    { text: 'lib/express.js', file_path: 'lib/express.js', start_line: null, end_line: null, valid: true, reason: null },
+  ];
+  const resolved = resolveReference('source/utils/timeout.js', { answerReferences });
+  assert.equal(resolved.status, 'verified');
+  assert.equal(resolved.reference.path, 'source/utils/timeout.ts');
+  assert.equal(resolved.note, 'written as the import path source/utils/timeout.js; resolves to source/utils/timeout.ts');
+  assert.equal(resolveReference('lib/express.js', { answerReferences }).note, undefined);
+});

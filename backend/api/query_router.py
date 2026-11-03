@@ -1117,36 +1117,61 @@ async def _indexed_line_counts(store, repo_id: str, paths: list[str]) -> dict[st
 
 
 _SCRIPT_EXTENSION = re.compile(r"\.(?:[cm]?[jt]sx?|vue|svelte)$", re.IGNORECASE)
+# The TypeScript resolver reads an import written ``./x.js`` as ``x.ts``
+# (likewise .mjs/.mts, .cjs/.cts, .jsx/.tsx); no resolver maps the other way.
+_TS_FOR_JS = {".js": (".ts", ".tsx"), ".mjs": (".mts",), ".cjs": (".cts",), ".jsx": (".tsx",)}
 
 
-def _same_import_path(joined: str, path: str) -> bool:
+def _extension(path: str) -> str:
+    found = _SCRIPT_EXTENSION.search(path)
+    return found.group(0).lower() if found else ""
+
+
+def _same_import_path(joined: str, path: str, target: str = "") -> bool:
     """Whether an answer's path (``source/utils/timeout.js``,
     ``utils/timeout.js`` from ``./utils/timeout.js``) is the import path
-    ``joined`` (a specifier joined to its file's folder)."""
-    joined, path = joined.lower(), path.lower()
+    ``joined`` (a specifier joined to its file's folder) that resolves to
+    ``target``: the same file name, with the extension the import is written
+    with or the one the resolver reads it as (a written ``.js`` is the
+    ``.ts`` file). Never a directory's index file (``examples/auth.js`` is not
+    ``examples/auth/index.js``), never another language's extension
+    (``lib/express.ts`` is not ``lib/express.js``)."""
+    joined, path, target = joined.lower(), path.lower(), target.lower()
     if "/" not in path:
         return False
-    if joined == path or joined.endswith("/" + path):
-        return True
-    # ``./utils/timeout`` (no extension) imports ``utils/timeout.js``.
-    if not _SCRIPT_EXTENSION.search(joined) and _SCRIPT_EXTENSION.search(path):
+    if not (joined == path or joined.endswith("/" + path)):
+        # ``./utils/timeout`` (no extension): the answer must write the
+        # target's own name, which the reference check already found.
         bare = _SCRIPT_EXTENSION.sub("", path)
-        return joined == bare or joined.endswith("/" + bare)
-    return False
+        if _extension(joined) or not (joined == bare or joined.endswith("/" + bare)):
+            return False
+        written = _extension(path)
+    else:
+        written = _extension(joined)
+    if target:
+        # A specifier naming a folder resolves to its index file, another path.
+        if _SCRIPT_EXTENSION.sub("", target) != _SCRIPT_EXTENSION.sub("", joined):
+            return False
+        resolved = _extension(target)
+        if written != resolved and resolved not in _TS_FOR_JS.get(written, ()):
+            return False
+    return True
 
 
-async def _graph_import_paths(store, repo_id: str, paths: list[str]) -> dict[str, str]:
+async def _graph_import_paths(store, repo_id: str, paths: list[str],
+                              intervals: dict[str, list[tuple[int, int]]]) -> dict[str, str]:
     """``{joined path: resolved file}`` from the stored import graph for the
-    relative imports whose specifier ends like one of ``paths``."""
+    relative imports, on lines the answer's evidence shows, whose specifier
+    ends like one of ``paths``."""
     stems = list(dict.fromkeys(_SCRIPT_EXTENSION.sub("", path.rsplit("/", 1)[-1]) for path in paths if "/" in path))[:12]
     stems = [stem for stem in stems if stem]
-    if not stems or not repo_id:
+    if not stems or not repo_id or not intervals:
         return {}
     conditions = " OR ".join("import_name LIKE ? ESCAPE '\\'" for _ in stems)
     try:
         rows = await store.fetch_all(
-            f"SELECT DISTINCT source_file, target_file, import_name FROM repo_dependencies WHERE repo_id = ? "
-            f"AND ({conditions}) LIMIT 400",
+            f"SELECT DISTINCT source_file, target_file, import_name, line_number FROM repo_dependencies "
+            f"WHERE repo_id = ? AND ({conditions}) LIMIT 400",
             [repo_id, *(f"%{escape_like(stem)}%" for stem in stems)],
         )
     except Exception as error:
@@ -1157,6 +1182,13 @@ async def _graph_import_paths(store, repo_id: str, paths: list[str]) -> dict[str
         specifier, source, target = (str(row.get(key) or "") for key in ("import_name", "source_file", "target_file"))
         if not specifier.startswith((".", "/")) or not source or not target or not _SCRIPT_EXTENSION.search(source):
             continue
+        try:
+            line = int(row.get("line_number") or 0)
+        except (TypeError, ValueError):
+            line = 0
+        # Only an import the answer's evidence shows says how it is written.
+        if not line or not _range_inside(intervals.get(source, []), line, line):
+            continue
         joined = posixpath.normpath(posixpath.join(posixpath.dirname(source), specifier)).lstrip("/")
         if joined.startswith(".."):
             continue
@@ -1166,19 +1198,19 @@ async def _graph_import_paths(store, repo_id: str, paths: list[str]) -> dict[str
 
 
 async def _resolve_import_paths(store, repo_id: str | None, pending: list[tuple[dict, dict]], import_paths: dict[str, str],
-                                intervals: dict[str, list[tuple[int, int]]], replacements: list) -> None:
-    """A path that is not in the index but is how an import is written
-    (``source/utils/timeout.js`` for ``../utils/timeout.js`` in
-    source/core/Ky.ts) names the file the import graph resolves it to
-    (source/utils/timeout.ts): the reference is labelled as that file, and a
-    repository path in the answer is corrected. Only one resolved file
-    counts; anything else stays flagged."""
+                                intervals: dict[str, list[tuple[int, int]]]) -> None:
+    """A path that is not in the index but is how an import in the evidence
+    is written (``source/utils/timeout.js`` for ``../utils/timeout.js`` in
+    source/core/Ky.ts) is labelled as the file the import resolves to
+    (source/utils/timeout.ts): ``import_path`` keeps what the answer wrote,
+    and the answer text is not rewritten. Only one resolved file counts;
+    anything else stays flagged."""
     def match(paths: dict[str, str], path: str) -> str | None:
-        targets = {target for joined, target in paths.items() if _same_import_path(joined, path)}
+        targets = {target for joined, target in paths.items() if _same_import_path(joined, path, target)}
         return next(iter(targets)) if len(targets) == 1 else None
 
     unmatched = [reference["path"] for _, reference in pending if match(import_paths, reference["path"]) is None]
-    graph = await _graph_import_paths(store, repo_id, unmatched) if unmatched and repo_id else {}
+    graph = await _graph_import_paths(store, repo_id, unmatched, intervals) if unmatched and repo_id else {}
     for item, reference in pending:
         path = reference["path"]
         target = match(import_paths, path) or match(graph, path)
@@ -1190,15 +1222,6 @@ async def _resolve_import_paths(store, repo_id: str | None, pending: list[tuple[
             item["valid"], item["reason"] = False, "range_outside_evidence"
             continue
         item["valid"] = True
-        if reference["text"].lstrip("`").startswith("."):
-            # ``./utils/timeout.js`` is how the import is written: kept.
-            continue
-        item["repaired"] = True
-        item["text"] = reference["text"].replace(path, target, 1)
-        if reference.get("compound") is None:
-            replacements.append((reference["span"], item["text"]))
-        elif reference.get("compound_index") == 0:
-            replacements.append((reference["span"], reference["compound"].replace(path, target, 1)))
 
 
 async def validate_answer_references(
@@ -1392,8 +1415,7 @@ async def validate_answer_references(
                 import_paths[joined] = ""
     pending = [(item, reference) for item, reference in zip(results, references) if item["reason"] == "not_in_index"]
     if pending:
-        await _resolve_import_paths(store, repo_id, pending, {k: v for k, v in import_paths.items() if v}, intervals,
-                                    replacements)
+        await _resolve_import_paths(store, repo_id, pending, {k: v for k, v in import_paths.items() if v}, intervals)
     missing = [item for item in results if item["reason"] == "not_in_index"]
     for item in missing:
         # "`lib/router/index.js` is not in this repository": the answer itself
