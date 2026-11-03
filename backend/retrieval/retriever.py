@@ -589,6 +589,9 @@ def build_evidence_plan(query: str, workflow: str = "general") -> dict:
         "overview_files_allowed": overview_allowed,
         "tests_requested": question_wants_tests(query),
         "docs_requested": question_wants_docs(query),
+        # A release-history question is answered by the changelog, an
+        # orientation file otherwise kept out (see is_overview_file).
+        "changelog_allowed": is_release_history_question(query),
         "tests_excluded": question_excludes_tests(query),
         "docs_excluded": question_excludes_docs(query),
     }
@@ -5587,10 +5590,7 @@ async def _retrieve_context(
         search_text = retrieval_query
     include_overview_files = include_overview or question_requests_overview_files(query, requested_paths)
     evidence_plan["overview_files_allowed"] = include_overview_files
-    # A release-history question is answered by the changelog.
-    changelog_allowed = is_release_history_question(query)
-    if changelog_allowed:
-        evidence_plan["changelog_allowed"] = True
+    changelog_allowed = bool(evidence_plan.get("changelog_allowed"))
     editing_mode = workflow == "editing"
     issue_request = bool(evidence_plan.get("issue_reference"))
     previously_cited = {str(path) for path in (boost_paths or []) if path}
@@ -6106,9 +6106,11 @@ async def _retrieve_context(
             scores[chunk_id] = scores.get(chunk_id, 0.0) + FILE_SEMANTIC_WEIGHT / (RRF_K + file_rank + 1)
         # 6. A path hint breaks ties once per chunk, at fusion scale; a folder
         #    named in the question counts the same way.
+        #    A release-history question names the changelog's kind of file
+        #    the same way ("which release added zstd": CHANGELOG.md).
         if (path_hints and path_matches_hints(path, path_hints)) or any(
             path.startswith(directory + "/") for directory in directory_candidates
-        ):
+        ) or (changelog_allowed and _CHANGELOG_NAME.search(path)):
             scores[chunk_id] = scores.get(chunk_id, 0.0) + PATH_HINT_BOOST
         for pattern, penalty in noise_penalties:
             if pattern.search(lowered_path) and chunk_id not in titled_docs:

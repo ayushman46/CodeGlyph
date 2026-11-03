@@ -440,6 +440,10 @@ class DocsAndChangelogTests(ImportFollowingStoreCase):
         _, shown = build_context_with_coverage(chunks)
         self.assertTrue(_covering(shown, "CHANGELOG.md", _line_of(CHANGELOG["CHANGELOG.md"], "`zstd`")))
         self.assertTrue(_covering(shown, "CHANGELOG.md", _line_of(CHANGELOG["CHANGELOG.md"], "`proxies`")))
+        # The plan says so, for the answer endpoint's own orientation-file filter.
+        self.assertTrue(retriever.build_evidence_plan(
+            "Which httpx release added zstd decoding?")["changelog_allowed"])
+        self.assertFalse(retriever.build_evidence_plan("How is zstd decoding done?")["changelog_allowed"])
         # Without release wording the changelog stays an orientation file.
         plain = await self.retrieve(repo_id, "How is zstd decoding done?")
         self.assertFalse([chunk for chunk in plain if chunk.get("file_path") == "CHANGELOG.md"])
