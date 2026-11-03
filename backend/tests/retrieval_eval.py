@@ -648,7 +648,94 @@ GUARD_CASES = [
      "question": "Which helpers does src/click/core.py bring in from its utils module?",
      "expect": [("src/click/core.py", 48), ("src/click/utils.py", 240)]},
 ]
-CASES = [*CASES, *GUARD_CASES]
+# Round 6 of the simulated customer (12 given and 8 self-written questions,
+# asked before these cases existed): what each answer needed, verified in
+# the sim database. ``generated`` lists text a generated evidence block the
+# model sees (an import map, a folder listing) must contain; each counts as
+# a target. Ordinary questions also fail on unjustified import following.
+R7_CASES = [
+    {"id": "R7 express response.js MIME lookup package", "user": "sim-onboard", "repo": "express", "workflow": "general",
+     "question": "Where does lib/response.js get its MIME type lookup from?",
+     "expect": [("lib/response.js", 22), ("package.json", 50)]},
+    {"id": "R7 express view.js requires incl. dynamic require", "user": "sim-onboard", "repo": "express",
+     "workflow": "general",
+     "question": "What does lib/view.js require from Node itself and from npm packages?",
+     "expect": [("lib/view.js", 16), ("lib/view.js", 18), ("package.json", 41), ("lib/view.js", 81)],
+     "generated": ["`require(mod)` -> dynamic import (target not resolvable statically)", "node:path", "node:fs"]},
+    {"id": "R7 flask Blueprint class whole", "user": "sim-lead", "repo": "flask", "workflow": "general",
+     "question": "Where is the Blueprint class that src/flask/__init__.py exports defined?",
+     "expect": [("src/flask/__init__.py", 3), ("src/flask/blueprints.py", 18), ("src/flask/blueprints.py", 104),
+                ("src/flask/blueprints.py", 128)]},
+    {"id": "R7 flask ctx.py from .globals", "user": "sim-lead", "repo": "flask", "workflow": "general",
+     "question": "What does src/flask/ctx.py import from .globals, and what are those objects?",
+     "expect": [("src/flask/ctx.py", 12), ("src/flask/globals.py", 40)]},
+    {"id": "R7 click termui echo whole", "user": "sim-first", "repo": "click", "workflow": "general",
+     "question": "Where does src/click/termui.py get its echo function from?",
+     "expect": [("src/click/termui.py", 25), ("src/click/utils.py", 240), ("src/click/utils.py", 333)]},
+    {"id": "R7 requests auth.py from ._internal_utils", "user": "sim-maint", "repo": "requests", "workflow": "general",
+     "question": "What does src/requests/auth.py import from ._internal_utils and where is it defined?",
+     "expect": [("src/requests/auth.py", 19), ("src/requests/_internal_utils.py", 26),
+                ("src/requests/_internal_utils.py", 36)]},
+    {"id": "R7 httpx default.py exception classes", "user": "sim-dev", "repo": "httpx", "workflow": "general",
+     "question": "Which exception classes does httpx/_transports/default.py map httpcore errors to, and where are "
+                 "they defined?",
+     "expect": [("httpx/_transports/default.py", 39), ("httpx/_transports/default.py", 95), ("httpx/_exceptions.py", 132),
+                ("httpx/_exceptions.py", 140), ("httpx/_exceptions.py", 175), ("httpx/_exceptions.py", 232),
+                ("pyproject.toml", 32)]},
+    {"id": "R7 ord flask sessions signing", "user": "sim-lead", "repo": "flask", "no_followed": True, "workflow": "general",
+     "question": "How does src/flask/sessions.py sign the session cookie?",
+     "expect": [("src/flask/sessions.py", 303), ("src/flask/sessions.py", 313)]},
+    {"id": "R7 ord httpx _urls builds a URL", "user": "sim-dev", "repo": "httpx", "no_followed": True, "workflow": "general",
+     "question": "Explain how httpx/_urls.py builds a URL from its parts.",
+     "expect": [("httpx/_urls.py", 77), ("httpx/_urls.py", 117)]},
+    {"id": "R7 ord express sendFile fails", "user": "sim-onboard", "repo": "express", "no_followed": True,
+     "workflow": "general",
+     "question": "What happens in lib/response.js when sendFile fails?",
+     "expect": [("lib/response.js", 375), ("lib/response.js", 410), ("lib/response.js", 413)]},
+    {"id": "R7 click invented AsyncCommand import (trap)", "user": "sim-first", "repo": "click", "workflow": "general",
+     "question": "In src/click/core.py, where is the AsyncCommand class it imports defined?",
+     "expect": [("src/click/core.py", None)],
+     "generated": ["src/click/formatting.py", "src/click/globals.py", "src/click/parser.py", "src/click/termui.py",
+                   "src/click/utils.py", "src/click/shell_completion.py"]},
+    {"id": "R7 express invented lib/express/router.js (trap)", "user": "sim-onboard", "repo": "express",
+     "workflow": "general",
+     "question": "Explain lib/express/router.js.",
+     "expect": [("lib/application.js", 26), ("package.json", 57)]},
+    {"id": "R7 ky Ky.ts pulls in timeout (unusual wording)", "user": "sim-admin", "repo": "ky-http", "workflow": "general",
+     "question": "source/core/Ky.ts pulls in `timeout` as a default import - chase it down: which file actually "
+                 "implements it, and what does it do to the AbortController?",
+     "expect": [("source/core/Ky.ts", 34), ("source/utils/timeout.ts", 11), ("source/utils/timeout.ts", 25),
+                ("source/utils/timeout.ts", 44)]},
+    {"id": "R7 ky timeout function defined (re-ask)", "user": "sim-admin", "repo": "ky-http", "workflow": "general",
+     "question": "Where is the timeout function that source/core/Ky.ts imports defined?",
+     "expect": [("source/utils/timeout.ts", 11), ("source/utils/timeout.ts", 44)]},
+    {"id": "R7 requests adapters urllib3 range", "user": "sim-maint", "repo": "requests", "workflow": "general",
+     "question": "Which bits of src/requests/adapters.py are borrowed from urllib3, and what urllib3 version range does "
+                 "the project accept?",
+     "expect": [("src/requests/adapters.py", 17), ("src/requests/adapters.py", 34), ("pyproject.toml", 21)]},
+    {"id": "R7 httpx get_environment_proxies", "user": "sim-dev", "repo": "httpx", "workflow": "general",
+     "question": "httpx/_client.py leans on get_environment_proxies for env proxy support - which module is that pulled "
+                 "in from, and what does the helper itself read?",
+     "expect": [("httpx/_client.py", 49), ("httpx/_utils.py", 30), ("httpx/_utils.py", 76)]},
+    {"id": "R7 ord click parser bare --", "user": "sim-first", "repo": "click", "no_followed": True, "workflow": "general",
+     "question": "Walk me through what src/click/parser.py does when it hits a bare `--` on the command line.",
+     "expect": [("src/click/parser.py", 333)]},
+    {"id": "R7 ord flask send_file wrapper", "user": "sim-lead", "repo": "flask", "no_followed": True, "workflow": "general",
+     "question": "I want to refactor send_file in src/flask/helpers.py - what does Flask's wrapper actually do before "
+                 "it hands off?",
+     "expect": [("src/flask/helpers.py", 402), ("src/flask/helpers.py", 528)]},
+    {"id": "R7 ord ky delay abort", "user": "sim-admin", "repo": "ky-http", "no_followed": True, "workflow": "general",
+     "question": "What happens in source/utils/delay.ts if the abort signal fires while it's waiting?",
+     "expect": [("source/utils/delay.ts", 15), ("source/utils/delay.ts", 19)]},
+    {"id": "R7 requests invented RetryPolicy (trap)", "user": "sim-maint", "repo": "requests", "workflow": "general",
+     "question": "Where does src/requests/sessions.py import its RetryPolicy class from?",
+     "expect": [("src/requests/sessions.py", None)]},
+    {"id": "R7 httpx invented _transports/http3.py (trap)", "user": "sim-dev", "repo": "httpx", "workflow": "general",
+     "question": "What does httpx/_transports/http3.py do, and which QUIC package does it depend on?",
+     "expect": [],
+     "generated": ["httpx/_transports/default.py", "httpx/_transports/mock.py", "httpx/_transports/wsgi.py"]},
+]
+CASES = [*CASES, *GUARD_CASES, *R7_CASES]
 
 
 _FOLLOWED_METHODS = {"imported_definition", "import_map", "external_package", "dependency"}
@@ -705,6 +792,8 @@ async def evaluate(database: str, only: str | None = None) -> dict:
                 {"target": f"{path}:{line}" if line else path, "found": any(_covers(source, path, line) for source in sources)}
                 for path, line in case["expect"]
             ]
+            generated = "\n".join(str(item.get("content") or "") for item in shown if item.get("_synthetic"))
+            hits.extend({"target": f"generated: {text}", "found": text in generated} for text in case.get("generated", []))
             avoid_ok = True
             avoid_count = 0
             if case.get("avoid"):
@@ -771,9 +860,9 @@ def main() -> int:
     print(f"\nTarget recall {report['found']}/{report['total']} = {report['recall']:.0%}; "
           f"cases fully passing {report['cases_passed']}/{report['cases']}")
     for label, prefix in (("existing", None), ("R4", "R4 "), ("R5", "R5 "), ("R6", "R6 "),
-                          ("G ordinary", "G ord "), ("G import", "G imp ")):
+                          ("G ordinary", "G ord "), ("G import", "G imp "), ("R7", "R7 ")):
         group = [result for result in report["results"] if (result["id"].startswith(prefix) if prefix else
-                                                             not re.match(r"(?:R[4-6]|G) ", result["id"]))]
+                                                             not re.match(r"(?:R[4-7]|G) ", result["id"]))]
         if group:
             passed = sum(1 for result in group if result.get("found") == result.get("total") and result.get("avoid_ok", True))
             print(f"  {label}: {sum(result['found'] for result in group)}/{sum(result['total'] for result in group)} "
