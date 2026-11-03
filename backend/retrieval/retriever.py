@@ -4181,27 +4181,44 @@ class _ImportFollowing:
         self.hops: list[dict] = []
         # The repository's declared dependencies, once read.
         self.index: dict | None = None
+        # Edges and file lines already read for this question: following
+        # re-reads the same entry files and forwarding modules.
+        self._edges: dict[str, list[Dict]] = {}
+        self._lines: dict[str, dict[int, str]] = {}
 
     async def edges(self, paths: list[str]) -> dict[str, list[Dict]]:
-        placeholders = ",".join("?" for _ in paths)
-        rows = await self.store.fetch_all(
-            "SELECT source_file, target_file, import_name, line_number FROM repo_dependencies "
-            f"WHERE repo_id = ? AND source_file IN ({placeholders}) AND line_number > 0 "
-            "ORDER BY source_file, line_number LIMIT 2000",
-            [self.repo_id, *paths],
-        )
-        by_file: dict[str, list[Dict]] = {}
-        for row in rows:
-            by_file.setdefault(str(row.get("source_file") or ""), []).append(row)
-        return by_file
+        missing = [path for path in dict.fromkeys(paths) if path and path not in self._edges]
+        if missing:
+            placeholders = ",".join("?" for _ in missing)
+            rows = await self.store.fetch_all(
+                "SELECT source_file, target_file, import_name, line_number FROM repo_dependencies "
+                f"WHERE repo_id = ? AND source_file IN ({placeholders}) AND line_number > 0 "
+                "ORDER BY source_file, line_number LIMIT 2000",
+                [self.repo_id, *missing],
+            )
+            fetched: dict[str, list[Dict]] = {path: [] for path in missing}
+            for row in rows:
+                fetched.setdefault(str(row.get("source_file") or ""), []).append(row)
+            # A result the row limit cut is not kept: a later call reads it again.
+            if len(rows) < 2000:
+                self._edges.update(fetched)
+            else:
+                return {path: self._edges.get(path) or fetched.get(path, []) for path in paths
+                        if self._edges.get(path) or fetched.get(path)}
+        return {path: self._edges[path] for path in dict.fromkeys(paths) if self._edges.get(path)}
 
     async def read(self, paths: list[str]) -> dict[str, dict[int, str]]:
         from retrieval.code_search import indexed_file_lines
 
         wanted = [path for path in dict.fromkeys(paths) if path]
-        if not wanted:
-            return {}
-        return await indexed_file_lines(self.store, self.repo_id, wanted, staging_prefix=self.staging_prefix)
+        missing = [path for path in wanted if path not in self._lines]
+        if missing:
+            found = await indexed_file_lines(self.store, self.repo_id, missing, staging_prefix=self.staging_prefix)
+            # indexed_file_lines reads a bounded number of files per call.
+            for path in missing:
+                if path in found:
+                    self._lines[path] = found[path]
+        return {path: self._lines[path] for path in wanted if self._lines.get(path)}
 
 
 def _statement_targets(statement: Dict, edges: list[Dict], statements: list[Dict] | None = None) -> list[str]:
@@ -5277,6 +5294,10 @@ async def _forwarded_definition(helper: _ImportFollowing, target: str, lines: di
     statements = provenance.import_statements(target, _numbered(lines))
     holders, forwards = _forwarding_statements(statements, name)
     if not holders and not forwards:
+        return None
+    # Past the hop limit only a name bound by an outside import (an alias,
+    # below) is still answered here; nothing else needs the edges.
+    if hops >= REEXPORT_EXTRA_HOPS and not (holders and name is not None):
         return None
     edges = (await helper.edges([target])).get(target, [])
     if holders:
