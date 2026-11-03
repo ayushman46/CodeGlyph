@@ -28,6 +28,9 @@
   "In practice, ...") and the section holds another question word.
 * One top-level assignment pattern (module constants, defaults, assigned
   names); ``else: x = 1`` is not a declaration of ``else``.
+* The go/no-go verdict rule is in the prompt only for a question that asks
+  whether to go ahead, and names the line a change would touch without
+  telling an ask-mode answer to change it.
 * ``setup.cfg`` mentioned in a comment or a string of the evidence is not a
   member of shown code: an invented file named without lines stays flagged.
 
@@ -299,6 +302,25 @@ class TopLevelAssignmentTests(unittest.TestCase):
                            ("let retries: number = 2", "retries")):
             self.assertEqual(top_level_assignment(line).group("name"), name)
             self.assertIsNone(python_module_assignment(line), line)
+
+
+class GoNoGoRuleTests(unittest.TestCase):
+    def prompt(self, question: str) -> str:
+        from agent.agent import build_answer_messages
+
+        messages = build_answer_messages(question, "evidence", evidence_plan=retriever.build_evidence_plan(question))
+        return messages[0]["content"]
+
+    def test_the_verdict_rule_is_only_for_go_no_go_questions(self):
+        for question in ("We want to flip the default query parser back to extended. Is it a go?",
+                         "Should we change the default of SESSION_COOKIE_SAMESITE to Lax?",
+                         "Is it safe to switch the default query parser from simple to extended?",
+                         "Give me a go/no-go risk summary for changing make_response"):
+            self.assertIn("**Go with conditions**", self.prompt(question), question)
+        for question in ("What would break if we changed the default timeout from 10 seconds?",
+                         "By default, does httpx follow redirects?", "How does res.cookie handle the signed option?"):
+            self.assertNotIn("**Go with conditions**", self.prompt(question), question)
+        self.assertNotIn("cite that line and change it", self.prompt("Is it a go?"))
 
 
 class MemberReferenceTests(ImportFollowingStoreCase):

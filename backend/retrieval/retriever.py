@@ -429,6 +429,21 @@ def question_requests_overview_files(query: str, requested_paths: list[str]) -> 
     return any(is_overview_file(path) for path in requested_paths) or is_explicit_overview_request(query)
 
 
+# "Is it a go?", "go/no-go", "Should we change the default ...?", "Is it safe
+# to switch ...?": the question asks for a decision about a change.
+GO_NO_GO_QUESTION_PATTERN = re.compile(
+    r"\bgo\s*(?:/|or)\s*no[\s-]?go\b|\bis\s+(?:it|this|that)\s+a\s+go\b"
+    r"|\bshould\s+(?:we|i)\s+(?:change|switch|flip|turn|move|drop|remove|upgrade|bump|enable|disable|raise|lower)\b"
+    r"|\b(?:is\s+it|would\s+it\s+be)\s+safe\s+to\s+(?:change|switch|flip|turn|move|drop|remove|upgrade|bump|"
+    r"enable|disable|raise|lower)\b",
+    re.IGNORECASE,
+)
+
+
+def is_go_no_go_question(query: str) -> bool:
+    return bool(GO_NO_GO_QUESTION_PATTERN.search(query or ""))
+
+
 def is_impact_question(query: str) -> bool:
     """What depends on X / what breaks if X changes, including go/no-go and risk wording."""
     return bool(IMPACT_QUESTION_PATTERN.search(query) or CHANGE_RISK_PATTERN.search(query))
@@ -595,6 +610,7 @@ def build_evidence_plan(query: str, workflow: str = "general") -> dict:
         # a history question ranks it up (changelog_boost).
         "changelog_allowed": changelog_admitted(query),
         "changelog_boost": is_release_history_question(query),
+        "go_no_go": is_go_no_go_question(query),
         "tests_excluded": question_excludes_tests(query),
         "docs_excluded": question_excludes_docs(query),
     }
