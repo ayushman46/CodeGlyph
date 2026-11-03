@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import posixpath
 import re
 from collections import defaultdict
 from typing import Dict, List
@@ -2732,7 +2733,15 @@ async def _named_file_evidence(
     if importer_question:
         jobs["importer_files"] = importer_files(store, repo_id, actual_paths)
     unresolved = list(evidence_plan.get("missing_files") or [])
-    if follows_imports(query, rows, actual_paths, unresolved):
+    import_rows = rows
+    if _code_written_names(query) and any(
+            not any(row.get("file_path") == path and int(row.get("start_line") or 0) <= 1 for row in rows)
+            for path in actual_paths):
+        # A name written as code (`timeout`, ``normalizeRetryOptions``) may
+        # be a binding of an import the fetched sections do not include: the
+        # files' first sections hold their imports, whatever the wording.
+        import_rows = [*rows, *await _file_heads(store, repo_id, actual_paths, staging_prefix)]
+    if follows_imports(query, import_rows, actual_paths, unresolved):
         # The sections of the named files that will be shown (as selected
         # below, before related evidence takes its share of the budget).
         shown_leading, _ = select_named_sections(
@@ -2830,6 +2839,29 @@ async def _named_file_evidence(
             evidence_plan["absent_terms"] = list(dict.fromkeys([*(evidence_plan.get("absent_terms") or []), *(
                 name for name in unretrieved if name.lower() in absent)]))
     return evidence
+
+
+def _code_written_names(query: str) -> list[str]:
+    """Names a question writes as code: backticked, or identifier-shaped
+    (``normalizeRetryOptions``, ``url_for``)."""
+    text = _without_file_paths(strip_answer_instructions(query))
+    names = [match.group(1).split(".")[-1] for match in _BACKTICK_TOKEN.finditer(text)]
+    names.extend(match.group(0) for match in _QUESTION_TOKEN.finditer(re.sub(r"`[^`]*`", " ", text))
+                 if _identifier_shaped(match.group(0)))
+    return list(dict.fromkeys(names))
+
+
+async def _file_heads(store, repo_id: str, paths: list[str], staging_prefix: str | None) -> list[Dict]:
+    """The first indexed section of each file (where its imports are)."""
+    heads: list[Dict] = []
+    for path in paths[:2]:
+        rows = await store.fetch_all(
+            "SELECT id, file_path, start_line, end_line, language, symbols, content FROM chunks "
+            "WHERE repo_id = ? AND file_path = ? ORDER BY start_line LIMIT 3",
+            [repo_id, path],
+        )
+        heads.extend(exclude_staged(list(rows or []), staging_prefix)[:1])
+    return heads
 
 
 def _note_unretrieved_names(evidence_plan: dict, focus: dict, chunks: list[Dict]) -> None:
@@ -4360,6 +4392,9 @@ def _import_map(paths: list[str], statements_by_path: dict[str, list[Dict]], rea
         specifiers.pop(key, None)
     return {
         "_import_specifiers": specifiers,
+        # ``source/utils/timeout.js``: a relative specifier joined to its
+        # file's folder, the path an answer may write for the import.
+        "_import_paths": import_specifier_paths(statements_by_path),
         # The manifest line of each package this map names is checked
         # evidence: citing `package.json:L35` for ``accepts`` is backed.
         "_evidence_lines": {path: sorted(set(numbers)) for path, numbers in manifest_lines.items()},
@@ -4379,6 +4414,32 @@ def _import_map(paths: list[str], statements_by_path: dict[str, list[Dict]], rea
 
 
 IMPORT_MAP_NAMES = 16
+
+
+def import_specifier_paths(statements_by_path: dict[str, list[Dict]]) -> dict[str, str]:
+    """``{joined path: resolved file}`` for the relative JavaScript imports
+    of the named files (``../utils/timeout.js`` in source/core/Ky.ts gives
+    ``source/utils/timeout.js`` -> source/utils/timeout.ts). A joined path
+    that two imports resolve differently is left out."""
+    paths: dict[str, str] = {}
+    conflicting: set[str] = set()
+    for path, statements in statements_by_path.items():
+        for statement in statements:
+            specifier = str(statement.get("specifier") or "")
+            if statement.get("kind") != "local" or not statement.get("targets") or not specifier.startswith((".", "/")) \
+                    or not path.endswith(tuple(_JS_SOURCE_SUFFIXES)):
+                continue
+            joined = posixpath.normpath(posixpath.join(posixpath.dirname(path), specifier)).lstrip("/")
+            if joined.startswith("..") or joined == statement["targets"][0]:
+                continue
+            if paths.setdefault(joined, statement["targets"][0]) != statement["targets"][0]:
+                conflicting.add(joined)
+    for joined in conflicting:
+        paths.pop(joined, None)
+    return paths
+
+
+_JS_SOURCE_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte")
 
 
 def _import_counts(path: str, statements: list[Dict]) -> list[str]:
