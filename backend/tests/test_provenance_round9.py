@@ -148,6 +148,53 @@ PROXY_ERRORS = {
 }
 
 
+def _click_testing() -> str:
+    filler = "".join(f"    def helper_{index}(self, value):\n        value = str(value)\n        return value\n\n" for index in range(45))
+    return (
+        "import os\n"
+        "import sys\n\n"
+        "from . import termui\n"
+        "from . import utils\n\n\n"
+        "class CliRunner:\n"
+        "    \"\"\"Runs a command for tests: CliRunner().invoke(cli).\"\"\"\n\n"
+        "    def __init__(self, charset='utf-8'):\n        self.charset = charset\n\n"
+        + filler +
+        "    def isolation(self, input=None):\n"
+        "        old_visible_prompt_func = termui.visible_prompt_func\n"
+        "        old_hidden_prompt_func = termui.hidden_prompt_func\n"
+        "        old__getchar_func = termui._getchar\n"
+        "        old_should_strip_ansi = utils.should_strip_ansi\n\n"
+        "        termui.visible_prompt_func = input\n"
+        "        termui.hidden_prompt_func = input\n"
+        "        termui._getchar = input\n"
+        "        utils.should_strip_ansi = lambda: True\n"
+        "        try:\n"
+        "            yield\n"
+        "        finally:\n"
+        "            termui.visible_prompt_func = old_visible_prompt_func\n"
+        "            termui.hidden_prompt_func = old_hidden_prompt_func\n"
+        "            termui._getchar = old__getchar_func\n\n"
+        + filler.replace("helper_", "other_") +
+        "    def invoke(self, cli):\n"
+        "        runner = CliRunner()\n"
+        "        with self.isolation():\n"
+        "            return cli.main(standalone_mode=False)\n"
+    )
+
+
+CLICK_TESTING = {
+    "pyproject.toml": '[project]\nname = "click"\n',
+    "src/click/termui.py": (
+        "import typing as t\n\n"
+        "visible_prompt_func: t.Callable[[str], str] = input\n\n\n"
+        "def hidden_prompt_func(prompt: str) -> str:\n    import getpass\n\n    return getpass.getpass(prompt)\n\n\n"
+        "_getchar: t.Callable[[bool], str] | None = None\n"
+    ),
+    "src/click/utils.py": "def should_strip_ansi(stream=None, color=None):\n    return color is None\n",
+    "src/click/testing.py": _click_testing(),
+}
+
+
 class StarBoundNameTests(ImportFollowingStoreCase):
     async def test_names_written_as_code_are_followed_through_star_imports_without_import_wording(self):
         repo_id = await self.add_repo(STAR_TRANSPORTS)
@@ -264,6 +311,36 @@ class MemberReferenceTests(ImportFollowingStoreCase):
                      "content": "var config = require(\"config.json\");"}]
         _, references = await validate_answer_references(self.store, repo_id, "It reads `config.json`.", evidence)
         self.assertEqual([item["reason"] for item in references], ["not_in_index"])
+
+
+class NamedModuleUseTests(ImportFollowingStoreCase):
+    async def test_the_lines_that_use_the_named_module_are_shown_with_its_definitions(self):
+        repo_id = await self.add_repo(CLICK_TESTING)
+        chunks = await self.retrieve(
+            repo_id, "CliRunner in src/click/testing.py does `from . import termui` and swaps out some termui things "
+                     "while invoking. Which termui attributes get patched, and where are they defined?")
+        testing = CLICK_TESTING["src/click/testing.py"]
+        # Shown before the rest of the file's sections (which the context
+        # budget cuts first): with the imported definitions.
+        import_map = next(index for index, chunk in enumerate(chunks) if chunk.get("_synthetic") == "import_map")
+        for needle in ("termui.visible_prompt_func = input", "old_visible_prompt_func = termui.visible_prompt_func",
+                       "termui._getchar = input"):
+            self.assertTrue(_covering(chunks[:import_map], "src/click/testing.py", _line_of(testing, needle)), needle)
+        termui = CLICK_TESTING["src/click/termui.py"]
+        for needle in ("visible_prompt_func:", "def hidden_prompt_func", "_getchar:"):
+            self.assertTrue(_covering(chunks, "src/click/termui.py", _line_of(termui, needle)), needle)
+
+    def test_uses_already_shown_get_no_window_of_their_own(self):
+        lines = {number: text for number, text in enumerate(_click_testing().split("\n"), 1)}
+        statement = {"path": "src/click/testing.py"}
+        chosen = [{"via_module": "termui", "name": "_getchar", "statement": statement}]
+        line = _line_of(_click_testing(), "termui._getchar = input")
+        shown = [{"file_path": "src/click/testing.py", "start_line": 1, "end_line": max(lines)}]
+        self.assertEqual(retriever._module_use_windows(chosen, {"src/click/testing.py": lines}, shown, {"termui"}, {}), [])
+        windows = retriever._module_use_windows(chosen, {"src/click/testing.py": lines}, [], {"termui"}, {})
+        self.assertTrue(any(window["start_line"] <= line <= window["end_line"] for window in windows))
+        # A module the question does not name is not asked about.
+        self.assertEqual(retriever._module_use_windows(chosen, {"src/click/testing.py": lines}, [], {"utils"}, {}), [])
 
 
 if __name__ == "__main__":

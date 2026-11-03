@@ -3275,11 +3275,12 @@ async def _named_file_evidence(
         # files' first sections hold their imports, whatever the wording.
         import_rows = [*rows, *await _file_heads(store, repo_id, actual_paths, staging_prefix)]
     if follows_imports(query, import_rows, actual_paths, unresolved):
-        # The sections of the named files that will be shown (as selected
-        # below, before related evidence takes its share of the budget).
-        shown_leading, _ = select_named_sections(
-            ranked, max(2, section_limit // max(1, len(actual_paths))), NAMED_FILE_LEADING_SECTIONS,
-        )
+        # The sections of the named files that will be shown. Below, related
+        # evidence takes its share of the budget first and each file keeps
+        # at least two sections, so only what two sections per file show is
+        # certain (with more, overlapping sections merge into longer spans
+        # than the final choice may have).
+        shown_leading, _ = select_named_sections(ranked, 2, NAMED_FILE_LEADING_SECTIONS)
         # Only the leading sections are certain to be shown (the related
         # evidence below shrinks the rest, and the context budget cuts it
         # first), so an import line outside them gets its own small window.
@@ -4720,6 +4721,7 @@ async def import_following_evidence(
                                   evidence_plan=evidence_plan)
         if window:
             import_windows.append(window)
+    import_windows.extend(_module_use_windows(chosen, named_lines, covered, helper.tokens, evidence_plan))
     note_external_packages(evidence_plan, [
         entry["dependency"] for entry in sorted(externals.values(), key=lambda entry: entry["priority"])
     ])
@@ -4895,6 +4897,44 @@ def _expand_module_members(chosen: list[dict], files: dict[str, dict[int, str]],
         expanded.extend({**item, "name": member, "how": "member", "via_module": item["local"]}
                         for member in members[:limit])
     return expanded
+
+
+MODULE_USE_WINDOWS = 2
+
+
+def _module_use_windows(chosen: list[dict], named_lines: dict[str, dict[int, str]], covered: list[Dict],
+                        tokens: set[str], evidence_plan: dict) -> list[Dict]:
+    """The named file's lines that use a module import the question names
+    (``termui.visible_prompt_func = visible_input`` for "which termui
+    attributes get patched"), when its shown sections leave them out: what
+    the file does with the module is what was asked, not only where the
+    module's names are defined. At most MODULE_USE_WINDOWS small windows."""
+    uses: dict[str, dict[int, list[str]]] = {}
+    for item in chosen:
+        local = item.get("via_module")
+        if not local or local not in tokens:
+            continue
+        path = item["statement"]["path"]
+        lines = named_lines.get(path) or {}
+        pattern = re.compile(rf"(?<![\w$.]){re.escape(local)}\s*\.\s*({re.escape(item['name'])})(?![\w$])")
+        for number, text in lines.items():
+            if pattern.search(text) and not any(_covers_line(chunk, path, number) for chunk in covered):
+                uses.setdefault(path, {}).setdefault(number, []).append(f"{local}.{item['name']}")
+    windows: list[Dict] = []
+    for path, found in uses.items():
+        lines = named_lines.get(path) or {}
+        # The longest runs of uses first: a block that swaps several names.
+        groups = sorted(_group_lines(list(found), context=1), key=lambda group: (-len(group[2]), group[0]))
+        for first, last, matched in groups[:MODULE_USE_WINDOWS - len(windows)]:
+            names = list(dict.fromkeys(name for number in matched for name in found[number]))
+            window = _evidence_window(
+                path, lines, first, last, language=None, label=None, method="requested_file", evidence_plan=evidence_plan,
+                reason="Explicit file path requested in the question; where it uses "
+                       + ", ".join(f"`{name}`" for name in names[:6]) + f" ({_line_list(matched)})")
+            if window:
+                window["_reserve_budget"] = True
+                windows.append(window)
+    return windows
 
 
 _CLASS_BASES = re.compile(
