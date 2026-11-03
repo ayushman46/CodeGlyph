@@ -18,6 +18,7 @@ Database tests use a temporary embedded libSQL file seeded through the real
 chunker (see test_import_following.py). No network.
 """
 
+import re
 import unittest
 
 from agent.agent import build_answer_messages
@@ -294,8 +295,10 @@ class MultiNameImportTests(ImportFollowingStoreCase):
             self.assertTrue(_covering(chunks, "src/req/exceptions.py", line), name)
         import_map = next(chunk for chunk in chunks if chunk.get("_synthetic") == "import_map")
         self.assertIn("imports exactly 10 names from `.exceptions` (3 statements", import_map["content"])
-        # Every name of the multi-line statement is listed, not the first six.
-        statement_line = next(line for line in import_map["content"].split("\n") if line.startswith("L5 `.exceptions`"))
+        # Every name of the multi-line statement is listed, not the first six
+        # (adjacent statements of the module share one line: "L5-L15 `.exceptions`").
+        statement_line = next(line for line in import_map["content"].split("\n")
+                              if re.match(r"L5\b[^`]*`\.exceptions`", line))
         self.assertIn("StreamConsumedError", statement_line)
         # The other module is not followed.
         self.assertFalse([chunk for chunk in chunks if chunk.get("file_path") == "src/req/utils.py"])

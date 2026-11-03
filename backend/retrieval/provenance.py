@@ -540,6 +540,50 @@ def import_statements(path: str, numbered: list[tuple[int, str]]) -> list[dict]:
     return []
 
 
+# ``require(mod)``, ``import(name)``, ``importlib.import_module(name)``,
+# ``__import__(name)``: an import whose module is computed at run time.
+_JS_DYNAMIC_CALL = re.compile(r"""(?<![\w$.])(require|import)\(\s*(?!['"`]|\))([^)\n]{1,80})\)""")
+_PY_DYNAMIC_CALL = re.compile(r"""(?<![\w.])((?:importlib\.)?import_module|__import__)\(\s*(?!['"])([^)\n]{1,80})\)""")
+
+
+def dynamic_imports(path: str, numbered: list[tuple[int, str]]) -> list[dict]:
+    """Imports whose module is an expression (``require(mod)`` in
+    lib/view.js loading a template engine): ``{line, text}``. Their target
+    cannot be resolved statically, so no graph edge exists for them.
+    Comments, docstrings and block comments are skipped."""
+    language = language_of(path)
+    pattern = _JS_DYNAMIC_CALL if language == "js" else _PY_DYNAMIC_CALL if language == "python" else None
+    if pattern is None:
+        return []
+    found: list[dict] = []
+    in_comment = False
+    open_quote: str | None = None
+    for number, line in numbered:
+        stripped = line.strip()
+        if language == "js":
+            if in_comment:
+                in_comment = "*/" not in stripped
+                continue
+            if stripped.startswith("/*") and "*/" not in stripped[2:]:
+                in_comment = True
+                continue
+            if not stripped or stripped.startswith(("//", "*")):
+                continue
+            code = line.split("//", 1)[0]
+        else:
+            if open_quote is not None or not stripped or stripped.startswith("#"):
+                if '"""' in line or "'''" in line:
+                    open_quote = triple_quote_state(line, open_quote)
+                continue
+            if '"""' in line or "'''" in line:
+                open_quote = triple_quote_state(line, open_quote)
+            code = line.split("#", 1)[0]
+        match = pattern.search(code)
+        if match:
+            found.append({"line": number, "text": f"{match.group(1)}({match.group(2).strip()})"})
+    return found[:12]
+
+
 # Specifiers a bundler or tsconfig maps to local code (``@/components``,
 # ``~/lib``, ``#internal``, ``$lib/utils``) or to a generated module
 # (``virtual:pwa-register``): never a package name.

@@ -224,8 +224,10 @@ class FollowOnlyWhenTheCodeSaysSoTests(ImportFollowingStoreCase):
         # "React" names only the package: the group is "the hooks".
         self.assertEqual(group("List the React hooks in src/hooks/useAuth.ts", {"useSession"})["words"], ["hook"])
         self.assertIsNone(group("Why are there two exception types in app/errors.py?", {"Base"}))
+        # A qualifier that is itself a kind ("exception") brings that kind's
+        # name words: an exception type may be called ``*Error`` (round 6).
         self.assertEqual(group("Why are there two exception types in app/errors.py?", {"BaseException"})["words"],
-                         ["exception"])
+                         ["exception", "error"])
 
     def test_a_package_binding_alone_does_not_start_following(self):
         rows = [{"file_path": "src/hooks/useAuth.ts", "start_line": 1, "content": (

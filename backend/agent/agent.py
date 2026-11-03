@@ -304,6 +304,13 @@ The selected workflow is **{plan.get('label', workflow)}**. Its focus is: {workf
         notes.append("Paths in the question that are import specifiers: " + "; ".join(
             f"`{request}` resolves to `{target}`" for request, target in list(plan["requested_imports"].items())[:4]
         ) + ".")
+    partial = [str(item) for item in plan.get("partial_declarations") or [] if str(item).strip()][:6]
+    if partial:
+        notes.append(
+            "These evidence windows show only the start of a declaration (their header says [partial]): "
+            + "; ".join(partial) + ". Never call such a window the full definition or implementation; say that the "
+            "rest of the declaration (up to the line its header names) was not shown."
+        )
     importers = plan.get("importers") or {}
     if importers.get("targets"):
         targets = ", ".join(f"`{path}`" for path in importers["targets"])

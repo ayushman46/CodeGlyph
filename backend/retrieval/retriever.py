@@ -2806,6 +2806,10 @@ async def _named_file_evidence(
             and int(row.get("end_line") or 0) <= int(other.get("end_line") or 0) for other in imported
         ):
             imported.append(row)
+    for row in imported:
+        # Small and asked for: the named file's long sections must not
+        # crowd it out of the context budget (they are cut first).
+        row["_reserve_budget"] = True
     file_count = max(1, len(actual_paths))
     per_file_limit = max(2, (section_limit - len(companions) - sum(1 for row in imported if not row.get("_synthetic"))) // file_count)
     leading, rest = select_named_sections(ranked, per_file_limit, NAMED_FILE_LEADING_SECTIONS)
@@ -2888,6 +2892,9 @@ IMPORTED_DEFINITION_SECTIONS = 3
 IMPORTED_DEFINITION_LINES = 40
 # A declaration that ends this few lines past the window is shown whole.
 DECLARATION_END_GRACE_LINES = 20
+# The one definition a question asks for is shown whole up to this many
+# lines; a longer one is cut and its window marked partial.
+WHOLE_DECLARATION_LINES = 120
 # "What does X import from ../utils?": one shorter definition per module.
 NAMED_MODULE_DEFINITION_SECTIONS = 9
 NAMED_MODULE_DEFINITION_LINES = 16
@@ -3072,14 +3079,21 @@ def question_name_group(query: str, names: set[str] | frozenset[str] | None = No
         words = [word.lower() for word in match.group(1).split()
                  if word.lower() not in _GROUP_QUALIFIER_FILLER and len(word) >= 3]
         if names is not None:
-            # From the kind backwards, while the code has the word.
+            # From the kind backwards, while the code has the word (or, for
+            # a word that is itself a kind, one of that kind's name words).
             carried = [word for name in names for word in _name_words(name)]
             kept: list[str] = []
             for word in reversed(words):
-                if not any(_word_matches(item, word) for item in carried):
+                if not any(_word_matches(item, wanted) for item in carried for wanted in _qualifier_words(word)):
                     break
                 kept.insert(0, word)
             words = kept
+        head_kind = _kind_of_word(words[-1]) if words and not _GROUP_KINDS[kind] else None
+        if head_kind:
+            # "the exception classes": classes that are exceptions, which
+            # code names ``*Error`` as often as ``*Exception``.
+            heads = list(_GROUP_KINDS[head_kind])
+            return {"words": list(dict.fromkeys([*words[:-1], *heads])), "heads": heads, "kind": kind}
         if words and _GROUP_KINDS[kind]:
             # A kind that names carry is the head: "the error handlers" are
             # ``*Handler`` names about errors, not ``_CollectErrors``.
@@ -3092,6 +3106,19 @@ def question_name_group(query: str, names: set[str] | frozenset[str] | None = No
         if _GROUP_KINDS[kind]:
             return {"words": list(_GROUP_KINDS[kind]), "heads": list(_GROUP_KINDS[kind]), "kind": kind}
     return None
+
+
+def _kind_of_word(word: str) -> str | None:
+    """The group kind a qualifier word names, when that kind has name words
+    of its own (``exception`` -> exceptions: ``*Exception``, ``*Error``)."""
+    lowered = word.lower()
+    named = [kind for kind in _GROUP_KINDS if lowered in {kind, kind[:-1]}]
+    return next((kind for kind in named if _GROUP_KINDS[kind]), None)
+
+
+def _qualifier_words(word: str) -> tuple[str, ...]:
+    kind = _kind_of_word(word)
+    return tuple(dict.fromkeys([word, *(_GROUP_KINDS[kind] if kind else ())]))
 
 
 def _name_words(name: str) -> list[str]:
@@ -3277,14 +3304,25 @@ def _declaration_line(lines: dict[int, str], name: str) -> int | None:
     return nested
 
 
-def _declaration_end(lines: dict[int, str], line: int, limit: int) -> int:
+def _declaration_extent(lines: dict[int, str], line: int) -> int:
+    """The last line of the declaration on ``line`` (its closing brace or
+    last indented line)."""
     from retrieval.code_search import _block_end, _indent
 
     ordered = _file_list(lines)
-    end = _block_end(ordered, line - 1, _indent(ordered[line - 1]))
-    if end - line + 1 <= limit + DECLARATION_END_GRACE_LINES:
+    if not 1 <= line <= len(ordered):
+        return line
+    return max(line, _block_end(ordered, line - 1, _indent(ordered[line - 1])))
+
+
+def _declaration_end(lines: dict[int, str], line: int, limit: int, whole: int = 0) -> int:
+    """Where a window of the declaration on ``line`` ends: the declaration's
+    end when it is short (``limit`` plus a grace, or ``whole`` lines), else
+    ``limit`` lines in."""
+    end = _declaration_extent(lines, line)
+    if end - line + 1 <= max(limit + DECLARATION_END_GRACE_LINES, whole):
         # Cheap to show whole: ``function View() {`` through its closing brace.
-        return max(line, end)
+        return end
     return max(line, min(end, line + limit - 1))
 
 
@@ -3457,7 +3495,11 @@ def _file_group(query: str, local: set[str], declared: set[str]) -> dict | None:
     group = question_name_group(query, local)
     if not group or not any(group_match_score(name, group) for name in local):
         return None
-    if any(group_match_score(name, group) for name in declared) and not IMPORT_WORDING.search(query):
+    # A group of classes is the file's own only when it declares such
+    # classes (``map_httpcore_exceptions`` is a function, not one).
+    own = [name for name in declared if group_match_score(name, group)
+           and (group["kind"] not in _CLASS_KINDS or _type_like(name))]
+    if own and not IMPORT_WORDING.search(query):
         return None
     return group
 
@@ -3761,6 +3803,7 @@ async def import_following_evidence(
     files = await helper.read([*(item["target"] for item in chosen), *manifests]) if (chosen or manifests) else {}
     chosen = _expand_star_imports(chosen, files, helper.tokens)
     chosen = _expand_module_members(chosen, files, named_lines, helper.group, helper.tokens)
+    chosen = _expand_group_by_bases(chosen, files, helper.group)
     # A group of names ("the error classes it exports"), the members of a
     # module import, or every name of the one or two modules the question
     # names (``from .exceptions import (...)``) each get a short window.
@@ -3774,38 +3817,79 @@ async def import_following_evidence(
                     else NAMED_MODULE_DEFINITION_LINES if section_cap <= NAMED_MODULE_DEFINITION_SECTIONS
                     else MULTI_NAME_DEFINITION_LINES)
 
-    windows: list[Dict] = []
+    candidates: list[Dict] = []
     reached: dict[int, list[str]] = {}
     shown: set[tuple[str, int]] = set()
+    partial: list[str] = []
     for item in chosen:
-        if len(windows) >= section_cap:
-            break
         statement, target, name = item["statement"], item["target"], item["name"]
         target_lines = files.get(target) or (await helper.read([target])).get(target) or {}
         if not target_lines:
             continue
-        found = await _imported_definition(helper, target, target_lines, name, item["how"], limit=window_lines)
+        # The one definition the question asks for is shown whole when it
+        # is not long (a 95-line function, not its first 40 lines).
+        whole = (WHOLE_DECLARATION_LINES if not candidates and item["priority"] == 0
+                 and section_cap <= IMPORTED_DEFINITION_SECTIONS else 0)
+        found = await _imported_definition(helper, target, target_lines, name, item["how"], limit=window_lines,
+                                           whole=whole)
         if not found:
             continue
         defined_in, line, last, label, detail = found
+        defined_lines = files.get(defined_in) or (await helper.read([defined_in])).get(defined_in) or {}
+        files.setdefault(defined_in, defined_lines)
+        extent = _declaration_extent(defined_lines, line) if defined_lines else last
+        cut = extent > last
         notes = reached.setdefault(id(statement), [])
-        note = f"{label} at {defined_in}:{line}" + (f"-{last}" if last > line else "")
+        note = f"{label} at {defined_in}:{line}" + (f"-{last}" if last > line else "") + (
+            f" (partial: the declaration runs to line {extent})" if cut else "")
         if note not in notes:
             notes.append(note)
         if (defined_in, line) in shown or any(_covers_line(chunk, defined_in, line) for chunk in covered):
             continue
-        defined_lines = files.get(defined_in) or (await helper.read([defined_in])).get(defined_in) or {}
         if item.get("via_module"):
             # ``from . import types`` imports the module, not the name.
             detail += f"; the module is imported, and {statement['path']} uses it as `{item['via_module']}.{name}`"
+        if cut:
+            detail += f"; partial: lines {line}-{last} of the declaration's {line}-{extent}"
         reason = (f"Imported definition: {label}, loaded by {statement['path']}:{statement['first_line']} "
                   f"(`{statement['specifier']}`){detail}")
         window = _evidence_window(defined_in, defined_lines, line, last, language=None, label=name,
                                   method="imported_definition", reason=reason, evidence_plan=evidence_plan)
         if window:
             window["_relevance_score"] = 1.5
-            windows.append(window)
+            if cut:
+                window["_declaration_span"] = [line, extent]
+            asked = bool(item.get("wide") or item.get("requested") or item["priority"] == 0)
+            window["_notes"] = [(id(statement), note, f"{label} at {defined_in}:{line}", name or label, asked)]
+            candidates.append(window)
             shown.add((defined_in, line))
+    if section_cap > IMPORTED_DEFINITION_SECTIONS:
+        # Many short definitions: touching ones share a window.
+        candidates = _merge_adjacent_windows(candidates, files, window_lines * 5)
+    windows = candidates[:section_cap]
+    # Names over the section bound keep their declaration line in the import
+    # map, and the answer is told how many have no window.
+    omitted: list[str] = []
+    for window in candidates[section_cap:]:
+        for statement_id, note, bare, name, asked in window.pop("_notes", []):
+            notes = reached.get(statement_id) or []
+            if note not in notes:
+                continue
+            if asked:
+                notes[notes.index(note)] = f"{bare} (no definition window: over the bound)"
+                omitted.append(name)
+            else:
+                # Not asked about: as if not followed.
+                notes.remove(note)
+    for statement_id in [key for key, notes in reached.items() if not notes]:
+        reached.pop(statement_id)
+    for window in windows:
+        window.pop("_notes", None)
+        span = window.get("_declaration_span")
+        if span:
+            partial.append(f"{window['file_path']}:L{window['start_line']}-L{window['end_line']} of L{span[0]}-L{span[1]}")
+    if partial:
+        evidence_plan["partial_declarations"] = partial[:6]
 
     manifest_windows = _manifest_windows(externals, files, evidence_plan)
     # Import lines the shown sections of the named file do not include.
@@ -3833,7 +3917,11 @@ async def import_following_evidence(
     followed_ids = {id(item["statement"]) for item in chosen} | {
         id(statement) for entry in externals.values() for _, statement in entry["sites"]
     }
-    import_map = _import_map(sources, statements_by_path, reached, resolved_requests, evidence_plan, followed_ids)
+    # ``require(mod)``: imports whose module is computed at run time have
+    # no graph edge, and are listed as such rather than left out.
+    dynamic_by_path = {path: provenance.dynamic_imports(path, _numbered(named_lines.get(path) or {})) for path in sources}
+    import_map = _import_map(sources, statements_by_path, reached, resolved_requests, evidence_plan, followed_ids,
+                             omitted=omitted, dynamic_by_path=dynamic_by_path)
     return [*import_windows, *windows, *manifest_windows, *([import_map] if import_map else [])]
 
 
@@ -3915,13 +4003,115 @@ def _expand_module_members(chosen: list[dict], files: dict[str, dict[int, str]],
     return expanded
 
 
+_CLASS_BASES = re.compile(
+    r"^\s*class\s+([A-Za-z_]\w*)\s*\(([^)]*)\)"
+    r"|^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)\s+extends\s+([A-Za-z_$][\w$.]*)"
+)
+
+
+def _expand_group_by_bases(chosen: list[dict], files: dict[str, dict[int, str]], group: dict | None) -> list[dict]:
+    """Add the other names of a grouped import statement whose classes
+    derive from a member of the group in the imported file: of "the
+    exception classes" ``from .._exceptions import (ConnectError,
+    ConnectTimeout, ...)`` imports, ``ConnectTimeout(TimeoutException)`` is
+    one although its name does not say so."""
+    if not group or group["kind"] not in _CLASS_KINDS:
+        return chosen
+    grouped = [item for item in chosen if item.get("wide") and item["how"] == "member" and item["priority"] == 1]
+    have = {(item["target"], item["name"]) for item in chosen}
+    added: dict[int, list[dict]] = {}
+    for item in grouped:
+        statement, target = item["statement"], item["target"]
+        lines = files.get(target) or {}
+        if not lines or id(statement) in added:
+            continue
+        bases: dict[str, list[str]] = {}
+        for text in lines.values():
+            match = _CLASS_BASES.match(text)
+            if match:
+                name = match.group(1) or match.group(3)
+                parents = match.group(2) if match.group(1) else match.group(4)
+                bases[name] = [part.strip().rsplit(".", 1)[-1] for part in str(parents or "").split(",") if part.strip()]
+        members = {name for name in bases if group_match_score(name, group)}
+        grown = True
+        while grown:
+            grown = False
+            for name, parents in bases.items():
+                if name not in members and any(parent in members for parent in parents):
+                    members.add(name)
+                    grown = True
+        added[id(statement)] = []
+        for local, imported in statement["bindings"]:
+            if imported in members and (target, imported) not in have and \
+                    _binding_targets(statement, imported, statement["targets"]) == (target, "member"):
+                have.add((target, imported))
+                added[id(statement)].append({**item, "name": imported, "local": local})
+    if not any(added.values()):
+        return chosen
+    # In the statement's own order, right after the names already chosen from it.
+    expanded: list[dict] = []
+    for position, item in enumerate(chosen):
+        expanded.append(item)
+        statement = item["statement"]
+        later = any(other["statement"] is statement for other in chosen[position + 1:])
+        if not later and added.get(id(statement)):
+            expanded.extend(added.pop(id(statement)))
+    return expanded
+
+
+def _merge_adjacent_windows(windows: list[Dict], files: dict[str, dict[int, str]], max_lines: int) -> list[Dict]:
+    """Windows of one file that touch (``class ConnectTimeout`` right after
+    ``class ConnectError``) become one window of at most ``max_lines``, so a
+    group of short definitions fits the section bound. A partial window
+    (a cut declaration) stays apart. A merged window takes the place of its
+    first part, so the order of what the question asked for is kept."""
+    position = {id(window): index for index, window in enumerate(windows)}
+    by_file: dict[str, list[Dict]] = {}
+    for window in windows:
+        by_file.setdefault(window["file_path"], []).append(window)
+    merged_by_file: dict[str, list[Dict]] = {}
+    for path, group in by_file.items():
+        lines = files.get(path) or {}
+        result: list[Dict] = []
+        for window in sorted(group, key=lambda item: item["start_line"]):
+            previous = result[-1] if result else None
+            if previous is not None and lines and not previous.get("_declaration_span") \
+                    and not window.get("_declaration_span") and window["start_line"] - previous["end_line"] <= 3 \
+                    and max(previous["end_line"], window["end_line"]) - previous["start_line"] + 1 <= max_lines \
+                    and all(number in lines for number in range(previous["start_line"], window["end_line"] + 1)):
+                last = max(previous["end_line"], window["end_line"])
+                previous["content"] = "\n".join(lines[number] for number in range(previous["start_line"], last + 1))
+                previous["end_line"] = last
+                previous["id"] = f"imported_definition:{path}#L{previous['start_line']}-L{last}"
+                previous["symbols"] = list(dict.fromkeys([*previous["symbols"], *window["symbols"]]))
+                previous.setdefault("_merged", [dict(previous)]).append(window)
+                position[id(previous)] = min(position[id(previous)], position[id(window)])
+                previous["_notes"] = [*previous.get("_notes", []), *window.get("_notes", [])]
+                continue
+            result.append(window)
+        merged_by_file[path] = result
+    ordered: list[Dict] = []
+    for item in sorted((item for group in merged_by_file.values() for item in group), key=lambda item: position[id(item)]):
+        parts = item.pop("_merged", None)
+        if parts:
+            names = ", ".join(f"`{name}`" for name in item["symbols"])
+            sites = list(dict.fromkeys(
+                found.group(1) for part in parts
+                for found in [re.search(r"loaded by (\S+:\d+ \(`[^`]+`\))", part["_retrieval_reasons"][0])] if found
+            ))
+            item["_retrieval_reasons"] = [f"Imported definitions of {len(parts)} names ({names})"
+                                          + (f", loaded by {', '.join(sites)}" if sites else "")]
+        ordered.append(item)
+    return ordered
+
+
 def _covers_line(chunk: Dict, path: str, line: int) -> bool:
     return (str(chunk.get("file_path")) == path and not chunk.get("_synthetic")
             and int(chunk.get("start_line") or 0) <= line <= int(chunk.get("end_line") or 0))
 
 
 async def _imported_definition(helper: _ImportFollowing, target: str, lines: dict[int, str], name: str | None,
-                               how: str, *, limit: int = 0) -> tuple[str, int, int, str, str] | None:
+                               how: str, *, limit: int = 0, whole: int = 0) -> tuple[str, int, int, str, str] | None:
     """``(file, first line, last line, label, detail)`` of what an import loads.
 
     A default export shows the declaration of the exported name (or the
@@ -3929,6 +4119,8 @@ async def _imported_definition(helper: _ImportFollowing, target: str, lines: dic
     a member shows its declaration. A member the target only re-exports is
     followed once more to the file that declares it.
     """
+    from retrieval.code_search import line_declaration
+
     limit = limit or IMPORTED_DEFINITION_LINES
     if how == "default":
         export = _default_export(lines)
@@ -3938,20 +4130,24 @@ async def _imported_definition(helper: _ImportFollowing, target: str, lines: dic
         if exported:
             declared = _declaration_line(lines, exported)
             if declared and declared != line:
-                return (target, declared, _declaration_end(lines, declared, limit),
+                return (target, declared, _declaration_end(lines, declared, limit, whole),
                         f"default export `{exported}`", f"; exported at {target}:{line}")
+            if declared == line and (line_declaration(lines[line]) or ("",))[0] == exported:
+                # ``export default async function timeout(...) {``: the
+                # export is the declaration, shown through its end.
+                return target, line, _declaration_end(lines, line, limit, whole), f"default export `{exported}`", ""
             # ``var app = exports = module.exports = {}`` and the members
             # assigned to it after: the export plus the first member.
             member = next((number for number in sorted(lines) if number > line
                            and re.match(rf"^{re.escape(exported)}\.[A-Za-z_$][\w$]*\s*=", lines[number])), None)
             last = _declaration_end(lines, member, limit) if member else line
             return target, line, min(last, line + limit + 5), f"default export `{exported}`", ""
-        return target, line, _declaration_end(lines, line, limit), "default export", ""
+        return target, line, _declaration_end(lines, line, limit, whole), "default export", ""
     if not name:
         return None
     declared = _declaration_line(lines, name)
     if declared:
-        return target, declared, _declaration_end(lines, declared, limit), f"`{name}`", ""
+        return target, declared, _declaration_end(lines, declared, limit, whole), f"`{name}`", ""
     # ``from .app import Flask`` reached a package ``__init__`` that imports
     # it from the module that defines it: one more hop.
     from retrieval import provenance
@@ -3969,7 +4165,7 @@ async def _imported_definition(helper: _ImportFollowing, target: str, lines: dic
     declared = _declaration_line(next_lines, name)
     if not declared:
         return None
-    return (next_target, declared, _declaration_end(next_lines, declared, limit), f"`{name}`",
+    return (next_target, declared, _declaration_end(next_lines, declared, limit, whole), f"`{name}`",
             f", re-exported by {target}:{holder['first_line']}")
 
 
@@ -4008,69 +4204,141 @@ def _manifest_windows(externals: dict[str, dict], files: dict[str, dict[int, str
     return windows
 
 
-def _import_map(paths: list[str], statements_by_path: dict[str, list[Dict]], reached: dict[int, list[str]],
-                requested: dict[str, str], evidence_plan: dict, followed: set[int] | None = None) -> Dict | None:
-    """A generated listing of where each import of the named files comes from
-    (never cited). The imports the question is about come first."""
+def _import_where(path: str, statement: Dict, reached: dict[int, list[str]],
+                  manifest_lines: dict[str, list[int]]) -> str:
+    """Where one import statement's module comes from, for the import map."""
     from retrieval import provenance
 
+    kind = statement.get("kind")
+    if kind == "local":
+        where = f"{', '.join(statement['targets'][:2])} in this repository"
+        if reached.get(id(statement)):
+            return where + "; " + ", ".join(reached[id(statement)][:MULTI_NAME_DEFINITION_SECTIONS + IMPORT_MAP_NAMES])
+        return where + " (not followed)"
+    if kind == "builtin":
+        return "Node.js built-in module" if provenance.language_of(path) == "js" else "Python standard library"
+    if kind == "package" and statement.get("dependency"):
+        dependency = statement["dependency"]
+        manifest_lines.setdefault(dependency["manifest_path"], []).append(int(dependency["manifest_line"]))
+        return (f"external package {provenance.describe_package(dependency)}; "
+                "its source is not in this repository")
+    if kind == "package" and statement.get("workspace"):
+        return (f"unresolved: workspace package {provenance.describe_package(statement['workspace'])} of this "
+                "repository; the import graph did not resolve it to a file")
+    if kind == "package" and statement.get("manifests_unavailable"):
+        return f"package `{statement.get('package')}`; the manifests could not be read"
+    if kind == "package":
+        # An undeclared bare name may be local code the graph missed (an
+        # alias such as ``src/utils``) or an undeclared dependency: never
+        # "not in this repository".
+        return (f"unresolved: `{statement.get('package')}` is not declared in the indexed manifests and the "
+                "import graph did not resolve it to a file (it may be local code reached through an alias, "
+                "or an undeclared dependency)")
+    if kind == "alias":
+        return "unresolved: a path alias, URL or virtual module the import graph did not resolve to an indexed file"
+    return "unresolved: a relative path the import graph did not resolve to an indexed file"
+
+
+def _line_ranges(statements: list[Dict]) -> str:
+    """``L27-L34`` for adjacent statements, ``L24, L27-L28`` otherwise."""
+    spans: list[list[int]] = []
+    for statement in sorted(statements, key=lambda item: item["first_line"]):
+        if spans and statement["first_line"] <= spans[-1][1] + 1:
+            spans[-1][1] = max(spans[-1][1], statement["last_line"])
+        else:
+            spans.append([statement["first_line"], statement["last_line"]])
+    return ", ".join(f"L{first}" + (f"-L{last}" if last > first else "") for first, last in spans)
+
+
+def _module_summary(path: str, statements: list[Dict], dynamic: list[dict]) -> str:
+    """One line naming every module a file imports, by where it comes from,
+    so a list of the file's imports never stops at the map's line bound."""
+    groups: dict[str, list[str]] = {"local": [], "package": [], "builtin": [], "unresolved": []}
+    for statement in statements:
+        kind = statement.get("kind")
+        if kind == "local":
+            names = statement["targets"][:1]
+        elif kind == "package" and statement.get("dependency"):
+            names, kind = [statement["dependency"]["name"]], "package"
+        elif kind == "builtin":
+            names = [statement["specifier"]]
+        else:
+            names, kind = [statement["specifier"]], "unresolved"
+        groups[kind].extend(name for name in names if name not in groups[kind])
+    labels = {"local": ("file", "files", " of this repository"), "package": ("external package", "external packages", ""),
+              "builtin": ("built-in or standard library module", "built-in or standard library modules", ""),
+              "unresolved": ("unresolved module", "unresolved modules", "")}
+    parts = [f"{len(names)} {labels[kind][0 if len(names) == 1 else 1]}{labels[kind][2]} ({', '.join(names)})"
+             for kind, names in groups.items() if names]
+    if dynamic:
+        parts.append(f"{len(dynamic)} dynamic import{'s' if len(dynamic) != 1 else ''} whose module is computed at run "
+                     f"time ({', '.join('L' + str(item['line']) for item in dynamic)})")
+    return (f"Every module {path} imports ({len(statements)} import statements): " + "; ".join(parts) + "."
+            if parts else "")
+
+
+def _import_map(paths: list[str], statements_by_path: dict[str, list[Dict]], reached: dict[int, list[str]],
+                requested: dict[str, str], evidence_plan: dict, followed: set[int] | None = None, *,
+                omitted: list[str] | None = None, dynamic_by_path: dict[str, list[dict]] | None = None) -> Dict | None:
+    """A generated listing of where each import of the named files comes from
+    (never cited). The imports the question is about come first; adjacent
+    statements of one module share a line; a summary names every module."""
     lines: list[str] = []
     for request, target in requested.items():
         lines.append(f"`{request}` in the question is the import specifier that resolves to {target}.")
     manifest_lines: dict[str, list[int]] = {}
+    followed = followed or set()
     for path in paths:
         statements = statements_by_path.get(path) or []
-        if not statements:
+        dynamic = (dynamic_by_path or {}).get(path) or []
+        if not statements and not dynamic:
             continue
         lines.append(f"Imports of {path} (line: specifier -> where it comes from):")
+        summary = _module_summary(path, statements, dynamic)
+        if summary:
+            lines.append(summary)
         lines.extend(_import_counts(path, statements))
-        shown = 0
-        for statement in sorted(statements, key=lambda item: (not reached.get(id(item)), id(item) not in (followed or set()),
-                                                             item["first_line"])):
-            if shown >= IMPORT_MAP_LINES:
-                lines.append(f"... and {len(statements) - shown} more import statements.")
+        ordered = sorted(statements, key=lambda item: (not reached.get(id(item)), id(item) not in followed,
+                                                       item["first_line"]))
+        # Adjacent statements of one module with the same standing share a
+        # line (``from .exceptions import Abort`` ... one per line).
+        merged: list[list[Dict]] = []
+        for statement in ordered:
+            previous = merged[-1][-1] if merged else None
+            if previous is not None and previous["specifier"] == statement["specifier"] \
+                    and previous.get("kind") == statement.get("kind") and previous["reexport"] == statement["reexport"] \
+                    and bool(reached.get(id(previous))) == bool(reached.get(id(statement))) \
+                    and (id(previous) in followed) == (id(statement) in followed) \
+                    and previous.get("targets") == statement.get("targets"):
+                merged[-1].append(statement)
+            else:
+                merged.append([statement])
+        for count, group in enumerate(merged):
+            if count >= IMPORT_MAP_LINES:
+                rest = merged[count:]
+                lines.append(f"... and {sum(len(item) for item in rest)} more import statements, from: "
+                             + ", ".join(dict.fromkeys(f"`{item[0]['specifier']}`" for item in rest)) + ".")
                 break
+            first = group[0]
             # Every name of an import the question is about; a few of the others.
-            limit = IMPORT_MAP_NAMES if id(statement) in (followed or set()) or statement.get("requested") else 6
-            bindings = statement["bindings"]
+            asked = any(id(statement) in followed or statement.get("requested") for statement in group)
+            limit = IMPORT_MAP_NAMES if asked else 6
+            bindings = list(dict.fromkeys(binding for statement in group for binding in statement["bindings"]))
             names = ", ".join(
-                ("re-exported" if local == "default" else f"exported as {local}") if statement["reexport"] and local != "*"
+                ("re-exported" if local == "default" else f"exported as {local}") if first["reexport"] and local != "*"
                 else local if imported in {local, "default", "*", ""} else f"{imported} as {local}"
                 for local, imported in bindings[:limit]
             ) + (f", and {len(bindings) - limit} more" if len(bindings) > limit else "")
-            head = f"L{statement['first_line']} `{statement['specifier']}`" + (f" ({names})" if names else "")
-            kind = statement.get("kind")
-            if kind == "local":
-                where = f"{', '.join(statement['targets'][:2])} in this repository"
-                if reached.get(id(statement)):
-                    where += "; " + ", ".join(reached[id(statement)][:MULTI_NAME_DEFINITION_SECTIONS])
-                else:
-                    where += " (not followed)"
-            elif kind == "builtin":
-                where = "Node.js built-in module" if provenance.language_of(path) == "js" else "Python standard library"
-            elif kind == "package" and statement.get("dependency"):
-                where = (f"external package {provenance.describe_package(statement['dependency'])}; "
-                         "its source is not in this repository")
-                dependency = statement["dependency"]
-                manifest_lines.setdefault(dependency["manifest_path"], []).append(int(dependency["manifest_line"]))
-            elif kind == "package" and statement.get("workspace"):
-                where = (f"unresolved: workspace package {provenance.describe_package(statement['workspace'])} of this "
-                         "repository; the import graph did not resolve it to a file")
-            elif kind == "package" and statement.get("manifests_unavailable"):
-                where = f"package `{statement.get('package')}`; the manifests could not be read"
-            elif kind == "package":
-                # An undeclared bare name may be local code the graph missed
-                # (an alias such as ``src/utils``) or an undeclared
-                # dependency: never "not in this repository".
-                where = (f"unresolved: `{statement.get('package')}` is not declared in the indexed manifests and the "
-                         "import graph did not resolve it to a file (it may be local code reached through an alias, "
-                         "or an undeclared dependency)")
-            elif kind == "alias":
-                where = "unresolved: a path alias, URL or virtual module the import graph did not resolve to an indexed file"
-            else:
-                where = "unresolved: a relative path the import graph did not resolve to an indexed file"
+            head = f"{_line_ranges(group)} `{first['specifier']}`" + (f" ({names})" if names else "")
+            notes = [note for statement in group for note in reached.get(id(statement), [])]
+            where = _import_where(path, first, {id(first): notes} if notes else {}, manifest_lines)
             lines.append(f"{head} -> {where}")
-            shown += 1
+        for item in dynamic:
+            lines.append(f"L{item['line']} `{item['text']}` -> dynamic import (target not resolvable statically)")
+    if omitted:
+        lines.append(f"{len(omitted)} of the names asked about have no definition window here (over the bound): "
+                     + ", ".join(f"`{name}`" for name in omitted) + ". Their declaration lines above are not shown "
+                     "lines: name them without a line number and say how many were left out.")
     if not lines:
         return None
     lines.append("An import marked (not followed) has no definition window here: cite its file only at lines a shown "

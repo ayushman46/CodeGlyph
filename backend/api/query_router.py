@@ -495,62 +495,93 @@ def build_retrieval_query(question: str, history: list[dict]) -> tuple[str | Non
     return "\n".join(parts), cited
 
 
+# Evidence one import hop away (imported definitions, manifest lines, the
+# import map) is small and is what an import question asks for. Up to this
+# share of the budget is kept for it: the named file's long sections before
+# it are cut at their ends instead of crowding it out.
+RESERVED_CONTEXT_SHARE = 0.5
+
+
+def _render_section(chunk: dict, budget: int) -> tuple[str, dict | None]:
+    """One evidence block within ``budget`` characters: ``(text, shown chunk)``,
+    or ``("", None)`` when not even its first line fits."""
+    if budget <= 0:
+        return "", None
+    if chunk.get("_synthetic"):
+        # Generated evidence (a folder listing) has no source lines.
+        block = f"Generated {str(chunk['_synthetic']).replace('_', ' ')} for {chunk['file_path']}:\n{chunk.get('content') or ''}"
+        block = block[: max(0, budget)]
+        return (block, dict(chunk)) if block else ("", None)
+    start = int(chunk.get("start_line") or 1)
+    lines = str(chunk.get("content") or "").split("\n")
+    header_end = start + len(lines) - 1
+    span = chunk.get("_declaration_span") or ()
+
+    def make_header(last_line: int) -> str:
+        # A window that shows only the start of a declaration says so, and
+        # where the declaration ends, so the answer never calls it complete.
+        partial = ""
+        if len(span) == 2 and int(span[1]) > last_line:
+            partial = (f" [partial: the declaration spans L{int(span[0])}-L{int(span[1])}; "
+                       f"lines after L{last_line} are not shown]")
+        return (
+            f"File: {chunk['file_path']} (L{start}-L{last_line}){partial}"
+            f"\nSymbols: {', '.join(chunk.get('symbols') or []) or 'not detected'}"
+            f"\nRetrieval reason: {'; '.join(chunk.get('_retrieval_reasons') or []) or 'source match'}\n"
+        )
+    room = budget - len(make_header(header_end))
+    if room <= 0:
+        return "", None
+    numbered: list[str] = []
+    used = 0
+    for offset, line in enumerate(lines):
+        rendered = f"{start + offset:>5}| {line}"
+        if used + len(rendered) + 1 > room:
+            break
+        numbered.append(rendered)
+        used += len(rendered) + 1
+    if not numbered:
+        return "", None
+    last_line = start + len(numbered) - 1
+    # The header states the lines actually shown, so the model cannot
+    # cite past a truncation point.
+    text = f"{make_header(last_line)}{chr(10).join(numbered)}"
+    visible = dict(chunk)
+    if last_line < header_end:
+        visible["end_line"] = last_line
+        visible["content"] = "\n".join(lines[: len(numbered)])
+        visible["_truncated"] = True
+    return text, visible
+
+
 def build_context_with_coverage(chunks: list[dict], *, max_characters: int | None = None) -> tuple[str, list[dict]]:
     """Serialize evidence with real line numbers and report what was shown.
 
     Returns the prompt text and the chunks actually rendered, each with
     ``end_line``/``content`` trimmed to the last line that fit the budget.
     Citations are built from that list, so a source the model never saw is
-    never presented as backing the answer.
+    never presented as backing the answer. Chunks marked ``_reserve_budget``
+    keep room (up to RESERVED_CONTEXT_SHARE of the budget): the sections
+    before them are cut to leave it.
     """
-    remaining, sections, shown = max(1, int(max_characters or settings.max_context_characters)), [], []
+    total = max(1, int(max_characters or settings.max_context_characters))
+    remaining, sections, shown = total, [], []
+    reserved = {
+        id(chunk): len(_render_section(chunk, total)[0]) + 2 for chunk in chunks if chunk.get("_reserve_budget")
+    }
+    pending = min(sum(reserved.values()), int(total * RESERVED_CONTEXT_SHARE))
     for chunk in chunks:
-        if chunk.get("_synthetic"):
-            # Generated evidence (a folder listing) has no source lines.
-            block = f"Generated {str(chunk['_synthetic']).replace('_', ' ')} for {chunk['file_path']}:\n{chunk.get('content') or ''}"
-            if len(block) + 2 > remaining:
-                block = block[: max(0, remaining - 2)]
-            if block:
-                sections.append(block)
-                remaining -= len(block) + 2
-                shown.append(dict(chunk))
-            continue
-        start = int(chunk.get("start_line") or 1)
-        lines = str(chunk.get("content") or "").split("\n")
-        header_end = start + len(lines) - 1
-
-        def make_header(last_line: int) -> str:
-            return (
-                f"File: {chunk['file_path']} (L{start}-L{last_line})"
-                f"\nSymbols: {', '.join(chunk.get('symbols') or []) or 'not detected'}"
-                f"\nRetrieval reason: {'; '.join(chunk.get('_retrieval_reasons') or []) or 'source match'}\n"
-            )
-        budget = remaining - len(make_header(header_end)) - 2
-        if budget <= 0:
+        own = id(chunk) in reserved
+        if own:
+            pending = max(0, pending - reserved[id(chunk)])
+        text, visible = _render_section(chunk, remaining - 2 - (0 if own else pending))
+        if not text:
+            if pending > 0 and not own:
+                # Reserved evidence still follows: skip this one, not the rest.
+                continue
             break
-        numbered: list[str] = []
-        used = 0
-        for offset, line in enumerate(lines):
-            rendered = f"{start + offset:>5}| {line}"
-            if used + len(rendered) + 1 > budget:
-                break
-            numbered.append(rendered)
-            used += len(rendered) + 1
-        if not numbered:
-            break
-        last_line = start + len(numbered) - 1
-        truncated = last_line < header_end
-        # The header states the lines actually shown, so the model cannot
-        # cite past a truncation point.
-        header = make_header(last_line)
-        body = "\n".join(numbered)
-        sections.append(f"{header}{body}")
-        remaining -= len(header) + len(body) + 2
-        visible = dict(chunk)
-        if truncated:
-            visible["end_line"] = last_line
-            visible["content"] = "\n".join(lines[: len(numbered)])
-            visible["_truncated"] = True
+        sections.append(text)
+        remaining -= len(text) + 2
         shown.append(visible)
         if remaining <= 0:
             break
@@ -1969,7 +2000,8 @@ async def continue_answer_events(store, repo: dict, req, user_id: str, *, stream
 _PLAN_KEYS_FROM_RETRIEVAL = (
     "follow_up_terms", "absent_terms", "ignored_file_like_terms", "missing_files", "strict_target_relaxed",
     "semantic_search", "directory_listing", "unretrieved_identifiers", "exact_search", "subclass_search", "docs_mentions",
-    "external_packages", "package_hints", "requested_imports", "importers",
+    "external_packages", "package_hints", "requested_imports", "importers", "partial_declarations",
+    "missing_file_listing",
 )
 
 
