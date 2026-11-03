@@ -444,6 +444,7 @@ async def find_unimported_names(store, repo_id: str, answer: str, evidence_chunk
     from api.query_router import extract_answer_references
     from retrieval import provenance
     from retrieval.code_search import indexed_file_lines
+    from retrieval.retriever import _statement_targets
 
     evidence_paths = list(dict.fromkeys(
         str(chunk.get("file_path") or "") for chunk in evidence_chunks if chunk.get("file_path")))
@@ -493,14 +494,38 @@ async def find_unimported_names(store, repo_id: str, answer: str, evidence_chunk
             continue
         imported: set[str] = set()
         statements = provenance.import_statements(path, sorted(lines.items()))
+        # A failed lookup raises: the caller then flags nothing (never a guess).
+        edges = await store.fetch_all(
+            "SELECT target_file, line_number, import_name FROM repo_dependencies WHERE repo_id = ? AND source_file = ?",
+            [repo_id, path],
+        ) or []
+        # The modules as the import lines write them (``..globals``,
+        # ``./core/constants.js``) and the files the graph resolved them to.
+        modules: set[str] = set()
+        targets: set[str] = set()
         for statement in statements:
             specifier = _NODE_PREFIX.sub("", str(statement["specifier"]))
             imported.update(part for part in re.split(r"[./]+", specifier) if part)
             imported.update(name for binding in statement["bindings"] for name in binding if name not in {"*", "default", ""})
-        imported.update(await _star_imported_names(store, repo_id, path, statements, staging_prefix=staging_prefix))
+            modules.add(_module_form(specifier))
+            # ``from . import utils`` imports the module ``.utils``.
+            if re.fullmatch(r"\.+", specifier):
+                modules.update(_module_form(imported_name) for _, imported_name in statement["bindings"] if imported_name)
+        for statement in statements:
+            targets.update(_module_form(target, path=True)
+                           for target in _statement_targets(statement, edges, statements) if target)
+        imported.update(await _star_imported_names(store, repo_id, path, statements, edges=edges,
+                                                   staging_prefix=staging_prefix))
         for name in names:
             plain = _NODE_PREFIX.sub("", name)
-            if not any(part in imported for part in [plain, *re.split(r"[./]+", plain)[:1]]):
+            module = _module_form(plain)
+            relative = plain.startswith(".")
+            if module and (module in modules or any(target == module or target.endswith("." + module)
+                                                    for target in targets)):
+                continue
+            # A relative module is the specifier written on an import line;
+            # its folder alone (``core`` of ``./core/constants.js``) is not.
+            if relative or not any(part in imported for part in [plain, *re.split(r"[./]+", plain)[:1]]):
                 # The sentence that makes the claim: the name is marked
                 # there, not wherever else the answer writes it.
                 flagged.append({"text": name, "names": [name], "not_imported_by": path, "sentence": sentence})
@@ -508,9 +533,23 @@ async def find_unimported_names(store, repo_id: str, answer: str, evidence_chunk
 
 
 _NODE_PREFIX = re.compile(r"^node:")
+_MODULE_EXTENSION = re.compile(r"\.(?:d\.ts|py|pyi|js|mjs|cjs|ts|tsx|jsx|mts|cts)$")
 
 
-async def _star_imported_names(store, repo_id: str, path: str, statements: list[dict], *,
+def _module_form(module: str, *, path: bool = False) -> str:
+    """One spelling of a module for comparison: no relative prefix, no source
+    extension (a TypeScript ``.js`` specifier names the ``.ts`` file), dots
+    for separators. ``..globals`` -> ``globals``, ``./core/constants.js`` ->
+    ``core.constants``; with ``path``, ``src/flask/json/__init__.py`` ->
+    ``src.flask.json``."""
+    text = re.sub(r"^(?:\.\.?/)+|^\.+", "", str(module or "").strip())
+    text = _MODULE_EXTENSION.sub("", text)
+    if path:
+        text = re.sub(r"(?:^|/)(?:__init__|index)$", "", text)
+    return text.replace("/", ".").strip(".")
+
+
+async def _star_imported_names(store, repo_id: str, path: str, statements: list[dict], *, edges: list[dict],
                                staging_prefix: str | None = None) -> set[str]:
     """The names a file's local star imports bring in (``from ._client import
     *``): each target's ``__all__`` or ``export`` declarations, or every name
@@ -521,10 +560,6 @@ async def _star_imported_names(store, repo_id: str, path: str, statements: list[
     stars = [statement for statement in statements if any(local == "*" for local, _ in statement["bindings"])]
     if not stars:
         return set()
-    edges = await store.fetch_all(
-        "SELECT target_file, line_number, import_name FROM repo_dependencies WHERE repo_id = ? AND source_file = ?",
-        [repo_id, path],
-    )
     targets = list(dict.fromkeys(target for statement in stars for target in _statement_targets(statement, edges, statements)
                                  if target))
     if not targets:
