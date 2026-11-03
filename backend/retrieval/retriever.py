@@ -6368,8 +6368,10 @@ DOC_MENTION_AFTER = 3
 # "Go/no-go", "what would break", "blast radius", "is it safe to change",
 # "the risk of changing": impact questions in other words.
 CHANGE_RISK_PATTERN = re.compile(
-    r"\bgo\s*/\s*no[- ]go\b|\bno[- ]go\b|\bgo\s+or\s+no[- ]go\b|\bwhat\s+(?:would|could|will|might)\s+break\b|"
-    r"\bblast\s+radius\b|\bsafe\s+to\s+(?:change|modify|remove|rename|refactor|delete)\b|"
+    r"\bgo\s*/\s*no[- ]go\b|\bno[- ]go\b|\bgo\s+or\s+no[- ]go\b|\bis\s+(?:it|this|that)\s+a\s+go\b|"
+    r"\b(?:what|which)\b[^.?!\n]{0,40}?\b(?:would|could|will|might)\s+break\b|"
+    r"\bblast\s+radius\b|"
+    r"\bsafe\s+to\s+(?:change|modify|remove|rename|refactor|delete|switch|flip|replace|drop|upgrade|bump|disable)\b|"
     r"\brisks?\b[^.?!\n]{0,40}\b(?:chang|modif|renam|remov|refactor|delet)\w*|"
     r"\b(?:chang|modif|renam|remov|refactor|delet)\w*\b[^.?!\n]{0,60}\brisks?\b",
     re.IGNORECASE,
@@ -7020,6 +7022,173 @@ async def covering_test_evidence(store, repo_id: str, query: str, evidence_plan:
     return [*windows, listing]
 
 
+# "What sets the default ...", "the default query parser": a question about
+# what a setting is set to.
+DEFAULT_VALUE_PATTERN = re.compile(r"\bdefaults?\b|\bdefaulted\b", re.IGNORECASE)
+SETTING_LITERAL_WINDOWS = 4
+SETTING_LITERAL_FILES = 6
+_PHRASE_WORD = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*")
+
+
+def _question_phrases(query: str) -> list[str]:
+    """Runs of two or three words of the question ("query parser", "trust
+    proxy") and hyphenated words ("x-powered-by"), lowercase, that could be
+    a setting's name written as a string in the code. Grammar words never
+    start or end one."""
+    text = _without_file_paths(strip_answer_instructions(query))
+    words = [word.lower() for word in _PHRASE_WORD.findall(text)]
+
+    def edge(word: str) -> bool:
+        return len(word) >= 3 and word not in QUERY_STOPWORDS and word not in _FUNCTION_WORDS
+
+    phrases = [word for word in words if "-" in word and edge(word)]
+    for size in (2, 3):
+        for start in range(len(words) - size + 1):
+            run = words[start:start + size]
+            if edge(run[0]) and edge(run[-1]) and all("-" not in word for word in run):
+                phrases.append(" ".join(run))
+    return list(dict.fromkeys(phrases))[:24]
+
+
+def _literal_pattern(phrase: str) -> re.Pattern:
+    """A string literal that is ``phrase``, or ``phrase`` and one more word
+    (``'query parser'``, ``'query parser fn'``): a name, not a sentence that
+    happens to contain the words."""
+    body = r"[\s_-]+".join(re.escape(word) for word in phrase.split())
+    extra = r"(?:[\s_-]+[A-Za-z0-9]+)?"
+    return re.compile(rf"""(['"`]){extra}{body}{extra}\1""", re.IGNORECASE)
+
+
+# A literal used as a key with a value: ``set('query parser', 'simple')``,
+# ``'etag fn': ...``, ``case 'trust proxy':``.
+_KEY_WITH_VALUE = re.compile(r"""^\s*[,:]|^\s*\)\s*[:{]""")
+
+
+_TEST_TITLE = re.compile(r"""^\s*(?:it|test|specify)\s*\(\s*(['"`])(.+?)\1|^\s*(?:async\s+)?def\s+(test_\w+)""")
+
+
+def _best_titled_test(lines: dict[int, str], query: str) -> tuple[int, int, str] | None:
+    """``(first, last, title)`` of the test whose title shares the most words
+    (two or more) with the question, at most 12 lines."""
+    wanted = [word for word in (word.lower() for word in _PHRASE_WORD.findall(_without_file_paths(query)))
+              if len(word) >= 4 and word not in QUERY_STOPWORDS and "-" not in word]
+    best: tuple[int, int, str] | None = None
+    best_score = 1
+    for number in sorted(lines):
+        match = _TEST_TITLE.match(lines[number])
+        if not match:
+            continue
+        title = match.group(2) or match.group(3)
+        words = set(_name_words(title))
+        score = sum(1 for want in dict.fromkeys(wanted) if any(_word_matches(word, want) for word in words))
+        if score > best_score:
+            best_score = score
+            best = (number, min(_declaration_extent(lines, number), number + 11), title)
+    return best
+
+
+async def setting_literal_evidence(store, repo_id: str, query: str, evidence_plan: dict, *,
+                                   staging_prefix: str | None = None) -> list[Dict]:
+    """Where a setting the question names is set and read, when the code
+    names it as a string (``app.set('query parser', 'simple')``).
+
+    A run of the question's words that the code writes as a string literal
+    in a few files is a name of the code (a setting, an option, a header),
+    whatever the wording: the lines holding that literal, code before tests
+    and lines that give it a value first, are shown as small windows. What
+    sets a default is often one line no ranked section reaches.
+    """
+    from retrieval.code_search import enclosing_declaration, evidence_candidate_rows
+
+    phrases = _question_phrases(query)
+    if not phrases:
+        return []
+    try:
+        rows, _ = await evidence_candidate_rows(store, repo_id, phrases, staging_prefix=staging_prefix, limit=80)
+    except Exception as error:
+        logger.debug("Setting literal search failed (%s)", type(error).__name__)
+        return []
+    rows = exclude_staged(rows, staging_prefix)
+    allowed = _evidence_scope(evidence_plan)
+    found: dict[str, dict[str, dict[int, bool]]] = {}
+    for phrase in phrases:
+        pattern = _literal_pattern(phrase)
+        hits: dict[str, dict[int, bool]] = {}
+        for row in rows:
+            path = str(row.get("file_path") or "")
+            if not allowed(path) or is_doc_path(path):
+                continue
+            start = int(row.get("start_line") or 1)
+            for offset, line in enumerate(str(row.get("content") or "").split("\n")):
+                match = pattern.search(line) if len(line) <= 300 else None
+                if match:
+                    hits.setdefault(path, {})[start + offset] = bool(_KEY_WITH_VALUE.match(line[match.end():]))
+        # A literal in a few files, at least one of them code, names one
+        # thing; a phrase written in many files is ordinary text.
+        # A literal given a value in code (``set('query parser', ...)``) is
+        # a setting's name.
+        if hits and len(hits) <= SETTING_LITERAL_FILES and any(
+                not is_test_path(path) and any(lines.values()) for path, lines in hits.items()):
+            found[phrase] = hits
+    # A longer phrase holding a shorter one found in the same lines says the same.
+    for phrase in sorted(found, key=len):
+        if any(phrase != other and phrase in other and found[other] == found[phrase] for other in found):
+            found.pop(phrase, None)
+    if not found:
+        return []
+    merged: dict[str, dict[int, bool]] = {}
+    for hits in found.values():
+        for path, lines in hits.items():
+            for number, valued in lines.items():
+                merged.setdefault(path, {})[number] = merged.get(path, {}).get(number, False) or valued
+    ordered = sorted(merged, key=lambda path: (is_test_path(path), -sum(merged[path].values()), -len(merged[path]), path))
+    planned: list[tuple[str, int, int, list[int]]] = []
+    for path in ordered:
+        groups = _group_lines(list(merged[path]), context=2, max_lines=12)
+        # Within a file, the windows that give the literal a value first.
+        groups.sort(key=lambda group: (not any(merged[path][number] for number in group[2]), group[0]))
+        planned.extend((path, first, last, matched) for first, last, matched in groups)
+    planned.sort(key=lambda item: (is_test_path(item[0]), not any(merged[item[0]][number] for number in item[3])))
+    planned = planned[:SETTING_LITERAL_WINDOWS]
+    test_paths = [path for path in ordered if is_test_path(path)][:2] if is_impact_question(query) else []
+    files, outlines = await _read_files(store, repo_id, list(dict.fromkeys(
+        [*(item[0] for item in planned), *test_paths])), staging_prefix)
+    label = ", ".join(f"'{phrase}'" for phrase in found)
+    windows: list[Dict] = []
+    tests: list[Dict] = []
+    # "What would break?": in a test file that sets the literal, the test
+    # whose title shares the most words with the question (``should default
+    # to parse simple keys``) is the one a changed default breaks.
+    for path in test_paths:
+        found_test = _best_titled_test(files.get(path) or {}, query)
+        if found_test and not any(item[0] == path and item[1] <= found_test[0] <= item[2] for item in planned):
+            first, last, title = found_test
+            window = _evidence_window(path, files.get(path) or {}, first, last, language=None, label=None,
+                                      method="exact_search", evidence_plan=evidence_plan,
+                                      reason=f"Test in a file that sets {label}, titled like the question: \"{title}\"")
+            if window:
+                window["_reserve_budget"] = True
+                tests.append(window)
+                break
+    for path, first, last, matched in planned:
+        enclosing = list(dict.fromkeys(
+            name for name in (enclosing_declaration(outlines.get(path) or [], number) for number in matched) if name))
+        valued = [number for number in matched if merged[path][number]]
+        reason = f"Exact search for the string {label}: {_line_list(matched)}" + (
+            f" ({_line_list(valued)} give{'s' if len(valued) == 1 else ''} it a value)" if valued else "") + (
+            f", inside {', '.join(f'`{name}`' for name in enclosing)}" if enclosing else "")
+        window = _evidence_window(path, files.get(path) or {}, first, last, language=None, label=None,
+                                  method="exact_search", reason=reason, evidence_plan=evidence_plan)
+        if window:
+            window["symbols"] = enclosing
+            window["_reserve_budget"] = True
+            windows.append(window)
+    windows.extend(tests)
+    if windows:
+        evidence_plan["setting_literals"] = list(found)
+    return windows
+
+
 async def exact_question_evidence(store, repo_id: str, query: str, evidence_plan: dict, *,
                                   staging_prefix: str | None = None) -> tuple[list[Dict], list[Dict]]:
     """The exact-search evidence a question needs: ``(lead, docs)``.
@@ -7038,6 +7207,8 @@ async def exact_question_evidence(store, repo_id: str, query: str, evidence_plan
         jobs["subclasses"] = subclass_evidence(store, repo_id, query, evidence_plan, staging_prefix=staging_prefix)
     if is_impact_question(query):
         jobs["docs"] = doc_mention_evidence(store, repo_id, query, evidence_plan, staging_prefix=staging_prefix)
+    if is_impact_question(query) or DEFAULT_VALUE_PATTERN.search(query):
+        jobs["settings"] = setting_literal_evidence(store, repo_id, query, evidence_plan, staging_prefix=staging_prefix)
     lead: list[Dict] = []
     docs: list[Dict] = []
     if not jobs:

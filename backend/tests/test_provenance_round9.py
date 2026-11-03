@@ -5,6 +5,11 @@
   that star import: "httpx/_transports/__init__.py is only star imports.
   Where are `WSGITransport` and `MockTransport` defined?" follows them,
   whatever the wording (no "import"/"export" verb needed).
+* A change-risk or default question about a setting the code names as a
+  string (``this.set('query parser', 'simple')``) shows the lines that set
+  and read that literal, code first, and the test titled like the question
+  in a test file that sets it; "is it a go" / "which tests would break" /
+  "safe to switch" are change-risk wording.
 
 Database tests use a temporary embedded libSQL file seeded through the real
 chunker (see test_import_following.py). No network.
@@ -12,6 +17,7 @@ chunker (see test_import_following.py). No network.
 
 import unittest
 
+from retrieval import retriever
 from test_import_following import ImportFollowingStoreCase, _covering, _line_of, _methods
 from test_provenance_round8 import TRANSPORTS
 
@@ -30,6 +36,77 @@ STAR_TRANSPORTS = {
         "__all__ = [\n    \"MockTransport\",\n    \"WSGITransport\",\n]\n"
     ),
 }
+
+QUERY_PARSER_APP = {
+    "package.json": '{\n  "name": "express",\n  "dependencies": {\n    "qs": "^6.14.0"\n  }\n}\n',
+    "lib/application.js": (
+        "'use strict';\n\n"
+        "var compileQueryParser = require('./utils').compileQueryParser;\n\n"
+        "var app = exports = module.exports = {};\n\n"
+        "app.init = function init() {\n  this.settings = {};\n  this.defaultConfiguration();\n};\n\n"
+        "app.defaultConfiguration = function defaultConfiguration() {\n"
+        + "".join(f"  this.enable('feature {index}');\n" for index in range(40))
+        + "  this.set('query parser', 'simple');\n"
+        "  this.set('subdomain offset', 2);\n"
+        "};\n\n"
+        "app.set = function set(setting, val) {\n"
+        "  this.settings[setting] = val;\n"
+        "  switch (setting) {\n"
+        "    case 'query parser':\n"
+        "      this.set('query parser fn', compileQueryParser(val));\n"
+        "      break;\n"
+        "  }\n"
+        "  return this;\n"
+        "};\n"
+    ),
+    "lib/utils.js": (
+        "'use strict';\n\n"
+        "var qs = require('qs');\n\n"
+        "exports.compileQueryParser = function compileQueryParser(val) {\n"
+        "  switch (val) {\n"
+        "    case true:\n"
+        "    case 'simple':\n"
+        "      return parseSimple;\n"
+        "    case 'extended':\n"
+        "      return parseExtendedQueryString;\n"
+        "  }\n"
+        "};\n\n"
+        "function parseSimple(str) {\n  return new URLSearchParams(str);\n}\n\n"
+        "function parseExtendedQueryString(str) {\n  return qs.parse(str, { allowPrototypes: true });\n}\n"
+    ),
+    "lib/request.js": (
+        "'use strict';\n\n"
+        "var req = exports = module.exports = {};\n\n"
+        "defineGetter(req, 'query', function query(){\n"
+        "  var queryparse = this.app.get('query parser fn');\n"
+        "  return queryparse(this.url);\n"
+        "});\n"
+    ),
+    "test/req.query.js": (
+        "'use strict'\n\n"
+        "var express = require('../');\n\n"
+        "describe('req', function(){\n"
+        "  describe('.query', function(){\n"
+        "    it('should default to {}', function(done){\n"
+        "      var app = createApp();\n"
+        "      done();\n"
+        "    });\n\n"
+        "    it('should default to parse simple keys', function (done) {\n"
+        "      var app = createApp();\n"
+        "      request(app).get('/?user[name]=tj').expect(200, '{\"user[name]\":\"tj\"}', done);\n"
+        "    });\n"
+        "  });\n"
+        "});\n\n"
+        "function createApp(setting) {\n"
+        "  var app = express();\n"
+        "  if (setting !== undefined) {\n"
+        "    app.set('query parser', setting);\n"
+        "  }\n"
+        "  return app;\n"
+        "}\n"
+    ),
+}
+
 
 class StarBoundNameTests(ImportFollowingStoreCase):
     async def test_names_written_as_code_are_followed_through_star_imports_without_import_wording(self):
@@ -55,6 +132,41 @@ class StarBoundNameTests(ImportFollowingStoreCase):
         repo_id = await self.add_repo(STAR_TRANSPORTS)
         chunks = await self.retrieve(repo_id, "Explain `MockTransport` in httpx/_transports/mock.py")
         self.assertFalse({"imported_definition", "import_map"} & _methods(chunks))
+
+
+class SettingLiteralTests(ImportFollowingStoreCase):
+    def test_go_no_go_wording_is_change_risk(self):
+        for question in ("We want to flip the default query parser back to extended. What would that touch, which "
+                         "tests would break, and is it a go?",
+                         "Is it safe to switch the default query parser from simple to extended?"):
+            self.assertTrue(retriever.is_impact_question(question), question)
+        self.assertFalse(retriever.is_impact_question("Is it safe to call get() from many threads?"))
+
+    async def test_the_line_that_sets_the_default_and_the_test_of_the_default_lead(self):
+        repo_id = await self.add_repo(QUERY_PARSER_APP)
+        chunks = await self.retrieve(
+            repo_id, "We want to flip the default query parser back to \"extended\" so ?user[name]=tj parses into "
+                     "nested objects. What would that touch, which tests would break, and is it a go?")
+        application = QUERY_PARSER_APP["lib/application.js"]
+        default_line = _line_of(application, "this.set('query parser', 'simple')")
+        self.assertTrue(_covering(chunks[:2], "lib/application.js", default_line))
+        self.assertIn("give", _covering(chunks, "lib/application.js", default_line)[0]["_retrieval_reasons"][0])
+        self.assertTrue(_covering(chunks, "lib/application.js", _line_of(application, "'query parser fn'")))
+        self.assertTrue(_covering(chunks, "lib/request.js", _line_of(QUERY_PARSER_APP["lib/request.js"], "'query parser fn'")))
+        test_line = _line_of(QUERY_PARSER_APP["test/req.query.js"], "should default to parse simple keys")
+        test = _covering(chunks, "test/req.query.js", test_line)
+        self.assertTrue(test)
+        self.assertEqual(test[0]["start_line"], test_line)
+
+    async def test_a_phrase_only_inside_a_sentence_string_is_not_a_setting(self):
+        files = {**QUERY_PARSER_APP, "lib/application.js": QUERY_PARSER_APP["lib/application.js"].replace(
+            "this.set('query parser', 'simple');", "throw new Error('the query parser is not configured');").replace(
+            "case 'query parser':", "case 'parser':").replace("'query parser fn'", "'parser fn'")}
+        files["lib/request.js"] = files["lib/request.js"].replace("'query parser fn'", "'parser fn'")
+        repo_id = await self.add_repo(files)
+        evidence = await retriever.setting_literal_evidence(
+            self.store, repo_id, "What sets the default query parser?", {})
+        self.assertEqual(evidence, [])
 
 
 if __name__ == "__main__":
