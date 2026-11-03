@@ -7150,7 +7150,8 @@ async def covering_test_evidence(store, repo_id: str, query: str, evidence_plan:
     from retrieval.code_search import enclosing_declaration, evidence_candidate_rows, matching_lines
 
     names = _code_written_names(query)[:3]
-    pattern = re.compile("|".join(rf"(?<![\w$]){re.escape(name)}(?![\w$])" for name in names))
+    patterns = {name: re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$])") for name in names}
+    pattern = re.compile("|".join(item.pattern for item in patterns.values()))
     rows, capped = await evidence_candidate_rows(store, repo_id, names, staging_prefix=staging_prefix)
     rows = [row for row in exclude_staged(rows, staging_prefix) if is_test_path(str(row.get("file_path") or ""))]
     matches = matching_lines(rows, pattern)
@@ -7172,28 +7173,31 @@ async def covering_test_evidence(store, repo_id: str, query: str, evidence_plan:
             key = (path, entry["line"])
             test = tests.setdefault(key, {"path": path, "line": entry["line"], "end": entry["end_line"],
                                           "name": enclosing_declaration(outline, entry["line"]) or entry["name"],
-                                          "matched": []})
+                                          "matched": [], "mentions": {}})
             test["matched"].append(number)
+            for name in names:
+                if patterns[name].search(found[number]):
+                    test["mentions"].setdefault(name, []).append(number)
     if not tests:
         return []
-
-    def score(test: dict) -> tuple:
-        own = _name_words(str(test["name"]).rsplit(".", 1)[-1])
-        carried = sum(1 for word in words if any(_word_matches(part, word) for part in own))
-        named = sum(1 for name in lowered if all(part in own or any(_word_matches(item, part) for item in own)
-                                                 for part in _name_words(name)))
-        return (-(carried + named), test["path"], test["line"])
-
-    ordered = sorted(tests.values(), key=score)
+    ordered = _rank_covering_tests(list(tests.values()), names, words)
     windows: list[Dict] = []
     for test in ordered[:COVERING_TEST_WINDOWS]:
         lines = files.get(test["path"]) or {}
         last = min(test["end"], test["line"] + COVERING_TEST_LINES - 1)
         # A parametrised test's cases are its decorator's arguments.
         first = max(decorated_start(lines, test["line"]), test["line"] - 20) if lines else test["line"]
-        reason = (f"Test `{test['name']}` mentions {', '.join(f'`{name}`' for name in names)} at "
-                  f"{_line_list(test['matched'])}" + (f"; lines {test['line']}-{last} of {test['line']}-{test['end']}"
-                                                       if last < test["end"] else ""))
+        # The lines that mention the names are the evidence: a long test is
+        # shown to the first mention of each name, or from just above it.
+        mention = max(min(found) for found in test["mentions"].values()) if test["mentions"] else test["line"]
+        if mention > last:
+            if mention - test["line"] < 2 * COVERING_TEST_LINES:
+                last = min(test["end"], mention + 3)
+            else:
+                first, last = mention - 10, min(test["end"], mention + 10)
+        mentioned = "; ".join(f"`{name}` at {_line_list(found)}" for name, found in test["mentions"].items())
+        reason = (f"Test `{test['name']}` mentions {mentioned}"
+                  + (f"; lines {first}-{last} of {test['line']}-{test['end']}" if last < test["end"] else ""))
         window = _evidence_window(test["path"], lines, first, last, language=None, label=test["name"],
                                   method="exact_search", reason=reason, evidence_plan=evidence_plan)
         if window:
@@ -7218,6 +7222,42 @@ async def covering_test_evidence(store, repo_id: str, query: str, evidence_plan:
         "_relevance_score": 1.0,
     }
     return [*windows, listing]
+
+
+COVERING_TESTS_PER_FILE = 3
+
+
+def _rank_covering_tests(tests: list[dict], names: list[str], words: list[str]) -> list[dict]:
+    """The order "which tests cover X?" shows tests in.
+
+    Each name the test mentions counts by how rare it is among the tests
+    found (``catch_exceptions`` in 3 tests outweighs ``CliRunner`` in 40); a
+    name written in the test's own name (``test_catch_exceptions``) counts
+    double that and comes before the question's other words in it, which
+    only break ties. At most COVERING_TESTS_PER_FILE tests of one file come
+    before another file's tests; the rest follow.
+    """
+    import math
+
+    mentioning = {name: sum(1 for test in tests if name in test["mentions"]) for name in names}
+    weight = {name: math.log(1 + len(tests) / count) for name, count in mentioning.items() if count}
+
+    def score(test: dict) -> tuple:
+        own = _name_words(str(test["name"]).rsplit(".", 1)[-1])
+        mentioned = sum(weight.get(name, 0.0) for name in test["mentions"])
+        in_name = sum(2 * weight.get(name, 0.0) for name in names
+                      if all(any(_word_matches(item, part) for item in own) for part in _name_words(name)))
+        carried = sum(1 for word in words if any(_word_matches(part, word) for part in own))
+        return (-round(in_name + mentioned, 6), -carried, test["path"], test["line"])
+
+    ranked = sorted(tests, key=score)
+    first: list[dict] = []
+    later: list[dict] = []
+    per_file: dict[str, int] = {}
+    for test in ranked:
+        per_file[test["path"]] = per_file.get(test["path"], 0) + 1
+        (first if per_file[test["path"]] <= COVERING_TESTS_PER_FILE else later).append(test)
+    return [*first, *later]
 
 
 # "What sets the default ...", "the default query parser": a question about

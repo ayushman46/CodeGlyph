@@ -12,6 +12,10 @@
   its target exports; ``node:events`` is ``events``; "imports `X` from
   `types`" holds when the file imports ``types``. Each flag carries the
   sentence that makes the claim, which the UI marks.
+* "Which tests cover X?" ranks tests by the names each actually mentions,
+  rarer names weighing more and a name in the test's own name above other
+  words, spreads the first windows across files, shows a long test to its
+  first mention, and says per window which names it mentions where.
 * ``setup.cfg`` mentioned in a comment or a string of the evidence is not a
   member of shown code: an invented file named without lines stays flagged.
 
@@ -24,7 +28,7 @@ import unittest
 from api.answer_trust import find_unverified_identifiers
 from api.query_router import is_member_reference, validate_answer_references
 from retrieval import retriever
-from test_import_following import ImportFollowingStoreCase
+from test_import_following import ImportFollowingStoreCase, _line_of
 
 
 STAR_PACKAGE = {
@@ -45,6 +49,23 @@ EXPRESS_REQUIRES = {
         "var EventEmitter = require('node:events').EventEmitter;\n\n"
         "exports = module.exports = createApplication;\n\n"
         "function createApplication() {\n  return new EventEmitter();\n}\n"
+    ),
+}
+
+CLICK_TESTS = {
+    "pyproject.toml": '[project]\nname = "click"\n',
+    "src/click/testing.py": (
+        "class CliRunner:\n    def invoke(self, cli, args=None, catch_exceptions=None):\n"
+        "        if catch_exceptions is None:\n            catch_exceptions = True\n        return cli\n"
+    ),
+    "tests/test_stream.py": "from click.testing import CliRunner\n\n\n" + "".join(
+        f"def test_invoke_with_logger_{index}():\n    runner = CliRunner()\n"
+        f"    runner.invoke(cli, catch_exceptions=False)\n\n\n" for index in range(6)),
+    "tests/test_testing.py": (
+        "from click.testing import CliRunner\n\n\n"
+        "def test_catch_exceptions():\n    runner = CliRunner()\n    result = runner.invoke(cli)\n"
+        "    assert result.exception\n" + "    assert result.exit_code == 1\n" * 40
+        + "    runner.invoke(cli, catch_exceptions=False)\n"
     ),
 }
 
@@ -121,6 +142,33 @@ class ImportClaimTests(ImportFollowingStoreCase):
         flagged = await find_unverified_identifiers(
             self.store, repo_id, f"Use `lodash` elsewhere. {claim}", evidence)
         self.assertEqual([(item["text"], item.get("sentence")) for item in flagged], [("lodash", claim)])
+
+
+class CoveringTestTests(ImportFollowingStoreCase):
+    async def test_a_test_named_for_the_rarer_name_comes_first_with_accurate_reasons(self):
+        repo_id = await self.add_repo(CLICK_TESTS)
+        question = "Which tests cover catch_exceptions in CliRunner.invoke?"
+        windows = await retriever.covering_test_evidence(
+            self.store, repo_id, question, retriever.build_evidence_plan(question))
+        tests = [window for window in windows if not window.get("_synthetic")]
+        self.assertEqual(tests[0]["file_path"], "tests/test_testing.py")
+        catch = _line_of(CLICK_TESTS["tests/test_testing.py"], "runner.invoke(cli, catch_exceptions=False)")
+        # The 47-line test is shown to its mention of catch_exceptions.
+        self.assertLessEqual(tests[0]["start_line"], catch)
+        self.assertGreaterEqual(tests[0]["end_line"], catch)
+        self.assertIn(f"`catch_exceptions` at line {catch}", tests[0]["_retrieval_reasons"][0])
+        # At most three tests of one file come before another file's.
+        self.assertEqual([window["file_path"] for window in tests[:4]].count("tests/test_stream.py"), 3)
+
+    def test_rarer_names_and_names_in_the_test_name_rank_higher(self):
+        tests = [{"path": "tests/a.py", "line": 10 * index, "name": f"test_invoke_{index}",
+                  "mentions": {"CliRunner": [1]}} for index in range(1, 6)]
+        tests.append({"path": "tests/b.py", "line": 1, "name": "test_isolated", "mentions": {"CliRunner": [1],
+                                                                                          "catch_exceptions": [2]}})
+        tests.append({"path": "tests/b.py", "line": 9, "name": "test_catch_exceptions",
+                      "mentions": {"catch_exceptions": [10]}})
+        ranked = retriever._rank_covering_tests(tests, ["catch_exceptions", "CliRunner"], ["invoke"])
+        self.assertEqual([test["name"] for test in ranked[:2]], ["test_catch_exceptions", "test_isolated"])
 
 
 class MemberReferenceTests(ImportFollowingStoreCase):
