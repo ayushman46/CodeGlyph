@@ -115,6 +115,57 @@ class DeclaredTermVoteTests(ImportFollowingStoreCase):
                          {"create": {"create_user"}})
 
 
+def _code_mentioning(word: str, index: int) -> str:
+    return f"def helper_{index}(value):\n    \"\"\"Part of the {word} handling.\"\"\"\n    return value\n"
+
+
+DOCS_LIKE = {
+    "pyproject.toml": '[project]\nname = "demo"\n',
+    "docs/patterns/packages.rst": (
+        "Large Applications as Packages\n==============================\n\n"
+        + "For a larger application, use a package instead of a module. The recommended project layout "
+          "for a larger application puts the application in a package folder.\n\n" * 6
+    ),
+    **{f"src/demo/module_{index}.py": _code_mentioning("application", index) for index in range(48)},
+}
+
+
+HISTORY_LIKE = {
+    "package.json": '{\n  "name": "demo"\n}\n',
+    "History.md": "5.0.0 / 2024-09-09\n==================\n\n  * remove `app.del()`, use `app.delete()` instead\n"
+                  "  * remove `req.param()`\n\n4.0.0 / 2014-04-09\n==================\n\n  * add `app.route()`\n",
+    "lib/application.js": "var app = exports = module.exports = {};\n\n"
+                          "app.delete = function del(path) {\n  return this.route(path);\n};\n",
+    **{f"test/app.del.{index}.js": "describe('app.del', function () {\n  it('should be removed and replaced', "
+                                   "function () {\n    app.del('/');\n  });\n});\n" for index in range(45)},
+}
+
+
+class AuxiliaryCandidateTests(ImportFollowingStoreCase):
+    async def test_the_best_docs_stay_keyword_candidates_beside_the_code(self):
+        repo_id = await self.add_repo(DOCS_LIKE, graph=False)
+        question = "What is the recommended project layout for a larger application?"
+        plan = retriever.build_evidence_plan(question, "general")
+        rows = await retriever.sparse_search(self.store, repo_id, question, limit=40, plan=plan, demote_auxiliary=True)
+        self.assertIn("docs/patterns/packages.rst", [row["file_path"] for row in rows])
+        self.assertTrue(retriever.docs_dominate_keywords(rows))
+        _, shown = build_context_with_coverage(await self.retrieve(repo_id, question))
+        self.assertTrue(any(source["file_path"] == "docs/patterns/packages.rst" for source in shown))
+
+    async def test_a_release_history_question_reaches_the_changelog(self):
+        repo_id = await self.add_repo(HISTORY_LIKE, graph=False)
+        question = "Which version removed app.del and what replaced it?"
+        self.assertTrue(retriever.question_wants_docs(question))
+        _, shown = build_context_with_coverage(await self.retrieve(repo_id, question))
+        self.assertTrue(any(source["file_path"] == "History.md" for source in shown))
+
+    def test_release_history_wording_is_narrow(self):
+        for question in ("Which version of the p-retry package does source/core/Ky.ts use?",
+                         "How does the pool release connections?", "What does version_option add?"):
+            self.assertFalse(retriever.RELEASE_HISTORY_QUESTION_PATTERN.search(question), question)
+        self.assertTrue(retriever.RELEASE_HISTORY_QUESTION_PATTERN.search("What changed in the 0.28.0 release?"))
+
+
 class KeywordlessMethodLanguageTests(unittest.TestCase):
     def test_control_flow_in_other_languages_is_not_a_method(self):
         for line, path in (("        synchronized (lock) {", "src/Cache.java"),

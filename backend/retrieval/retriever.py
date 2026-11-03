@@ -632,6 +632,11 @@ def exclude_staged(rows: list[Dict], staging_prefix: str | None) -> list[Dict]:
     return [row for row in rows if not str(row.get("id") or "").startswith(staging_prefix)]
 
 
+# Tests and docs a question does not ask for that stay keyword candidates
+# beside the code (``sparse_search(demote_auxiliary=True)``).
+AUXILIARY_KEYWORD_CANDIDATES = 12
+
+
 async def sparse_search(
     store,
     repo_id: str,
@@ -642,11 +647,13 @@ async def sparse_search(
     staging_prefix: str | None = None,
     demote_auxiliary: bool = False,
 ) -> list[Dict]:
-    """Keyword candidates by BM25. With ``demote_auxiliary`` the tests and
-    docs the question does not ask for are ordered after the other matches
-    before the limit applies: ranking demotes them later anyway, and a
-    repository whose tests repeat every word ("retry" in 60 test sections)
-    would otherwise fill the limit with them and never reach the code."""
+    """Keyword candidates by BM25. With ``demote_auxiliary`` the limit
+    applies to the code alone and the best AUXILIARY_KEYWORD_CANDIDATES
+    tests and docs the question does not ask for are kept beside it, in BM25
+    order: a repository whose tests repeat every word ("retry" in 60 test
+    sections) would otherwise fill the limit with them and never reach the
+    code, while a question only a document answers ("the recommended project
+    layout", "which version removed app.del") still reaches it."""
     terms = list(dict.fromkeys([*search_terms(query), *(plan or {}).get("search_terms", [])]))[:20]
     if not terms:
         return []
@@ -662,18 +669,27 @@ async def sparse_search(
     demoted = auxiliary_path_sql(
         "c", tests=not (plan or {}).get("tests_requested"), docs=not (plan or {}).get("docs_requested"),
     ) if demote_auxiliary else None
-    demoted_order = f"(CASE WHEN {demoted} THEN 1 ELSE 0 END), " if demoted else ""
+    # bm25 column weights: a match in the file path (4x) is stronger
+    # evidence of the right folder than an incidental word in content.
+    select = (
+        "SELECT c.id, c.file_path, c.start_line, c.end_line, c.language, c.symbols, c.content, "
+        "bm25(chunks_fts, 1.0, 4.0) AS score FROM chunks_fts "
+        "JOIN chunks c ON c.rowid = chunks_fts.rowid "
+        f"WHERE chunks_fts MATCH ? AND c.repo_id = ?{overview_filter}{staging_filter}"
+    )
+    order = " ORDER BY score ASC, c.file_path ASC, c.start_line ASC LIMIT ?"
     try:
-        # bm25 column weights: a match in the file path (4x) is stronger
-        # evidence of the right folder than an incidental word in content.
+        if not demoted:
+            rows = await store.fetch_all(select + order, [fts_expression, repo_id, *staging_args, limit])
+            return exclude_staged(rows, staging_prefix)
         rows = await store.fetch_all(
-            "SELECT c.id, c.file_path, c.start_line, c.end_line, c.language, c.symbols, c.content, "
-            "bm25(chunks_fts, 1.0, 4.0) AS score FROM chunks_fts "
-            "JOIN chunks c ON c.rowid = chunks_fts.rowid "
-            f"WHERE chunks_fts MATCH ? AND c.repo_id = ?{overview_filter}{staging_filter} "
-            f"ORDER BY {demoted_order}score ASC, c.file_path ASC, c.start_line ASC LIMIT ?",
-            [fts_expression, repo_id, *staging_args, limit],
+            f"SELECT * FROM ({select} AND NOT ({demoted}){order}) "
+            f"UNION ALL SELECT * FROM ({select} AND ({demoted}){order})",
+            [fts_expression, repo_id, *staging_args, limit,
+             fts_expression, repo_id, *staging_args, AUXILIARY_KEYWORD_CANDIDATES],
         )
+        rows = sorted(rows, key=lambda row: (float(row.get("score") or 0.0), str(row.get("file_path") or ""),
+                                             int(row.get("start_line") or 0)))
         return exclude_staged(rows, staging_prefix)
     except Exception as error:
         logger.warning("Turso FTS unavailable; using bounded keyword fallback (%s)", type(error).__name__)
@@ -1984,9 +2000,21 @@ def question_wants_tests(query: str) -> bool:
     return bool(TEST_QUESTION_PATTERN.search(NEGATED_SCOPE_PATTERN.sub(" ", query or "")))
 
 
+# "Which version removed app.del?", "What changed in the 0.28.0 release?":
+# release history, which a changelog (History.md, CHANGES.rst) records.
+_HISTORY_VERB = r"(?:remov|add|introduc|deprecat|chang|drop|replac|renam|fix)\w*"
+RELEASE_HISTORY_QUESTION_PATTERN = re.compile(
+    rf"\b(?:which|what)\s+(?:version|release)\b[^?]*?\b{_HISTORY_VERB}"
+    rf"|\b{_HISTORY_VERB}\b[^?]*?\b(?:in|since)\s+(?:the\s+)?(?:version\s+|release\s+)?v?\d+\.\d+"
+    r"|\bv?\d+\.\d+(?:\.\d+)?\s+release\b|\brelease\s+notes?\b",
+    re.IGNORECASE,
+)
+
+
 def question_wants_docs(query: str) -> bool:
     text = NEGATED_SCOPE_PATTERN.sub(" ", query or "")
-    return bool(DOC_QUESTION_PATTERN.search(text)) or is_explicit_overview_request(text)
+    return (bool(DOC_QUESTION_PATTERN.search(text)) or is_explicit_overview_request(text)
+            or bool(RELEASE_HISTORY_QUESTION_PATTERN.search(text)))
 
 
 def question_excludes_tests(query: str) -> bool:
@@ -2007,13 +2035,33 @@ def question_excludes_docs(query: str) -> bool:
     ) and not question_wants_docs(query)
 
 
-def _path_noise_penalties(query: str) -> list[tuple[re.Pattern, float]]:
+def docs_dominate_keywords(rows: list[Dict]) -> bool:
+    """Whether the keyword evidence is about documentation: its best
+    document matches the question DOCS_DOMINANCE times as strongly (BM25) as
+    the best code ("the recommended project layout": docs/patterns/
+    packages.rst). Tests are not counted either way: they restate the code's
+    words, while a document that far ahead is where the answer is written."""
+    code = [float(row["score"]) for row in rows if row.get("score") is not None
+            and not is_doc_path(str(row.get("file_path") or "")) and not is_test_path(str(row.get("file_path") or ""))]
+    docs = [float(row["score"]) for row in rows if row.get("score") is not None
+            and is_doc_path(str(row.get("file_path") or ""))]
+    # bm25() is negative: lower is a stronger match.
+    return bool(code and docs) and min(code) < 0 and min(docs) <= DOCS_DOMINANCE * min(code)
+
+
+# How many times the best code's BM25 strength the best document must reach
+# for the documents to answer the question (``docs_dominate_keywords``).
+DOCS_DOMINANCE = 2.0
+
+
+def _path_noise_penalties(query: str, docs_dominant: bool = False) -> list[tuple[re.Pattern, float]]:
     """Demote evidence that matches many questions but rarely answers them.
 
     Translation catalogues repeat every product word, historical SQL
     migrations repeat every table name, and tests/docs restate the domain
     vocabulary, so on large repositories they crowd out the implementation.
-    They stay eligible (and unpenalised) when the question is about them.
+    They stay eligible (and unpenalised) when the question is about them, or
+    for docs, when they dominate the keyword evidence.
     Only the first matching pattern applies to a path.
     """
     penalties: list[tuple[re.Pattern, float]] = []
@@ -2024,7 +2072,7 @@ def _path_noise_penalties(query: str) -> list[tuple[re.Pattern, float]]:
         penalties.append((_MIGRATION_PATH, 0.8))
     if not question_wants_tests(query):
         penalties.append((TEST_PATH_PATTERN, _TEST_DOC_PENALTY))
-    if not question_wants_docs(query):
+    if not question_wants_docs(query) and not docs_dominant:
         penalties.append((DOC_PATH_PATTERN, _TEST_DOC_PENALTY))
     return penalties
 
@@ -5446,7 +5494,9 @@ async def _retrieve_context(
         chunk_map[chunk_id] = annotate(chunk_map.get(chunk_id, chunk), method, reason)
         scores[chunk_id] = scores.get(chunk_id, 0.0) + value
 
-    noise_penalties = _path_noise_penalties(query)
+    # A question about tests is answered by tests, however the docs match.
+    noise_penalties = _path_noise_penalties(query, docs_dominant=not editing_mode and not wants_tests
+                                            and docs_dominate_keywords(sparse_chunks))
 
     def demoted(chunk_or_path) -> bool:
         path = chunk_or_path if isinstance(chunk_or_path, str) else str(chunk_or_path.get("file_path") or "")
