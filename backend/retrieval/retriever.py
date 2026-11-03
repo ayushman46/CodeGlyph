@@ -2969,6 +2969,38 @@ def _content_choice(query: str, name: str, pool: list[str], contents: dict[str, 
     return [path for path in pool if scores[path] == best]
 
 
+def _code_name_choice(query: str, candidates: list[str], contents: dict[str, str]) -> str | None:
+    """The one candidate holding the most of the question's code-written
+    names, a declaration counting twice an import binding (a file that
+    re-exports a name ranks below the file that defines it); None on a tie
+    or when no candidate holds any."""
+    from retrieval import provenance
+    from retrieval.code_search import file_outline
+
+    names = set(_code_written_names(query))
+    if not names:
+        return None
+    scores: dict[str, int] = {}
+    for path in candidates:
+        text = contents.get(path) or ""
+        if not text:
+            continue
+        lines = {number: line for number, line in enumerate(text.lstrip("\n").split("\n"), 1)}
+        declared = {entry["name"] for entry in file_outline(text.lstrip("\n"), path)} | {
+            name for name in names if _declaration_line(lines, name, path)}
+        bound = {local for statement in provenance.import_statements(path, _numbered(lines))
+                 for local, _ in statement["bindings"]}
+        score = sum(2 if name in declared else 1 if name in bound else 0 for name in names)
+        if score:
+            scores[path] = score
+    if not scores:
+        return None
+    ranked = sorted(scores.values(), reverse=True)
+    if len(ranked) > 1 and ranked[0] == ranked[1]:
+        return None
+    return max(scores, key=scores.get)
+
+
 def choose_bare_name_file(query: str, name: str, candidates: list[str], project_names: set[str],
                           contents: dict[str, str] | None = None) -> str | None:
     """The one file a bare name in the question means, from code evidence.
@@ -2987,6 +3019,14 @@ def choose_bare_name_file(query: str, name: str, candidates: list[str], project_
     """
     if len(candidates) < 2:
         return None
+    if contents is not None:
+        # Code names the question writes as code (`dumps`, `jsonify`) that
+        # one candidate declares (or, counting less, imports) decide before
+        # any folder word: "the ``__init__.py`` that defines `dumps`" is the
+        # json package's, though the question also says "flask's".
+        by_code = _code_name_choice(query, candidates, contents)
+        if by_code:
+            return by_code
     words = {_segment_key(word) for word in re.findall(r"[A-Za-z_][\w-]*", _without_file_paths(query))}
     words.discard("")
     pool = list(candidates)
