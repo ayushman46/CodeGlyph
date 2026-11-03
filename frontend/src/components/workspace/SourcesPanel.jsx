@@ -1,6 +1,6 @@
 import { ArrowLeft, FileCode2, Folder } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { basename, citationTarget, formatLines, groupByDirectory, partitionCitations, retrievalMethodLabel, viewerTargetLabel } from '../../lib/citations';
+import { basename, citationTarget, formatLines, groupByDirectory, partialDeclaration, partitionCitations, retrievalMethodLabel, viewerTargetLabel } from '../../lib/citations';
 import useStore from '../../store/useStore';
 import { ArtifactPanel } from '../ai/ArtifactPanel';
 import Badge from '../ui/Badge';
@@ -36,6 +36,9 @@ const CitationRow = ({ citation, onOpen, active, muted }) => {
         </div>
         {(citation.retrieval_methods || []).length > 0 && (
           <div className="mt-1 flex flex-wrap gap-1">
+            {partialDeclaration(citation) && (
+              <Badge tone="warning" data-slot="source-partial" title="Shows only part of a longer definition">Partial</Badge>
+            )}
             {(citation.retrieval_methods || []).slice(0, 3).map((method) => (
               <Badge key={method} tone="neutral">{retrievalMethodLabel(method)}</Badge>
             ))}

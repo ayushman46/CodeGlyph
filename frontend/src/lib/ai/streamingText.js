@@ -4,7 +4,7 @@
  * under `node --test`.
  */
 
-import { formatLines, partitionCitations, retrievalMethodLabel } from '../citations.js';
+import { formatLines, partialDeclaration, partitionCitations, retrievalMethodLabel } from '../citations.js';
 
 /** Default reveal rate of `useSmoothStream`, in characters per second. */
 export const DEFAULT_CHARACTERS_PER_SECOND = 110;
@@ -255,6 +255,8 @@ export function citationsToSources(citations, { onSelect, hrefFor } = {}) {
       // The same badge and reason as the Sources panel ("Imported
       // definition: `View`, loaded by lib/application.js:18").
       badge: method ? retrievalMethodLabel(method) : undefined,
+      // A definition window cut before the declaration ends.
+      partial: Boolean(partialDeclaration(citation)),
       detail: reason ? String(reason) : undefined,
       href,
       onSelect: onSelect ? (event) => onSelect(citation, event) : undefined,

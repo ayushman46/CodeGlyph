@@ -29,7 +29,7 @@ import unittest
 
 from agent.agent import build_answer_messages, exact_search_notes
 from api import query_router
-from api.query_router import build_context_with_coverage
+from api.query_router import build_citations, build_context_with_coverage
 from ingest.chunker import extract_symbols
 from retrieval import retriever
 from retrieval.code_search import file_outline, line_declaration
@@ -362,6 +362,17 @@ class ChangeImpactCallerTests(ImportFollowingStoreCase):
         self.assertIn("src/requests/models.py:5", summary["content"])
         self.assertEqual(plan["change_impact"]["caller_lines"], 3)
         self.assertIn("never call it a re-export", " ".join(exact_search_notes(plan)))
+
+
+class PartialCitationTests(unittest.TestCase):
+    def test_a_partial_window_carries_its_declaration_span_to_the_client(self):
+        chunk = {"file_path": "src/requests/adapters.py", "start_line": 158, "end_line": 197, "content": "class HTTPAdapter:",
+                 "language": "python", "_retrieval_methods": ["imported_definition"], "_declaration_span": [158, 748]}
+        whole = {**chunk, "start_line": 10, "end_line": 20}
+        whole.pop("_declaration_span")
+        partial, complete = build_citations([chunk, whole], {"github_url": ""})
+        self.assertEqual(partial["declaration_span"], [158, 748])
+        self.assertNotIn("declaration_span", complete)
 
 
 if __name__ == "__main__":

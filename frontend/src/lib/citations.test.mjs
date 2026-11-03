@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   answerLinkTarget, citationTarget, commitFromCitations, compactPath, githubBlobUrl, groupByDirectory, looksLikePath, markdownWithPermalinks,
   externalPackageLabel, identifierIssueLabel, manifestReference, retrievalMethodLabel, viewerTargetLabel, matchCitation, normaliseCitationMarkdown, parseReference,
-  parseRepository, referenceReasonLabel, resolveReference,
+  parseRepository, partialDeclaration, referenceReasonLabel, resolveReference,
   summariseReferences,
 } from './citations.js';
 
@@ -326,4 +326,24 @@ test('a compound reference renders from the part that failed (round 6)', () => {
   assert.equal(resolved.reference.start, 1023);
   const backed = answerReferences.map((item) => ({ ...item, valid: true, reason: null }));
   assert.equal(resolveReference('src/click/termui.py:L1017,L1023', { answerReferences: backed }).status, 'verified');
+});
+
+test('a partial definition window is named as such in the viewer (round 7)', () => {
+  const citation = {
+    file_path: 'src/requests/adapters.py', start_line: 158, end_line: 197, retrieval_methods: ['imported_definition'],
+    retrieval_reasons: ['Imported definition: `HTTPAdapter`, loaded by src/requests/sessions.py:21 (`.adapters`)'],
+    declaration_span: [158, 748],
+  };
+  assert.deepEqual(partialDeclaration(citation), { start: 158, end: 748 });
+  const target = citationTarget(citation);
+  assert.deepEqual(target.declaration, { start: 158, end: 748 });
+  assert.equal(viewerTargetLabel(target), 'Partial definition (lines 158–197 of 158–748)');
+  // An answer stored before declaration_span existed: the reason says it.
+  assert.deepEqual(partialDeclaration({
+    ...citation, declaration_span: undefined,
+    retrieval_reasons: ["Imported definition: `HTTPAdapter`; partial: lines 158-197 of the declaration's 158-748"],
+  }), { start: 158, end: 748 });
+  // A whole definition is not partial, and the old labels stay.
+  assert.equal(partialDeclaration({ ...citation, declaration_span: [158, 197] }), null);
+  assert.equal(viewerTargetLabel(citationTarget({ ...citation, declaration_span: undefined })), 'Cited lines');
 });

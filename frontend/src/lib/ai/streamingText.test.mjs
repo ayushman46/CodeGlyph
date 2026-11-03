@@ -257,3 +257,14 @@ test('a source keeps its file name whole: the folder is what truncates (round 6)
   assert.equal(root.folder, '');
   assert.equal(root.name, 'pyproject.toml');
 });
+
+test('citationsToSources marks a partial definition window (round 7)', () => {
+  const [partial, whole] = citationsToSources([
+    { file_path: 'src/requests/adapters.py', start_line: 158, end_line: 197, cited_in_answer: true, index: 0,
+      retrieval_methods: ['imported_definition'], retrieval_reasons: ['Imported definition'], declaration_span: [158, 748] },
+    { file_path: 'lib/utils.js', start_line: 130, end_line: 152, cited_in_answer: true, index: 1,
+      retrieval_methods: ['imported_definition'], retrieval_reasons: ['Imported definition'] },
+  ]);
+  assert.equal(partial.partial, true);
+  assert.equal(whole.partial, false);
+});

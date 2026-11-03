@@ -134,6 +134,9 @@ export const retrievalMethodLabel = (method) => RETRIEVAL_METHOD_LABELS[method] 
  */
 export const viewerTargetLabel = (file) => {
   if (file?.from === 'manifest') return 'Package manifest';
+  if (file?.declaration && file.start) {
+    return `Partial definition (lines ${file.start}–${file.end || file.start} of ${file.declaration.start}–${file.declaration.end})`;
+  }
   if (file?.from && file.start) return file.end && file.end !== file.start ? `Lines ${file.start}–${file.end}` : `Line ${file.start}`;
   return 'Cited lines';
 };
@@ -193,12 +196,32 @@ export const identifierIssueLabel = (item) => (
  * (a manifest line) `from: 'manifest'`, so the viewer says "Package
  * manifest" wherever it was opened from.
  */
-export const citationTarget = (citation) => ({
-  path: citation?.file_path,
-  start: citation?.start_line || null,
-  end: citation?.end_line || null,
-  ...((citation?.retrieval_methods || []).includes('external_package') ? { from: 'manifest' } : {}),
-});
+export const citationTarget = (citation) => {
+  const declaration = partialDeclaration(citation);
+  return {
+    path: citation?.file_path,
+    start: citation?.start_line || null,
+    end: citation?.end_line || null,
+    ...((citation?.retrieval_methods || []).includes('external_package') ? { from: 'manifest' } : {}),
+    ...(declaration ? { declaration } : {}),
+  };
+};
+
+const PARTIAL_REASON = /partial: lines (\d+)-(\d+) of the declaration's (\d+)-(\d+)/;
+
+/**
+ * The whole span of a declaration a source shows only part of (`{start,
+ * end}`), from the server's `declaration_span` or, for older answers, the
+ * reason text ("partial: lines 158-197 of the declaration's 158-748"); or null.
+ */
+export const partialDeclaration = (citation) => {
+  const end = Number(citation?.end_line) || 0;
+  const span = Array.isArray(citation?.declaration_span) ? citation.declaration_span.map(Number) : null;
+  if (span && span[1] > end && span[0] > 0) return { start: span[0], end: span[1] };
+  const found = PARTIAL_REASON.exec(String((citation?.retrieval_reasons || [])[0] || ''));
+  if (found && Number(found[4]) > end) return { start: Number(found[3]), end: Number(found[4]) };
+  return null;
+};
 
 /** Where to open an external package's declaration: its manifest line, or null. */
 export const manifestReference = (item) => (

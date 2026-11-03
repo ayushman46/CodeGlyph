@@ -523,3 +523,70 @@ test('a manifest source opens as the package manifest, and a phone keeps the fil
   await expect(viewer.getByRole('button', { name: 'Package manifest' })).toBeVisible();
   await expect(viewer.getByRole('button', { name: 'Cited lines' })).toHaveCount(0);
 });
+
+test('on a phone a retrieved row keeps its range clear of the badge and its file name whole; partial windows are marked (round 7)', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockApi(page);
+  const source = (file_path, start_line, end_line, method, reason, cited, extra = {}) => ({
+    file_path, start_line, end_line, language: 'javascript', content: '', symbols: [], cited_in_answer: cited,
+    retrieval_methods: [method], retrieval_reasons: [reason],
+    github_url: `https://github.com/calcom/cal.com/blob/${SHA}/${file_path}#L${start_line}-L${end_line}`, ...extra,
+  });
+  await routeStream(page, () => [['done', done({
+    answer: '## Direct answer\n`HTTPAdapter` is declared at `src/requests/adapters.py:L158-L197`.',
+    citations: [
+      source('src/requests/adapters.py', 158, 197, 'imported_definition',
+        'Imported definition: `HTTPAdapter`, loaded by src/requests/sessions.py:21 (`.adapters`); partial: lines 158-197 of the declaration\'s 158-748',
+        true, { declaration_span: [158, 748] }),
+      source('lib/application.js', 481, 590, 'requested_file', 'Explicit file path requested in the question', false),
+      source('lib/application.js', 261, 480, 'requested_file', 'Explicit file path requested in the question', false),
+      source('lib/utils.js', 130, 152, 'imported_definition',
+        'Imported definition: `compileETag`, loaded by lib/application.js:21 (`./utils`)', false),
+    ],
+    answer_references: [
+      { text: 'src/requests/adapters.py:L158-L197', file_path: 'src/requests/adapters.py', start_line: 158, end_line: 197, valid: true },
+    ],
+  })]]);
+  await page.goto('/app/r/cal.com');
+  await ask(page, 'Where is HTTPAdapter defined?');
+
+  await page.locator('[data-slot="streaming-text-sources-trigger"]').last().click();
+  const list = page.locator('[data-slot="streaming-text-sources"]').last();
+  const rows = list.locator('li');
+  await expect(rows).toHaveCount(4);
+  const measured = await rows.evaluateAll((items) => items.map((item) => {
+    const box = (slot) => item.querySelector(`[data-slot="${slot}"]`)?.getBoundingClientRect() ?? null;
+    const name = item.querySelector('[data-slot="source-name"]');
+    const folder = item.querySelector('[data-slot="source-folder"]');
+    const folderShown = Boolean(folder) && folder.getBoundingClientRect().width > 0;
+    return {
+      name: name?.textContent,
+      nameWhole: name ? name.scrollWidth <= name.clientWidth + 1 : false,
+      range: box('source-range'),
+      labels: ['source-badge', 'source-partial', 'source-domain'].map(box).filter(Boolean),
+      // A folder shown in a few pixels reads as part of the name ("lapplication.js").
+      folderStub: folderShown && folder.scrollWidth > folder.clientWidth + 1 && folder.clientWidth < 24,
+    };
+  }));
+  for (const row of measured) {
+    expect(row.nameWhole, row.name).toBe(true);
+    expect(row.folderStub, row.name).toBe(false);
+    for (const label of row.labels) {
+      // The range never runs under a badge on the same line.
+      const sameLine = label.top < row.range.bottom && row.range.top < label.bottom;
+      if (sameLine) expect(row.range.right, row.name).toBeLessThanOrEqual(label.left);
+    }
+    expect(row.range.right).toBeLessThanOrEqual(390);
+  }
+  expect(measured.map((row) => row.name)).toEqual(['adapters.py', 'application.js', 'application.js', 'utils.js']);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+  // A partial definition window says so in the list and in the viewer.
+  const partialRow = rows.filter({ hasText: 'adapters.py' }).first();
+  await expect(partialRow.locator('[data-slot="source-partial"]')).toHaveText('Partial');
+  await expect(rows.filter({ hasText: 'utils.js' }).locator('[data-slot="source-partial"]')).toHaveCount(0);
+  await partialRow.locator('a, button').first().click();
+  const viewer = page.getByRole('complementary', { name: 'File src/requests/adapters.py' }).first();
+  await expect(viewer).toBeVisible();
+  await expect(viewer.getByRole('button', { name: 'Partial definition (lines 158–197 of 158–748)' })).toBeVisible();
+});

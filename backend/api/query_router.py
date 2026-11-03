@@ -807,6 +807,10 @@ def build_citations(chunks: list[dict], repo: dict) -> list[dict]:
             "retrieval_reasons": chunk.get("_retrieval_reasons") or ["Relevant source match"],
             "relevance_score": chunk.get("_relevance_score", 0),
             "support_status": "source-backed",
+            # A definition window cut before the declaration ends: the UI
+            # marks it "Partial" and names the declaration's whole span.
+            **({"declaration_span": [int(chunk["_declaration_span"][0]), int(chunk["_declaration_span"][1])]}
+               if chunk.get("_declaration_span") else {}),
             "github_url": (
                 f"https://github.com/{owner}/{name}/blob/{quote(ref, safe='')}/{quote(path, safe='/')}"
                 f"#L{chunk['start_line']}-L{chunk['end_line']}"

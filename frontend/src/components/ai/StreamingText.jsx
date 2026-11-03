@@ -4,7 +4,7 @@ import {
   ThumbsDown as ThumbsDownIcon, ThumbsUp as ThumbsUpIcon,
 } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { cn } from '../../lib/cn';
 import { EASE_OUT } from '../../lib/ease';
 import {
@@ -112,47 +112,96 @@ function ActionButton({ label, isPressed, className, children, onClick }) {
   );
 }
 
-/** The source's name: the folder truncates first, then the file name; the line range always stays visible. */
-function SourceTitle({ source }) {
+// Narrower than this, a cut folder reads as part of the file name ("lib/"
+// cut to "l" before "application.js"): the folder is left out instead.
+const FOLDER_MIN_WIDTH = 32;
+
+/**
+ * The source's name: the folder truncates first and is left out when too
+ * little of it would show; the file name stays whole and the line range
+ * always stays visible.
+ */
+function SourceTitle({ source, className }) {
+  const titleRef = useRef(null);
+  const nameRef = useRef(null);
+  const rangeRef = useRef(null);
+  const [folderFits, setFolderFits] = useState(true);
+  useLayoutEffect(() => {
+    const title = titleRef.current;
+    if (!title || !source.folder) return undefined;
+    // The title's width never depends on the folder (it fills its line),
+    // so showing or hiding the folder cannot flip this back and forth.
+    const update = () => {
+      const free = title.clientWidth - (nameRef.current?.offsetWidth || 0) - (rangeRef.current?.offsetWidth || 0);
+      setFolderFits(free >= FOLDER_MIN_WIDTH);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(update);
+    observer.observe(title);
+    return () => observer.disconnect();
+  }, [source.folder, source.name, source.range]);
   if (!source.path || !source.range) {
-    return <span className="min-w-0 truncate underline decoration-line-strong underline-offset-2">{source.title}</span>;
+    return <span className={cn('min-w-0 truncate underline decoration-line-strong underline-offset-2', className)}>{source.title}</span>;
   }
   return (
-    <span data-slot="source-title" className="flex min-w-0 underline decoration-line-strong underline-offset-2" title={source.title}>
+    <span ref={titleRef} data-slot="source-title" className={cn('flex min-w-0 underline decoration-line-strong underline-offset-2', className)} title={source.title}>
       {source.name ? (
         <>
-          {source.folder && <span data-slot="source-folder" className="min-w-0 truncate">{source.folder}</span>}
-          <span data-slot="source-name" className="min-w-0 shrink-0 truncate">{source.name}</span>
+          {source.folder && folderFits && <span data-slot="source-folder" className="min-w-0 truncate">{source.folder}</span>}
+          <span ref={nameRef} data-slot="source-name" className="min-w-0 shrink-0 truncate">{source.name}</span>
         </>
       ) : <span className="min-w-0 truncate">{source.path}</span>}
-      <span data-slot="source-range" className="shrink-0">:{source.range}</span>
+      <span ref={rangeRef} data-slot="source-range" className="shrink-0">:{source.range}</span>
     </span>
+  );
+}
+
+/** "Partial", the retrieval badge and cited/retrieved, right-aligned. */
+function SourceLabels({ source, first }) {
+  return (
+    <>
+      {source.partial && (
+        <span
+          data-slot="source-partial"
+          title="Shows only part of a longer definition"
+          className={cn(first ? 'ms-auto' : '', 'shrink-0 rounded-md border border-warning/40 bg-warning-soft px-1.5 text-[10.5px] leading-4 text-ink-2')}
+        >
+          Partial
+        </span>
+      )}
+      {source.badge && (
+        <span data-slot="source-badge" className={cn(first && !source.partial ? 'ms-auto' : '', 'shrink-0 rounded-md border border-line bg-surface px-1.5 text-[10.5px] leading-4 text-ink-2')}>
+          {source.badge}
+        </span>
+      )}
+      {source.domain && (
+        <span data-slot="source-domain" className={cn(first && !source.badge && !source.partial ? 'ms-auto' : '', 'shrink-0 font-mono text-[11px] leading-4 text-ink-2')}>{source.domain}</span>
+      )}
+    </>
   );
 }
 
 function SourceLink({ source }) {
   const { href, onSelect, target, rel } = source;
   const className = cn('flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-ink no-underline!', 'motion-safe:transition-interactive hover:bg-surface-3');
-  const content = (
+  // With a reason, the name and range get the whole first line and the
+  // labels share the second line with the reason, so on a phone a long
+  // name never runs under a badge.
+  const content = source.detail ? (
+    <span className="flex min-w-0 flex-1 flex-col">
+      <SourceTitle source={source} />
+      <span className="flex min-w-0 items-center gap-2">
+        <span data-slot="source-detail" className="min-w-0 flex-1 truncate text-[11px] leading-4 text-ink-3" title={source.detail}>
+          {source.detail.replace(/`/g, '')}
+        </span>
+        <SourceLabels source={source} />
+      </span>
+    </span>
+  ) : (
     <>
-      {source.detail ? (
-        <span className="flex min-w-0 flex-col">
-          <SourceTitle source={source} />
-          <span data-slot="source-detail" className="min-w-0 truncate text-[11px] leading-4 text-ink-3" title={source.detail}>
-            {source.detail.replace(/`/g, '')}
-          </span>
-        </span>
-      ) : (
-        <SourceTitle source={source} />
-      )}
-      {source.badge && (
-        <span data-slot="source-badge" className="ms-auto shrink-0 rounded-md border border-line bg-surface px-1.5 text-[10.5px] leading-4 text-ink-2">
-          {source.badge}
-        </span>
-      )}
-      {source.domain && (
-        <span className={cn(source.badge ? '' : 'ms-auto', 'shrink-0 font-mono text-[11px] leading-4 text-ink-2')}>{source.domain}</span>
-      )}
+      <SourceTitle source={source} className="flex-1" />
+      <SourceLabels source={source} first />
     </>
   );
   if (href) {
