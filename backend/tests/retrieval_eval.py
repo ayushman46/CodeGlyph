@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent.parent
@@ -1368,6 +1369,7 @@ async def evaluate(database: str, only: str | None = None) -> dict:
                 continue
             # As in production: a question naming a file first brings an
             # outdated import graph up to date.
+            started = time.perf_counter()
             await ensure_import_graph(store, {"id": rows[0]["id"]}, case["question"], case["workflow"])
             chunks = await retriever.retrieve_context(
                 store, rows[0]["id"], case["question"], top_k=settings.retrieval_top_k, workflow=case["workflow"],
@@ -1378,6 +1380,7 @@ async def evaluate(database: str, only: str | None = None) -> dict:
                 chunks = [*await change_impact_evidence(store, {"id": rows[0]["id"]}, case["question"], impact_plan),
                           *chunks]
             _, shown = build_context_with_coverage(chunks)
+            seconds = round(time.perf_counter() - started, 3)
             sources = [
                 {"file_path": item.get("file_path"), "start_line": item.get("start_line"), "end_line": item.get("end_line"),
                  "methods": item.get("_retrieval_methods") or [], "synthetic": item.get("_synthetic")}
@@ -1415,7 +1418,7 @@ async def evaluate(database: str, only: str | None = None) -> dict:
                 "id": case["id"], "found": sum(hit["found"] for hit in hits), "total": len(hits), "base": case.get("base"),
                 "targets": hits, "avoid_ok": avoid_ok and first_ok and followed_ok, "avoid_count": avoid_count,
                 "first_ok": first_ok, "followed": followed, "followed_ok": followed_ok,
-                "sources": sources,
+                "sources": sources, "seconds": seconds,
             })
     found = sum(result["found"] for result in results)
     total = sum(result["total"] for result in results)

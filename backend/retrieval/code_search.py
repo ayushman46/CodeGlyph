@@ -1051,8 +1051,12 @@ async def evidence_candidate_rows(store, repo_id: str, needles: list[str], *, st
     rows: list[dict] | None = None
     if expression:
         try:
+            # CROSS JOIN keeps the full-text match first: ordered by path, the
+            # planner otherwise walks the repository's sections and runs the
+            # phrase match once per section (0.4 s instead of 2 ms for seven
+            # phrases).
             rows = await store.fetch_all(
-                f"SELECT {columns} FROM chunks_fts JOIN chunks c ON c.rowid = chunks_fts.rowid "
+                f"SELECT {columns} FROM chunks_fts CROSS JOIN chunks c ON c.rowid = chunks_fts.rowid "
                 f"WHERE chunks_fts MATCH ? AND c.repo_id = ?{stage_sql}{extra_sql} "
                 "ORDER BY c.file_path, c.start_line LIMIT ?",
                 [expression, repo_id, *stage_args, *(extra_args or []), limit + 1],
