@@ -20,6 +20,10 @@
   written ``.js`` resolves to): an invented ``lib/express.ts`` or
   ``examples/auth.js`` (for ``examples/auth/index.js``) stays flagged, and
   the answer text is labelled, never rewritten.
+* A missing file in a folder of the repository's own package
+  (``src/flask/aplication.py``) gets that folder's listing and stays
+  flagged, even when an example's manifest declares a package of the
+  folder's name.
 * Keyword-less method signatures are a JavaScript/TypeScript shape; in Java,
   Rust, PHP or Python files ``synchronized (lock) {`` or ``match (a, b) {``
   is control flow, not a declaration.
@@ -262,6 +266,30 @@ KY_TIMEOUT = {
     "source/core/Ky.ts": "import timeout from '../utils/timeout.js';\n\nexport const run = () => timeout();\n",
     "source/utils/timeout.ts": "export default async function timeout(): Promise<void> {\n\treturn;\n}\n",
 }
+
+
+OWN_PACKAGE_LIKE = {
+    "pyproject.toml": '[project]\nname = "demo"\n',
+    "src/demo/__init__.py": "from .app import Demo as Demo\n",
+    "src/demo/app.py": "class Demo:\n    pass\n",
+    "src/demo/ctx.py": "class Context:\n    pass\n",
+    "examples/celery/pyproject.toml": '[project]\nname = "task_app"\ndependencies = [\n    "demo>=3.0",\n]\n',
+    "examples/celery/task_app.py": "from demo import Demo\n\napp = Demo()\n",
+}
+
+
+class OwnFolderTypoTests(ImportFollowingStoreCase):
+    async def test_a_typo_in_the_own_package_folder_gets_the_listing_and_stays_flagged(self):
+        repo_id = await self.add_repo(OWN_PACKAGE_LIKE)
+        chunks = await self.retrieve(repo_id, "What does src/demo/aplication.py define?")
+        self.assertFalse([chunk for chunk in chunks if "external_package" in (chunk.get("_retrieval_methods") or [])])
+        listing = [chunk for chunk in chunks if chunk.get("_synthetic")]
+        self.assertTrue(listing)
+        self.assertIn("src/demo/app.py", listing[0]["content"])
+        _, references = await validate_answer_references(
+            self.store, repo_id, "It is defined in `src/demo/aplication.py`.", chunks)
+        self.assertEqual(references[0]["reason"], "not_in_index")
+        self.assertNotIn("package", references[0])
 
 
 class KeywordlessMethodLanguageTests(unittest.TestCase):

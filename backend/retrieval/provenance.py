@@ -924,6 +924,23 @@ async def reexport_sites(store, repo_id: str, index: dict, names: list[str], *,
     return sorted(sites, key=lambda site: (site["file_path"], site["line"]))
 
 
+async def _indexed_folder(store, repo_id: str, path: str, staging_prefix: str | None) -> bool:
+    """Whether the folder of ``path`` holds indexed files of this repository."""
+    folder = str(path or "").strip("/").rsplit("/", 1)[0] if "/" in str(path or "").strip("/") else ""
+    if not folder:
+        return False
+    escaped = folder.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    staging_sql, staging_args = ("", []) if not staging_prefix else (" AND id NOT LIKE ?", [f"{staging_prefix}%"])
+    try:
+        rows = await store.fetch_all(
+            f"SELECT 1 AS found FROM chunks WHERE repo_id = ? AND file_path LIKE ? ESCAPE '\\'{staging_sql} LIMIT 1",
+            [repo_id, f"{escaped}/%", *staging_args],
+        )
+    except Exception:
+        return False
+    return bool(rows)
+
+
 async def packages_for_paths(store, repo_id: str, paths: list[str], *, index: dict | None = None,
                              staging_prefix: str | None = None, sites: list[dict] | None = None) -> tuple[dict[str, dict], list[dict]]:
     """The declared package each path that is not in the index belongs to or resembles.
@@ -957,7 +974,13 @@ async def packages_for_paths(store, repo_id: str, paths: list[str], *, index: di
             continue
         if installed:
             continue
-        for candidate in path_package_candidates(path):
+        candidates = path_package_candidates(path)
+        folder = path.strip("/").split("/")[-2] if path.strip("/").count("/") else None
+        if folder in candidates and await _indexed_folder(store, repo_id, path, staging_prefix):
+            # ``src/flask/aplication.py``: a folder of this repository (its
+            # own package ``flask``) is not the package it is named like.
+            candidates = [candidate for candidate in candidates if candidate != folder]
+        for candidate in candidates:
             dependency = match_package_name(index, candidate, exact_case=True)
             if dependency:
                 found[path] = {"dependency": dependency, "matched": "name", "imported_as": None, "site": None}
