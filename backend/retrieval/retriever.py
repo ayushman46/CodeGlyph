@@ -980,11 +980,16 @@ def _term_regex(term: str) -> re.Pattern:
 _CALLABLE_KINDS = frozenset({"def", "function", "fn", "fun", "func", "method"})
 
 
-def callable_term_names(content: str, terms: list[str]) -> dict[str, set[str]]:
+def callable_term_names(content: str, terms: list[str], conventions: frozenset[str] | set[str] = frozenset(),
+                        path: str | None = None) -> dict[str, set[str]]:
     """``{question word: names}`` of the functions and methods this code
     declares that the word names: "retry" for ``async #retryFromError(...)``,
     "delay" for ``#calculateDelay(...)``. A word the code only mentions does
-    not count; the declaration's name does."""
+    not count; the declaration's name does. A name opened by one of the
+    repository's naming conventions (word stems, see
+    ``declaration_conventions``: ``test_create`` in a pytest suite) names a
+    test or a family, not the thing its other words describe, so it does not
+    count."""
     from retrieval import provenance
     from retrieval.code_search import line_declaration
 
@@ -995,14 +1000,97 @@ def callable_term_names(content: str, terms: list[str]) -> dict[str, set[str]]:
     for line in str(content or "").split("\n"):
         if "(" not in line:
             continue
-        declaration = line_declaration(line)
+        declaration = line_declaration(line, path=path)
         if not declaration or declaration[1] not in _CALLABLE_KINDS:
             continue
-        for word in _name_words(declaration[0]):
+        words = _name_words(declaration[0])
+        if words and provenance.word_stem(words[0]) in conventions:
+            continue
+        for word in words:
             term = wanted.get(provenance.word_stem(word))
             if term:
                 found.setdefault(term, set()).add(declaration[0])
     return found
+
+
+# Words that open accessor, predicate and dispatcher names in every
+# language (``get_x``, ``is_x``, ``handle_x``): a question word like these
+# says how, not what. A backstop only; repository conventions are measured
+# (``declaration_conventions``).
+NAMING_CONVENTION_VERBS = frozenset({"get", "set", "is", "has", "do", "make", "run", "handle", "handler"})
+# A first word that opens this share of a repository's declared names is a
+# naming convention there (``test_*`` in a pytest suite, ``should*`` in mocha
+# specs), not a topic.
+NAMING_CONVENTION_SHARE = 0.10
+# At most this many sections are lifted for declaring question words, so a
+# question of several words cannot replace the keyword ranking.
+DECLARED_SECTION_CAP = 2
+_CONVENTION_CACHE: dict[str, tuple[float, frozenset[str]]] = {}
+_PROJECT_WORDS_CACHE: dict[str, tuple[float, frozenset[str]]] = {}
+
+
+async def project_name_words(store, repo_id: str) -> frozenset[str]:
+    """Word stems of the repository's name ("request" in requests): every
+    declaration there is about it, so the word says nothing about where."""
+    import time as _time
+
+    from retrieval import provenance
+
+    cached = _PROJECT_WORDS_CACHE.get(repo_id)
+    now = _time.monotonic()
+    if cached and now - cached[0] < _CONVENTION_TTL_SECONDS:
+        return cached[1]
+    rows = await store.fetch_all("SELECT repo_name, github_url FROM repos WHERE id = ?", [repo_id]) or []
+    words: set[str] = set()
+    for row in rows[:1]:
+        if not isinstance(row, dict):
+            continue
+        for name in (str(row.get("repo_name") or ""),
+                     re.sub(r"\.git$", "", str(row.get("github_url") or "").rstrip("/").rsplit("/", 1)[-1])):
+            for word in _name_words(name):
+                if len(word) >= 3:
+                    words.update({provenance.word_stem(word), provenance.word_stem(word.rstrip("s"))})
+    result = frozenset(words)
+    _PROJECT_WORDS_CACHE[repo_id] = (now, result)
+    if len(_PROJECT_WORDS_CACHE) > 256:
+        oldest = min(_PROJECT_WORDS_CACHE, key=lambda key: _PROJECT_WORDS_CACHE[key][0])
+        _PROJECT_WORDS_CACHE.pop(oldest, None)
+    return result
+_CONVENTION_TTL_SECONDS = 600.0
+
+
+async def declaration_conventions(store, repo_id: str) -> frozenset[str]:
+    """Word stems that open a large share of the repository's declared names
+    (``test`` where half the functions are ``test_*``), from the indexed
+    symbol lists; cached briefly."""
+    import time as _time
+
+    from retrieval import provenance
+
+    cached = _CONVENTION_CACHE.get(repo_id)
+    now = _time.monotonic()
+    if cached and now - cached[0] < _CONVENTION_TTL_SECONDS:
+        return cached[1]
+    rows = await store.fetch_all(
+        "SELECT symbols FROM chunks WHERE repo_id = ? AND symbols != '[]' LIMIT 20000", [repo_id]
+    ) or []
+    names: set[str] = set()
+    for row in rows or []:
+        names.update(name for name in _symbol_list(row.get("symbols")) if isinstance(name, str))
+    first_words: dict[str, int] = defaultdict(int)
+    for name in names:
+        words = _name_words(name)
+        if words:
+            first_words[provenance.word_stem(words[0])] += 1
+    result = frozenset(
+        stem for stem, count in first_words.items()
+        if len(names) >= 20 and count >= 5 and count / len(names) >= NAMING_CONVENTION_SHARE
+    )
+    _CONVENTION_CACHE[repo_id] = (now, result)
+    if len(_CONVENTION_CACHE) > 256:
+        oldest = min(_CONVENTION_CACHE, key=lambda key: _CONVENTION_CACHE[key][0])
+        _CONVENTION_CACHE.pop(oldest, None)
+    return result
 
 
 def callable_term_declarations(content: str, terms: list[str]) -> list[str]:
@@ -1038,7 +1126,8 @@ def _term_home_sections(chunks: list[Dict], terms: list[str]) -> dict[int, list[
     ``#retryFromError()``, not every section mentioning retries)."""
     if not terms:
         return {}
-    named = [callable_term_names(str(chunk.get("content") or ""), terms) for chunk in chunks]
+    named = [callable_term_names(str(chunk.get("content") or ""), terms, path=chunk.get("file_path"))
+             for chunk in chunks]
     homes: dict[int, list[str]] = {}
     for term in terms:
         counts = [(len(found.get(term) or ()), -index) for index, found in enumerate(named)]
@@ -5200,9 +5289,16 @@ async def _retrieve_context(
     # provider outage or a saturated limiter degrades to keyword + path
     # evidence within a short deadline instead of stalling the question.
     embedding_task = asyncio.create_task(asyncio.to_thread(embed_query, search_text))
+    conventions_task = asyncio.create_task(
+        declaration_conventions(store, repo_id)
+    ) if question_terms and not editing_mode else None
+    project_words_task = asyncio.create_task(
+        project_name_words(store, repo_id)
+    ) if question_terms and not editing_mode else None
 
     pending = [sparse_task]
-    for task in (plan_task, readme_task, overview_task, symbol_task, usage_task, tests_task, tooling_task):
+    for task in (plan_task, readme_task, overview_task, symbol_task, usage_task, tests_task, tooling_task,
+                 conventions_task, project_words_task):
         if task:
             pending.append(task)
     results = await asyncio.gather(*pending, return_exceptions=True)
@@ -5233,6 +5329,8 @@ async def _retrieve_context(
     usage_chunks = exclude_staged(take(usage_task), staging_prefix)
     paired_tests = exclude_staged(take(tests_task), staging_prefix)
     tooling_chunks = exclude_staged(take(tooling_task), staging_prefix)
+    conventions = take(conventions_task) or frozenset()
+    project_words = take(project_words_task) or frozenset()
     plan_results = exclude_staged(plan_results, staging_prefix)
     # Question terms that no keyword result contains are probed against the
     # whole index (while the query embedding is still in flight). A term
@@ -5417,17 +5515,30 @@ async def _retrieve_context(
     #     A word counts for the one candidate file that declares the most
     #     functions named for it (at least two): "retry" for Ky.ts with
     #     ``#retry``, ``#retryFromError``, ``#calculateRetryDelay``, not a
-    #     file with one ``isRetryMarker``. A tie says nothing.
-    if question_terms and not editing_mode:
+    #     file with one ``isRetryMarker``. A tie says nothing. One name made
+    #     of two or more question words (``register_error_handler`` for
+    #     "register an error handler") is specific on its own. Naming
+    #     conventions (the repository's ``test_*``; get/set/is/handle) and
+    #     the repository's own name ("request" in requests) are not topics,
+    #     and at most DECLARED_SECTION_CAP sections are lifted, the most
+    #     specific first.
+    from retrieval import provenance
+
+    convention_verbs = {provenance.word_stem(verb) for verb in NAMING_CONVENTION_VERBS}
+    vote_terms = [
+        term for term in question_terms
+        if not {provenance.word_stem(term)} & (convention_verbs | conventions | project_words)
+    ]
+    if vote_terms and not editing_mode:
         declaring: dict[str, dict[str, list[str]]] = {}
         names_by_file: dict[str, dict[str, set[str]]] = {}
         for chunk_id, chunk in chunk_map.items():
             if chunk.get("_synthetic"):
                 continue
-            named = callable_term_names(str(chunk.get("content") or ""), question_terms)
+            path = str(chunk.get("file_path") or "")
+            named = callable_term_names(str(chunk.get("content") or ""), vote_terms, conventions, path=path)
             if named:
                 declaring[chunk_id] = named
-                path = str(chunk.get("file_path") or "")
                 for term, names in named.items():
                     names_by_file.setdefault(term, {}).setdefault(path, set()).update(names)
         home: dict[str, str] = {}
@@ -5435,6 +5546,16 @@ async def _retrieve_context(
             counts = sorted(((len(names), path) for path, names in files.items()), reverse=True)
             if counts[0][0] >= 2 and (len(counts) == 1 or counts[1][0] < counts[0][0]):
                 home[term] = counts[0][1]
+
+        def compound_terms(chunk_id: str) -> list[str]:
+            # The question words the section's most specific single name holds.
+            by_name: dict[str, set[str]] = {}
+            for term, names in declaring[chunk_id].items():
+                for name in names:
+                    by_name.setdefault(name, set()).add(term)
+            best = max(by_name.values(), key=len, default=set())
+            return sorted(best) if len(best) >= 2 else []
+
         # One section per word: the one of the home file that declares the
         # most of those functions, so the vote lifts a few sections only.
         lifted: dict[str, list[str]] = {}
@@ -5445,7 +5566,29 @@ async def _retrieve_context(
             if sections:
                 best = max(sections, key=lambda key: (len(declaring[key][term]), scores.get(key, 0.0)))
                 lifted.setdefault(best, []).append(term)
-        for chunk_id, terms in lifted.items():
+        for chunk_id in declaring:
+            compound = compound_terms(chunk_id)
+            if compound and not demoted(chunk_map[chunk_id]):
+                terms = lifted.setdefault(chunk_id, [])
+                terms.extend(term for term in compound if term not in terms)
+        ranked = sorted(
+            lifted.items(),
+            key=lambda item: (len(compound_terms(item[0])), len(item[1]),
+                              sum(len(declaring[item[0]][term]) for term in item[1]), scores.get(item[0], 0.0)),
+            reverse=True,
+        )
+        chosen: list[tuple[str, list[str]]] = []
+        covered: set[str] = set()
+        for chunk_id, terms in ranked:
+            # Overlapping sections declare the same names: one lift for them.
+            declared = {name for term in terms for name in declaring[chunk_id][term]}
+            if declared <= covered:
+                continue
+            covered |= declared
+            chosen.append((chunk_id, terms))
+            if len(chosen) >= DECLARED_SECTION_CAP:
+                break
+        for chunk_id, terms in chosen:
             names = [name for term in terms[:2] for name in sorted(declaring[chunk_id][term])[:2]]
             vote(chunk_map[chunk_id], "declares_question_term",
                  "Declares " + ", ".join(f"`{name}`" for name in dict.fromkeys(names)) + ", named for the question",
@@ -6336,6 +6479,8 @@ def invalidate_repo_map(repo_id: str) -> None:
     from retrieval import provenance
 
     _REPO_MAP_CACHE.pop(repo_id, None)
+    _CONVENTION_CACHE.pop(repo_id, None)
+    _PROJECT_WORDS_CACHE.pop(repo_id, None)
     # Re-indexing can change the manifests too.
     provenance.invalidate(repo_id)
 
