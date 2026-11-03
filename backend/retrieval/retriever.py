@@ -2929,6 +2929,8 @@ async def missing_path_listings(store, repo_id: str, missing: list[str], evidenc
 # A bare file name that this many indexed files share (``__init__.py``,
 # ``index.ts``) is ambiguous: one of them is read, and the rest are named.
 AMBIGUOUS_NAME_FILES = 3
+# Up to this many namesakes are read to let the question's words choose.
+BARE_NAME_CONTENT_FILES = 40
 _AUXILIARY_SEGMENTS = frozenset({"example", "examples", "sample", "samples", "demo", "demos", "benchmark", "benchmarks",
                                   "script", "scripts", "template", "templates"})
 _GENERIC_SEGMENTS = frozenset({"src", "lib", "source", "sources", "app", "pkg", "packages", "internal"})
@@ -2938,15 +2940,50 @@ def _segment_key(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
-def choose_bare_name_file(query: str, name: str, candidates: list[str], project_names: set[str]) -> str | None:
+def _content_words(text: str) -> set[str]:
+    """Words of a file's text, identifiers split (``register_blueprint``: register, blueprint)."""
+    return {word for token in set(re.findall(r"[A-Za-z_$][\w$]*", text or ""))
+            for word in _name_words(token) if len(word) >= 3}
+
+
+def _content_choice(query: str, name: str, pool: list[str], contents: dict[str, str]) -> list[str]:
+    """The candidates whose text holds the most of the question's other words
+    ("the blog blueprint in ``__init__.py``": the file that imports ``blog``
+    and calls ``register_blueprint``), or every candidate when no file holds
+    any of them. Accessor verbs (get, set, handle) do not choose."""
+    named = set(_name_words(name))
+    terms = [term for term in search_terms(_without_file_paths(query))
+             if term not in NAMING_CONVENTION_VERBS
+             and not any(_word_matches(word, term) for word in [*named, *NAMING_CONVENTION_VERBS])]
+    if not terms:
+        return pool
+
+    def score(path: str) -> int:
+        words = _content_words(contents.get(path) or "")
+        return sum(1 for term in terms if term in words or any(_word_matches(word, term) for word in words))
+
+    scores = {path: score(path) for path in pool}
+    best = max(scores.values(), default=0)
+    if best == 0:
+        return pool
+    return [path for path in pool if scores[path] == best]
+
+
+def choose_bare_name_file(query: str, name: str, candidates: list[str], project_names: set[str],
+                          contents: dict[str, str] | None = None) -> str | None:
     """The one file a bare name in the question means, from code evidence.
 
     First a folder of a candidate that the question names ("flask's
     ``__init__.py``": ``src/flask/__init__.py``; "the json
     ``__init__.py``": ``src/flask/json/__init__.py``), nearest folder first.
-    Then, for a name many files share, the package's main source: not a
-    test, example or doc path, in the folder named like the repository or
-    its package, the shallowest. ``None`` when no single file stands out.
+    Then, with the candidates' ``contents``, the file whose text holds the
+    most of the question's other words ("the blog blueprint in
+    ``__init__.py``": the tutorial app that registers ``blog.bp``); when
+    several hold them and others do not, nothing is chosen. Only when the
+    text cannot tell them apart at all, for a name many files share, the
+    package's main source: not a test, example or doc path, in the folder
+    named like the repository or its package, the shallowest. ``None`` when
+    no single file stands out.
     """
     if len(candidates) < 2:
         return None
@@ -2970,7 +3007,15 @@ def choose_bare_name_file(query: str, name: str, candidates: list[str], project_
         return named[0]
     if named:
         pool = named
-    elif len(candidates) < AMBIGUOUS_NAME_FILES:
+    if contents is not None:
+        best = _content_choice(query, name, pool, contents)
+        if len(best) == 1:
+            return best[0]
+        if len(best) < len(pool):
+            # Several hold the question's words equally and others do not:
+            # unclear, so all stay (the main source is no better a guess).
+            return None
+    if not named and len(candidates) < AMBIGUOUS_NAME_FILES:
         return None
     keys = {_segment_key(name) for name in project_names if _segment_key(name)}
     # A folder named like the project (a package called ``demo``) is its
@@ -3019,7 +3064,21 @@ async def resolve_bare_file_names(store, repo_id: str, query: str, requested_pat
         candidates = sorted(path for path in paths if _path_matches_request(path, name))
         if len(candidates) < 2 or any(path.lower() == name.lower() for path in candidates):
             continue
-        chosen = choose_bare_name_file(query, name, candidates, project_names)
+        # The candidates' text, so the question's other words can choose.
+        contents: dict[str, str] = {}
+        if len(candidates) <= BARE_NAME_CONTENT_FILES:
+            marks = ",".join("?" for _ in candidates)
+            content_rows = await store.fetch_all(
+                f"SELECT file_path, content FROM chunks WHERE repo_id = ? AND file_path IN ({marks}){staging_filter} "
+                "ORDER BY file_path, start_line LIMIT 400",
+                [repo_id, *candidates, *staging_args],
+            )
+            for row in content_rows or []:
+                if isinstance(row, dict) and row.get("file_path"):
+                    path = str(row["file_path"])
+                    contents[path] = contents.get(path, "") + "\n" + str(row.get("content") or "")
+        chosen = choose_bare_name_file(query, name, candidates, project_names,
+                                       contents if len(candidates) <= BARE_NAME_CONTENT_FILES else None)
         if not chosen:
             continue
         resolved[resolved.index(name)] = chosen

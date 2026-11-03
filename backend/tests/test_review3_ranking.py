@@ -166,6 +166,50 @@ class AuxiliaryCandidateTests(ImportFollowingStoreCase):
         self.assertTrue(retriever.RELEASE_HISTORY_QUESTION_PATTERN.search("What changed in the 0.28.0 release?"))
 
 
+TUTORIAL_LIKE = {
+    "pyproject.toml": '[project]\nname = "demo"\n',
+    "src/demo/__init__.py": "from .app import Demo as Demo\nfrom .blueprints import Blueprint as Blueprint\n",
+    "src/demo/app.py": "class Demo:\n    pass\n",
+    "src/demo/blueprints.py": "class Blueprint:\n    pass\n",
+    "src/demo/json/__init__.py": "def dumps(value):\n    return str(value)\n",
+    "examples/tutorial/flaskr/__init__.py": (
+        "from demo import Demo\n\n\n"
+        "def create_app():\n    app = Demo(__name__)\n\n"
+        "    from . import auth\n    from . import blog\n\n"
+        "    app.register_blueprint(auth.bp)\n    app.register_blueprint(blog.bp)\n    return app\n"
+    ),
+    "examples/tutorial/flaskr/blog.py": "from demo import Blueprint\n\nbp = Blueprint('blog', __name__)\n",
+    "examples/tutorial/flaskr/auth.py": "from demo import Blueprint\n\nbp = Blueprint('auth', __name__)\n",
+    "examples/celery/task_app/__init__.py": "from demo import Demo\n\n\ndef create_app():\n    return Demo('celery')\n",
+    "tests/apps/blueprintapp/__init__.py": "from demo import Demo\n\napp = Demo(__name__)\n",
+}
+
+
+class BareNameContentTests(ImportFollowingStoreCase):
+    async def test_the_question_words_in_the_text_choose_the_file(self):
+        repo_id = await self.add_repo(TUTORIAL_LIKE)
+        chunks = await self.retrieve(repo_id, "How does the blog blueprint in __init__.py get registered?")
+        named = {chunk["file_path"] for chunk in chunks if "requested_file" in (chunk.get("_retrieval_methods") or [])}
+        self.assertEqual(named, {"examples/tutorial/flaskr/__init__.py"})
+        register = _line_of(TUTORIAL_LIKE["examples/tutorial/flaskr/__init__.py"], "register_blueprint(blog.bp)")
+        _, shown = build_context_with_coverage(chunks)
+        self.assertTrue(_covering(shown, "examples/tutorial/flaskr/__init__.py", register))
+
+    def test_several_equally_matching_files_all_stay(self):
+        candidates = sorted(path for path in TUTORIAL_LIKE if path.endswith("__init__.py"))
+        contents = {path: TUTORIAL_LIKE[path] for path in candidates}
+        # create_app is in two files, neither is the package's main source.
+        self.assertIsNone(retriever.choose_bare_name_file(
+            "How does create_app in __init__.py work?", "__init__.py", candidates, {"demo"}, contents))
+        # Nothing in any text: the package's main source (round 7's rule).
+        self.assertEqual(retriever.choose_bare_name_file(
+            "What does __init__.py export?", "__init__.py", candidates, {"demo"}, contents), "src/demo/__init__.py")
+        # A folder the question names still decides first.
+        self.assertEqual(retriever.choose_bare_name_file(
+            "What does the json __init__.py define?", "__init__.py", candidates, {"demo"}, contents),
+            "src/demo/json/__init__.py")
+
+
 class KeywordlessMethodLanguageTests(unittest.TestCase):
     def test_control_flow_in_other_languages_is_not_a_method(self):
         for line, path in (("        synchronized (lock) {", "src/Cache.java"),
