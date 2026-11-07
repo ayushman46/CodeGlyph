@@ -181,7 +181,7 @@ const PullRequestSection = () => (
           align="left"
           eyebrow="Code editing"
           title="A red/green diff you can edit. Then a real PR."
-          description="Describe the change. Codebase Intel edits every file it touches, checks each hunk against the real source, and shows the diff. Edit it, approve it, and one click opens the pull request on GitHub."
+          description="Describe the change. CodeGlyph edits every file it touches, checks each hunk against the real source, and shows the diff. Edit it, approve it, and one click opens the pull request on GitHub."
         />
       </Reveal>
 

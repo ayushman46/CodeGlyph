@@ -227,7 +227,7 @@ test('a GitHub permission refusal explains access, keeps GitHub connected and is
   });
   const dialog = await openFixtureReview(page);
   await dialog.getByRole('button', { name: 'Create pull request' }).click();
-  await expect(dialog.getByRole('alert')).toContainText('approve the Codebase Intel OAuth app');
+  await expect(dialog.getByRole('alert')).toContainText('approve the CodeGlyph OAuth app');
   expect(pushes).toHaveLength(1);
   await expect(dialog.getByText('Connected as')).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Create pull request' })).toBeEnabled();

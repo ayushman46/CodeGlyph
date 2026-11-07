@@ -108,7 +108,7 @@ const SiteHeader = ({ variant = 'marketing', onToggleSidebar, onOpenPalette }) =
             <Logo to={user ? '/app' : '/'} className="h-11 whitespace-nowrap md:h-9 max-[359px]:[&>span]:hidden" />
           ) : (
             <NavLink to="/" className="inline-flex h-11 items-center whitespace-nowrap text-[17px] font-semibold tracking-tight text-ink md:h-9">
-              Codebase Intel
+              CodeGlyph
             </NavLink>
           )}
 

@@ -15,7 +15,7 @@ const DESTINATIONS = {
   '/account': 'Back to your account',
   '/pricing': 'Back to pricing',
   '/app': 'Back to your workspace',
-  '/': 'Back to Codebase Intel',
+  '/': 'Back to CodeGlyph',
 };
 
 const readFragment = () => {
@@ -56,7 +56,7 @@ const STATES = {
  * string or Referer. It is sent with this browser's own session to
  * POST /api/github/complete, which links GitHub only for the user who
  * started the flow, so a link crafted by someone else cannot attach the
- * victim's GitHub account to the attacker's Codebase Intel account.
+ * victim's GitHub account to the attacker's CodeGlyph account.
  */
 const GithubCallbackPage = () => {
   const userId = useStore((state) => state.user?.id);
@@ -91,9 +91,9 @@ const GithubCallbackPage = () => {
     if (handledStates.has(state)) return;
     handledStates.add(state);
     if (!userId) {
-      const message = 'This browser is not signed in to Codebase Intel, so GitHub could not be linked to your account.';
+      const message = 'This browser is not signed in to CodeGlyph, so GitHub could not be linked to your account.';
       setStatus({ phase: 'signedOut', message, username: '' });
-      notifyOpener({ type: 'GITHUB_AUTH_ERROR', error: 'Sign in to Codebase Intel in this browser, then start the GitHub connection again.' });
+      notifyOpener({ type: 'GITHUB_AUTH_ERROR', error: 'Sign in to CodeGlyph in this browser, then start the GitHub connection again.' });
       return;
     }
     completeGithubConnection(code, state)
@@ -118,7 +118,7 @@ const GithubCallbackPage = () => {
 
   useEffect(() => {
     const previous = document.title;
-    document.title = `${view.title.replace('…', '')} · Codebase Intel`;
+    document.title = `${view.title.replace('…', '')} · CodeGlyph`;
     return () => {
       document.title = previous;
     };
@@ -134,14 +134,14 @@ const GithubCallbackPage = () => {
   };
 
   const description = {
-    working: 'Finishing the authorization with your Codebase Intel account. This takes a few seconds.',
+    working: 'Finishing the authorization with your CodeGlyph account. This takes a few seconds.',
     done: status.username
       ? <>Signed in to GitHub as <span className="font-mono font-medium text-ink">@{status.username}</span>. You can open pull requests from any reviewed change.</>
       : 'You can open pull requests from any reviewed change.',
     cancelled: 'Nothing was connected. You can start again from the review screen or your account page whenever you are ready.',
     error: status.message,
     signedOut: status.message,
-    idle: 'This page finishes a GitHub connection started from Codebase Intel. To connect GitHub, use your account page or the review screen of a proposed change.',
+    idle: 'This page finishes a GitHub connection started from CodeGlyph. To connect GitHub, use your account page or the review screen of a proposed change.',
   }[phase];
 
   const nextStep = {
@@ -157,7 +157,7 @@ const GithubCallbackPage = () => {
       <div className="w-full max-w-md">
         <div className="mb-6 flex items-center justify-center gap-2 text-[13px] font-medium text-ink-2">
           <LogoMark className="h-6 w-6" />
-          Codebase Intel
+          CodeGlyph
           <span className="text-ink-3" aria-hidden="true">·</span>
           <Github className="h-4 w-4" aria-hidden="true" />
           GitHub

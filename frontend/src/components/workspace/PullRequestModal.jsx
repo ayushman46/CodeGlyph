@@ -207,7 +207,7 @@ const PullRequestReview = ({ review }) => {
   const [view, setView] = useState('unified');
   const [editing, setEditing] = useState(false);
   const [ticket, setTicket] = useState(() => review?.ticket || '');
-  const [title, setTitle] = useState(() => (proposal?.title || 'Codebase Intel change').slice(0, 300));
+  const [title, setTitle] = useState(() => (proposal?.title || 'CodeGlyph change').slice(0, 300));
   const [body, setBody] = useState(() => (proposal ? buildPrBody(proposal) : ''));
   const [branch, setBranch] = useState(() => `codebase-intel/${slugify(proposal?.title, 'change').slice(0, 40)}-${randomSuffix()}`);
   const [commitMessage, setCommitMessage] = useState(() => commitMessageFor(proposal));

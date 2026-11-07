@@ -42,7 +42,7 @@ const TABS = [['chat', 'Chat', MessageSquareText], ['overview', 'Overview', Layo
 
 const exportMarkdown = (repo, messages, conversation) => {
   const heading = [repo.full_name || repo.repo_name, conversation?.title].filter(Boolean).join(': ');
-  const lines = [`# ${heading}`, '', `Exported from Codebase Intel on ${new Date().toLocaleString()}.`, ''];
+  const lines = [`# ${heading}`, '', `Exported from CodeGlyph on ${new Date().toLocaleString()}.`, ''];
   messages.forEach((message) => {
     lines.push(message.role === 'user' ? `## Q: ${message.content}` : message.content, '');
     if (message.role === 'assistant' && message.citations?.length) {

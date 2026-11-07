@@ -13,7 +13,7 @@ export const WindowDots = ({ className = '' }) => (
   </div>
 );
 
-/* The Codebase Intel mark without the gradient <defs>, so it can repeat on the
+/* The CodeGlyph mark without the gradient <defs>, so it can repeat on the
  * page without duplicating the SVG id used by the header logo. */
 export const BrandGlyph = ({ className = 'h-6 w-6' }) => (
   <svg className={className} viewBox="0 0 32 32" fill="none" aria-hidden="true">

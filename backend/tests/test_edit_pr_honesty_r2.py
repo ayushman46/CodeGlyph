@@ -1,7 +1,7 @@
 """Round 2 (R2-13): PR text and self-review never overstate what was verified.
 
 * The testing / verification section of every PR body says the listed
-  commands were not run by Codebase Intel, whatever the template.
+  commands were not run by CodeGlyph, whatever the template.
 * A changelog entry the PR template or CONTRIBUTING asks for, and the change
   does not add, is a convention gap ("changelog entry not added").
 * The self-review must point at the line that produces each string an added

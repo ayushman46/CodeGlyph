@@ -712,7 +712,7 @@ async def push_pr(payload: PushPRRequest, current_user=Depends(get_current_user)
         default_title = payload.pr_title or (f"Update {files[0]['file_path']}" if len(files) == 1 else f"Update {len(files)} files")
         default_body = payload.pr_body or (
             (f"Reviewed changes to `{files[0]['file_path']}`" if len(files) == 1 else f"Reviewed changes to {len(files)} files")
-            + " created by Codebase Intelligence."
+            + " created by CodeGlyph."
         )
         if len(files) == 1:
             default_commit = f"{'Update' if files[0]['action'] == 'modify' else 'Add'} {files[0]['file_path']}"

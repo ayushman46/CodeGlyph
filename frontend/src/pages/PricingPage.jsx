@@ -102,7 +102,7 @@ const FAQ = [
   {
     id: 'private-repositories',
     question: 'Can I index private repositories?',
-    answer: 'Not today. Codebase Intel indexes public GitHub repositories only. Connecting GitHub is used only to open pull requests from changes you have reviewed.',
+    answer: 'Not today. CodeGlyph indexes public GitHub repositories only. Connecting GitHub is used only to open pull requests from changes you have reviewed.',
   },
   {
     id: 'github-account',

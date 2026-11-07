@@ -309,7 +309,7 @@ const PlatformPage = () => {
           <p className="eyebrow animate-fade-in">Platform</p>
           <h1 id="platform-title" className="display-title mt-4 animate-rise text-balance text-[2.5rem] text-ink sm:text-6xl">
             {/* An accent-to-accent-strong gradient keeps large-text contrast above 3:1 in both themes. */}
-            How Codebase Intel{' '}
+            How CodeGlyph{' '}
             <span className="bg-linear-to-r from-accent to-accent-strong bg-clip-text text-transparent">works</span>.
           </h1>
           <p className="mx-auto mt-5 max-w-2xl animate-rise text-base leading-relaxed text-ink-2 sm:text-lg">

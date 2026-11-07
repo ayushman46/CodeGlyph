@@ -69,7 +69,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 
 app = FastAPI(
-    title="Codebase Intelligence System",
+    title="CodeGlyph",
     lifespan=lifespan,
     # Reserve the public /docs route for the React marketing page when the
     # application is deployed as one Render web service.
@@ -358,4 +358,4 @@ else:
     # Local API-only startup does not package frontend/dist.
     @app.get("/")
     def read_root():
-        return {"status": "ok", "message": "Codebase Intelligence System API v2"}
+        return {"status": "ok", "message": "CodeGlyph API v2"}

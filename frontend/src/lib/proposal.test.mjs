@@ -43,7 +43,7 @@ test('buildPrBody adds a testing checklist once and a footer', async () => {
   const { buildPrBody } = await import('./proposal.js');
   const body = buildPrBody({ pr_body: '## Summary\nDo it.', validation: ['yarn test', ''] });
   assert.match(body, /## Testing\n- \[ \] yarn test/);
-  assert.match(body, /Generated with Codebase Intel/);
+  assert.match(body, /Generated with CodeGlyph/);
   assert.doesNotMatch(buildPrBody({ pr_body: '## Testing\nmanual', validation: ['x'] }), /- \[ \] x/);
   assert.match(buildPrBody({ summary: 'Short' }), /## Summary\n\nShort/);
 });
@@ -380,7 +380,7 @@ test('buildPrBody follows a template: no second Testing section, never ticks a b
   const long = buildPrBody({ pr_body: 'x'.repeat(30000), validation: ['npm test'] });
   assert.equal(long.length, PR_BODY_LIMIT);
   assert.equal(PR_BODY_LIMIT, 20000);
-  assert.match(long, /Generated with Codebase Intel and reviewed before pushing\._$/);
+  assert.match(long, /Generated with CodeGlyph and reviewed before pushing\._$/);
   assert.ok(buildPrBody({ pr_body: 'y'.repeat(12000) }).length > 12000, 'a 12,000-character body is kept whole');
 });
 

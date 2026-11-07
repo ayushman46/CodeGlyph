@@ -68,7 +68,7 @@ export const classifyGithubError = (error, { now = Date.now() } = {}) => {
     if (code === 'github_permission') {
       return {
         ...base, kind: 'permission',
-        message: `${withPeriod(detail) || 'GitHub refused this action.'} You need write access to the repository (or permission to fork it). If it belongs to an organization, an owner may need to approve the Codebase Intel OAuth app for that organization in its GitHub settings.`,
+        message: `${withPeriod(detail) || 'GitHub refused this action.'} You need write access to the repository (or permission to fork it). If it belongs to an organization, an owner may need to approve the CodeGlyph OAuth app for that organization in its GitHub settings.`,
       };
     }
     return { ...base, kind: 'ticket', retryWithFreshTicket: true, message: detail || 'The review session expired. Reopen the review and try again.' };

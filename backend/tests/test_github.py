@@ -213,7 +213,7 @@ class GitHubIntegrationTests(unittest.TestCase):
         pr_mock.json.return_value = {
             "html_url": "https://github.com/octocat/hello-world/pull/42",
             "number": 42,
-            "title": "Codebase Intelligence Fix",
+            "title": "CodeGlyph Fix",
         }
         mock_post.return_value = pr_mock
 
@@ -224,7 +224,7 @@ class GitHubIntegrationTests(unittest.TestCase):
                 base_repo="hello-world",
                 head="patch-1",
                 base_branch="main",
-                title="Codebase Intelligence Fix",
+                title="CodeGlyph Fix",
                 body="Automated PR",
             )
         )

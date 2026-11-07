@@ -22,9 +22,9 @@ export const LogoMark = ({ className = 'h-7 w-7' }) => {
 };
 
 const Logo = ({ to = '/', compact = false, className = '' }) => (
-  <Link to={to} className={`inline-flex items-center gap-2.5 rounded-lg transition-opacity duration-(--duration-fast) hover:opacity-85 ${className}`} aria-label="Codebase Intel home">
+  <Link to={to} className={`inline-flex items-center gap-2.5 rounded-lg transition-opacity duration-(--duration-fast) hover:opacity-85 ${className}`} aria-label="CodeGlyph home">
     <LogoMark />
-    {!compact && <span className="text-[15px] font-semibold tracking-tight text-ink">Codebase Intel</span>}
+    {!compact && <span className="text-[15px] font-semibold tracking-tight text-ink">CodeGlyph</span>}
   </Link>
 );
 

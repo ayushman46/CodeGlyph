@@ -71,7 +71,7 @@ const SecuritySection = () => (
           align="left"
           eyebrow="Security"
           title="Scoped access from sign-in to pull request"
-          description="Codebase Intel reads code you do not control and can open pull requests for you, so access is scoped tightly at every step."
+          description="CodeGlyph reads code you do not control and can open pull requests for you, so access is scoped tightly at every step."
         />
         <div className="hidden lg:block">
           <TicketMock />

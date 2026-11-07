@@ -598,7 +598,7 @@ def changelog_gap(conventions: dict | None, paths: list[str]) -> str:
 
 
 # The one sentence every PR body's testing section carries while nothing was run.
-TESTS_NOT_RUN_NOTE = "These commands were not run by Codebase Intel; run them (or let CI run them) before merging."
+TESTS_NOT_RUN_NOTE = "These commands were not run by CodeGlyph; run them (or let CI run them) before merging."
 
 
 def note_tests_not_run(body: str) -> str:

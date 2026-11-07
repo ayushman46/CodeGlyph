@@ -146,7 +146,7 @@ const RazorpayCheckoutButton = ({
         key: publicKey,
         amount: order.amount,
         currency: order.currency,
-        name: 'Codebase Intel',
+        name: 'CodeGlyph',
         description: 'Team plan · 800 MB for 30 days',
         order_id: order.order_id,
         prefill: {

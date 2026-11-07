@@ -227,7 +227,7 @@ const HeroMockup = () => {
   return (
     <figure className="relative mx-auto w-full max-w-6xl">
       <figcaption className="sr-only">
-        Product preview: the calcom/cal.com repository open in a Codebase Intel workspace. The question &ldquo;Where is booking
+        Product preview: the calcom/cal.com repository open in a CodeGlyph workspace. The question &ldquo;Where is booking
         confirmation handled?&rdquo; is answered with citations to the bookings confirm handler and to
         packages/features/bookings/lib/handleConfirmation.ts lines 42 to 118, drawn from 6 source files in 3 folders. A side
         panel shows a validated change to handleConfirmation.ts, with 7 lines added and 3 removed, ready to open as a pull
@@ -248,7 +248,7 @@ const HeroMockup = () => {
             <WindowDots />
             <div className="mx-auto flex min-w-0 items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-0.5 text-[11px] text-ink-3">
               <BrandGlyph className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">Codebase Intel · calcom/cal.com</span>
+              <span className="truncate">CodeGlyph · calcom/cal.com</span>
             </div>
             <div className="w-[46px] shrink-0" />
           </div>

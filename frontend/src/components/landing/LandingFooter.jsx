@@ -12,7 +12,7 @@ const LandingFooter = () => (
     <div className="content-shell flex flex-col gap-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-8 sm:flex-row sm:items-center sm:justify-between sm:pb-8">
       <p className="flex items-center gap-2.5 text-[13px] text-ink-2">
         <BrandGlyph className="h-6 w-6 shrink-0" />
-        <span>&copy; {new Date().getFullYear()} Codebase Intel</span>
+        <span>&copy; {new Date().getFullYear()} CodeGlyph</span>
       </p>
       <nav aria-label="Footer">
         <ul className="-mx-3 flex flex-wrap items-center">

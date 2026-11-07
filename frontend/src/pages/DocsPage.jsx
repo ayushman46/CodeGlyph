@@ -29,9 +29,9 @@ const SECTIONS = [
     icon: BookOpen,
     eyebrow: 'Documentation',
     title: 'Understand the code before you change it.',
-    summary: 'Codebase Intel indexes a public GitHub repository, answers questions about it with exact file and line citations, and helps you turn a change into a reviewed pull request.',
+    summary: 'CodeGlyph indexes a public GitHub repository, answers questions about it with exact file and line citations, and helps you turn a change into a reviewed pull request.',
     blocks: [
-      { type: 'p', text: 'The first hours in an unfamiliar repository are usually spent guessing where things live. Codebase Intel keeps every answer connected to the source that supports it, so you can move from an explanation straight to the lines of code behind it.' },
+      { type: 'p', text: 'The first hours in an unfamiliar repository are usually spent guessing where things live. CodeGlyph keeps every answer connected to the source that supports it, so you can move from an explanation straight to the lines of code behind it.' },
       { type: 'pills', label: 'A citation looks like this', items: ['src/server/auth.ts:L12-L40'] },
       { type: 'p', text: 'This guide covers the whole workflow: adding a repository, how large repositories are indexed, asking questions, searching and analysing impact, and proposing changes as pull requests. Every heading has a link you can share.' },
       { type: 'h2', text: 'Where to go next' },

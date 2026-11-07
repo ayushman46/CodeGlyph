@@ -18,7 +18,7 @@ test('403 github_permission explains access and is never retried with a fresh ti
   assert.equal(result.kind, 'permission');
   assert.equal(result.retryWithFreshTicket, false);
   assert.match(result.message, /Resource not accessible by integration\./);
-  assert.match(result.message, /approve the Codebase Intel OAuth app/);
+  assert.match(result.message, /approve the CodeGlyph OAuth app/);
   const ticket = classifyGithubError(failure(403, 'Edit ticket expired'));
   assert.equal(ticket.kind, 'ticket');
   assert.equal(ticket.retryWithFreshTicket, true);

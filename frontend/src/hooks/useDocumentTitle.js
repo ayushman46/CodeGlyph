@@ -1,9 +1,9 @@
 import { useEffect } from 'react';
 
-export const APP_NAME = 'Codebase Intel';
+export const APP_NAME = 'CodeGlyph';
 export const DEFAULT_TITLE = `${APP_NAME} — cited answers and real pull requests for any GitHub repo`;
 
-/** "Pricing" -> "Pricing · Codebase Intel"; empty -> the full default title. */
+/** "Pricing" -> "Pricing · CodeGlyph"; empty -> the full default title. */
 export const formatTitle = (title) => (title ? `${title} · ${APP_NAME}` : DEFAULT_TITLE);
 
 /**

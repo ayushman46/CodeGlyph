@@ -33,7 +33,7 @@ const SharedAnswerPage = () => {
   const { token = '' } = useParams();
   const [answer, setAnswer] = useState(null);
   const [problem, setProblem] = useState('');
-  useDocumentTitle(answer ? `Shared answer · ${answer.repository || 'Codebase Intel'}` : 'Shared answer');
+  useDocumentTitle(answer ? `Shared answer · ${answer.repository || 'CodeGlyph'}` : 'Shared answer');
 
   useEffect(() => {
     let active = true;

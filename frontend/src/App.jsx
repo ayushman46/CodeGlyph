@@ -75,7 +75,7 @@ const WorkspaceSkeleton = () => (
   <div role="status" aria-label="Loading workspace" className="flex h-dvh flex-col overflow-hidden bg-canvas text-ink">
     <div className="flex h-14 shrink-0 items-center gap-2.5 border-b border-line px-3 sm:px-4">
       <LogoMark className="h-7 w-7" />
-      <span className="text-[15px] font-semibold tracking-tight text-ink">Codebase Intel</span>
+      <span className="text-[15px] font-semibold tracking-tight text-ink">CodeGlyph</span>
       <div className="ci-delayed-reveal ml-auto flex items-center gap-2">
         <Skeleton className="hidden h-9 w-40 rounded-lg sm:block" />
         <Skeleton className="h-8 w-8 rounded-full" />

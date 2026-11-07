@@ -50,7 +50,7 @@ export const branchProblem = (branch) => {
 export const PR_BODY_LIMIT = 20000;
 /** Longest commit message the API accepts. */
 export const COMMIT_MESSAGE_LIMIT = 500;
-const PR_FOOTER = '\n\n---\n_Generated with Codebase Intel and reviewed before pushing._';
+const PR_FOOTER = '\n\n---\n_Generated with CodeGlyph and reviewed before pushing._';
 
 // A heading (Markdown "## …" or a bold line used as one) that already names a
 // testing section: "Testing", "How Has This Been Tested?", "Test plan",

@@ -81,7 +81,7 @@ const LandingPage = () => {
       </main>
 
       <footer className="px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-center text-[13px] text-ink-3 sm:px-6">
-        <p>&copy; {new Date().getFullYear()} Codebase Intel</p>
+        <p>&copy; {new Date().getFullYear()} CodeGlyph</p>
       </footer>
     </div>
   );
