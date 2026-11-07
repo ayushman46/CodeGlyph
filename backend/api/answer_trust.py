@@ -172,7 +172,7 @@ _ABSENT_PREDICATE = re.compile(
     + _PLACE +
     r"|(?:is|are|was|were)\s+not\s+(?:retrieved|indexed|listed|among|present|shown|found)\b"
     r"|(?:is|are|was|were)\s+(?:absent|missing|nonexistent)\b"
-    r"|(?:does|do|did)\s+not\s+exist\b|(?:doesn't|don't|didn't)\s+exist\b"
+    r"|(?:does|do|did)\s+not\s+exist\b|(?:doesn't|don't|didn't)\s+exist\b|no\s+longer\s+exists?\b"
     r"|(?:does|do|did)\s+not\s+(?:appear|live|reside)\s+(?:in|at|under|among|anywhere)\b"
     r"|(?:doesn't|don't|didn't)\s+(?:appear|live|reside)\s+(?:in|at|under|among|anywhere)\b"
     # A hypothetical: "where `lib/router/layer.js` would come from if it existed".
@@ -187,6 +187,9 @@ _ABSENT_LEAD = re.compile(
     r"|\bno\s+(?:evidence|retrieved\s+code)\s+(?:of|for|shows)"
     r"|\bthere\s+(?:is|are|was|were)\s+no|\bno\s+such"
     r"|\b(?:does|do|did)\s+not\s+(?:live|reside)\s+(?:in|at|under)|\b(?:doesn't|don't|didn't)\s+(?:live|reside)\s+(?:in|at|under)"
+    # "Routing is not in `lib/router/index.js`", "isn't under `x/`", "no longer lives in `x`".
+    r"|\b(?:is|are|was|were)\s+not\s+(?:in|inside|under|within)|\b(?:isn't|aren't|wasn't|weren't)\s+(?:in|inside|under|within)"
+    r"|\bno\s+longer\s+(?:lives?|resides?|is|are)\s+(?:in|at|under|inside)"
     # "Both files are absent from this repository's index: `a.js` and `b.js`."
     r"|\b(?:is|are|was|were)\s+(?:not|absent)\s+(?:in|from)\s+" + _PLACE + r"(?:'s\s+index)?\s*:"
     r"|(?P<neither>\bneither))" + _OBJECT_LINK + r"$",
