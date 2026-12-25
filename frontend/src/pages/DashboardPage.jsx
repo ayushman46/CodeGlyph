@@ -76,7 +76,7 @@ const RepoCard = ({ repo }) => (
 const Returning = ({ repos, prefill, autoFocus }) => (
   <div className="mx-auto max-w-3xl px-4 pb-16 pt-8 sm:px-6 sm:pt-14">
     <p className="eyebrow">Workspace</p>
-    <h1 className="mt-2 text-2xl font-semibold tracking-tight text-ink sm:text-3xl">Your repositories</h1>
+    <h1 className="display-title mt-2 text-[2rem] text-ink sm:text-[2.6rem]">Your repositories</h1>
     <p className="mt-2 text-sm leading-relaxed text-ink-3">Open one to ask questions and browse its code, or index another.</p>
     <div className="mt-6"><RepoInput autoFocus={autoFocus || Boolean(prefill)} initialValue={prefill} showExamples={false} /></div>
     <ul className="mt-8 grid gap-3 sm:grid-cols-2" aria-label="Your repositories">

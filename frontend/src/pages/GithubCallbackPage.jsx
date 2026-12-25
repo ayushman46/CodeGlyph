@@ -166,7 +166,7 @@ const GithubCallbackPage = () => {
           <div className={`mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-surface-2 ${view.tone}`}>
             {Icon ? <Icon className="h-6 w-6" aria-hidden="true" /> : <Spinner className="h-5 w-5" />}
           </div>
-          <h1 className="mt-4 text-xl font-semibold tracking-tight text-ink">{view.title}</h1>
+          <h1 className="section-title mt-4 text-[1.75rem] text-ink">{view.title}</h1>
           {/* Errors interrupt; progress and success are announced politely. */}
           <div role={phase === 'error' || phase === 'signedOut' ? 'alert' : 'status'} aria-live={phase === 'error' || phase === 'signedOut' ? 'assertive' : 'polite'}>
             <p className="mt-2 break-words text-sm leading-relaxed text-ink-2">{description}</p>

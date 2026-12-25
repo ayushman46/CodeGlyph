@@ -12,8 +12,8 @@ import Spinner from './Spinner';
  * - focus uses the global ring from index.css.
  */
 const VARIANTS = {
-  primary: 'bg-accent text-accent-ink shadow-sm not-disabled:hover:bg-accent-strong not-disabled:active:bg-accent-strong not-disabled:active:shadow-none',
-  secondary: 'bg-surface text-ink border border-line not-disabled:hover:border-line-strong not-disabled:hover:bg-surface-2 not-disabled:active:bg-surface-3 aria-expanded:border-line-strong aria-expanded:bg-surface-2 aria-pressed:border-line-strong aria-pressed:bg-surface-2',
+  primary: 'bg-accent text-accent-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_1px_2px_rgba(0,0,0,0.12)] not-disabled:hover:bg-accent-strong not-disabled:active:bg-accent-strong not-disabled:active:shadow-none',
+  secondary: 'bg-surface-3/70 text-ink border border-line-strong/70 not-disabled:hover:border-line-strong not-disabled:hover:bg-surface-2 not-disabled:active:bg-surface-3 aria-expanded:border-line-strong aria-expanded:bg-surface-2 aria-pressed:border-line-strong aria-pressed:bg-surface-2',
   ghost: 'text-ink-2 not-disabled:hover:bg-surface-2 not-disabled:hover:text-ink not-disabled:active:bg-surface-3 aria-expanded:bg-surface-2 aria-expanded:text-ink aria-pressed:bg-surface-2 aria-pressed:text-ink',
   dark: 'bg-ink text-canvas not-disabled:hover:bg-ink/82 not-disabled:active:bg-ink/74',
   danger: 'bg-danger text-danger-ink not-disabled:hover:bg-danger-strong not-disabled:active:bg-danger-strong',
@@ -26,12 +26,12 @@ const VARIANTS = {
 // Touch screens get a little more height on the small sizes (WCAG 2.5.8 is
 // met everywhere; this is about comfortable thumbs, ~36-40px).
 const SIZES = {
-  xs: 'h-7 px-2.5 text-xs gap-1.5 rounded-lg pointer-coarse:h-8',
-  sm: 'h-8 px-3 text-[13px] gap-1.5 rounded-lg pointer-coarse:h-9',
-  md: 'h-10 px-4 text-sm gap-2 rounded-xl',
-  lg: 'h-12 px-5 text-[15px] gap-2 rounded-xl',
-  icon: 'h-9 w-9 rounded-lg justify-center pointer-coarse:h-10 pointer-coarse:w-10',
-  'icon-sm': 'h-7 w-7 rounded-md justify-center pointer-coarse:h-9 pointer-coarse:w-9',
+  xs: 'h-7 px-3 text-xs gap-1.5 rounded-full pointer-coarse:h-8',
+  sm: 'h-8 px-3.5 text-[13px] gap-1.5 rounded-full pointer-coarse:h-9',
+  md: 'h-10 px-5 text-sm gap-2 rounded-full',
+  lg: 'h-12 px-6 text-[15px] gap-2 rounded-full',
+  icon: 'h-9 w-9 rounded-full justify-center pointer-coarse:h-10 pointer-coarse:w-10',
+  'icon-sm': 'h-7 w-7 rounded-full justify-center pointer-coarse:h-9 pointer-coarse:w-9',
 };
 
 export const buttonClass = (variant = 'secondary', size = 'md', extra = '') => [

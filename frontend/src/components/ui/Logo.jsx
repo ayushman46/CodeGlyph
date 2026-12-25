@@ -10,11 +10,11 @@ export const LogoMark = ({ className = 'h-7 w-7' }) => {
     <svg className={className} viewBox="0 0 32 32" fill="none" aria-hidden="true">
       <rect width="32" height="32" rx="9" fill={`url(#${gradientId})`} />
       <path d="M12.5 10.5 7.5 16l5 5.5M19.5 10.5l5 5.5-5 5.5" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx="16" cy="16" r="1.9" fill="#fff" />
+      <circle cx="16" cy="16" r="1.9" fill="#7fc79c" />
       <defs>
         <linearGradient id={gradientId} x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#ff7a3d" />
-          <stop offset="1" stopColor="#c2410c" />
+          <stop stopColor="#4a4946" />
+          <stop offset="1" stopColor="#1f1e1c" />
         </linearGradient>
       </defs>
     </svg>

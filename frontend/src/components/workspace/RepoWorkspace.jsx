@@ -863,7 +863,7 @@ const RepoWorkspace = ({ repo, onRequestDialog }) => {
                   {messages.length === 0 && (
                     <div className="animate-rise py-2 sm:py-4">
                       <p className="eyebrow">Ask anything</p>
-                      <h2 className="mt-2 text-xl font-semibold tracking-tight text-ink sm:text-2xl">What do you want to know about {repo.repo_name}?</h2>
+                      <h2 className="section-title mt-2 text-[1.75rem] text-ink sm:text-[2.1rem]">What do you want to know about {repo.repo_name}?</h2>
                       <p className="mt-2 text-sm leading-relaxed text-ink-3">
                         {repo.is_indexing && !repo.refreshing
                           ? <>Keyword search is ready, so you can ask now. The semantic index is {semantic}% built; when it finishes, answers get better at finding code by meaning.</>

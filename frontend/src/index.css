@@ -1,6 +1,8 @@
 @import "tailwindcss";
 @import "@fontsource-variable/inter";
 @import "@fontsource-variable/jetbrains-mono";
+@import "@fontsource/instrument-serif/400.css";
+@import "@fontsource/instrument-serif/400-italic.css";
 
 /* Class-based dark mode: <html class="dark">. */
 @custom-variant dark (&:where(.dark, .dark *));
@@ -12,30 +14,34 @@
  */
 @theme {
   --font-sans: "Inter Variable", "Inter Fallback", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Instrument Serif", ui-serif, Georgia, "Times New Roman", serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  --color-canvas: #faf7f2;
-  --color-surface: #ffffff;
-  --color-surface-2: #f5f1eb;
-  --color-surface-3: #ece6dd;
-  --color-line: #e7e1d8;
-  --color-line-strong: #d6cdc1;
-  --color-ink: #17130f;
-  --color-ink-2: #4b453e;
+  /* Stone palette: warm off-white canvas, paper surfaces, charcoal ink. */
+  --color-canvas: #eeece8;
+  --color-surface: #f9f8f6;
+  --color-surface-2: #f2f0ec;
+  --color-surface-3: #e6e3dd;
+  --color-line: #dedad3;
+  --color-line-strong: #cbc6bd;
+  --color-ink: #1a1a1a;
+  --color-ink-2: #44423e;
   /* Light-mode values meet WCAG AA: muted text 5.3:1 on the canvas, white
      on accent 5.0:1, accent text 4.7:1. */
-  --color-ink-3: #6e665e;
-  --color-accent: #c4440e;
-  --color-accent-strong: #a8380a;
-  --color-accent-soft: #fdeee6;
-  --color-accent-ink: #ffffff;
+  --color-ink-3: #66625b;
+  /* The accent is charcoal: primary actions are dark pills; colour is kept
+     for meaning (green = checked, red = flagged). */
+  --color-accent: #2e2d2b;
+  --color-accent-strong: #121212;
+  --color-accent-soft: #e4e1db;
+  --color-accent-ink: #f6f5f2;
   /* Success and info are tuned to reach 4.5:1 on their own -soft tints too. */
-  --color-success: #137a37;
-  --color-success-soft: #e7f6ec;
-  --color-danger: #c42b2b;
-  --color-danger-strong: #a51f1f;
+  --color-success: #2a7148;
+  --color-success-soft: #e5efe8;
+  --color-danger: #a8462f;
+  --color-danger-strong: #8c3824;
   --color-danger-ink: #ffffff;
-  --color-danger-soft: #fdecec;
+  --color-danger-soft: #f6e9e4;
   --color-warning: #b35309;
   --color-warning-soft: #fdf3e1;
   --color-info: #1d4ed8;
@@ -55,7 +61,7 @@
   --color-diff-del-ink: #ffc1bb;
   --color-diff-gutter-add: rgba(46, 160, 67, 0.28);
   --color-diff-gutter-del: rgba(248, 81, 73, 0.26);
-  --color-highlight: rgba(229, 86, 27, 0.16);
+  --color-highlight: rgba(47, 125, 79, 0.18);
 
   --radius-xl: 0.875rem;
   --radius-2xl: 1.125rem;
@@ -109,22 +115,22 @@
 }
 
 .dark {
-  --color-canvas: #0e0d0b;
-  --color-surface: #161412;
-  --color-surface-2: #1d1a17;
-  --color-surface-3: #27231f;
+  --color-canvas: #121211;
+  --color-surface: #1a1918;
+  --color-surface-2: #211f1d;
+  --color-surface-3: #2b2926;
   /* Hairlines and muted text are a step brighter than a straight inversion
      would give: on near-black, #2c2824 borders all but vanished and the old
      muted ink (#91887e) fell under 4.5:1 on surface-3 and on tinted badges. */
-  --color-line: #312c27;
-  --color-line-strong: #443d36;
-  --color-ink: #f4efe9;
-  --color-ink-2: #c7bfb5;
-  --color-ink-3: #9d9389;
-  --color-accent: #ff7a3d;
-  --color-accent-strong: #ff9761;
-  --color-accent-soft: rgba(255, 122, 61, 0.13);
-  --color-accent-ink: #1a0d05;
+  --color-line: #33302c;
+  --color-line-strong: #46423d;
+  --color-ink: #eeece8;
+  --color-ink-2: #c9c5bd;
+  --color-ink-3: #9c978e;
+  --color-accent: #e9e6e0;
+  --color-accent-strong: #ffffff;
+  --color-accent-soft: rgba(238, 236, 232, 0.10);
+  --color-accent-ink: #161514;
   --color-success: #4ade80;
   --color-success-soft: rgba(74, 222, 128, 0.12);
   --color-danger: #f87171;
@@ -138,7 +144,7 @@
   --color-info-soft: rgba(96, 165, 250, 0.12);
   --color-code: #0b0a09;
   --color-code-2: #131210;
-  --gradient-mid: #f59e0b;
+  --gradient-mid: #c9c5bd;
   --color-code-line: #24201c;
   --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.25);
   --shadow-lift: 0 2px 6px rgba(0, 0, 0, 0.35), 0 18px 48px rgba(0, 0, 0, 0.45);
@@ -149,7 +155,7 @@
    later in the file). */
 :root:not(.dark) {
   color-scheme: light;
-  --gradient-mid: #d9480f;
+  --gradient-mid: #44423e;
 }
 
 /* Theme-independent tokens (plain custom properties, always emitted). */
@@ -345,27 +351,55 @@ body {
   .narrow-shell { width: min(calc(100% - 4rem), 56rem); }
 }
 
-.display-title {
-  font-weight: 640;
-  letter-spacing: -0.035em;
-  line-height: 1.02;
-  font-feature-settings: "cv11", "ss01", "ss03", "kern";
+/* Display type is a high-contrast serif. font-size-adjust lifts its smaller
+   x-height to roughly Inter's, so the existing size utilities still fit. */
+.display-title,
+.section-title,
+.font-display {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-feature-settings: normal;
+  font-size-adjust: ex-height 0.5;
   text-wrap: balance;
+}
+
+.display-title {
+  letter-spacing: -0.025em;
+  line-height: 0.98;
 }
 
 .section-title {
-  font-weight: 620;
-  letter-spacing: -0.025em;
-  line-height: 1.1;
-  text-wrap: balance;
+  letter-spacing: -0.02em;
+  line-height: 1.04;
 }
 
+.display-title em,
+.section-title em { font-style: italic; }
+
+/* Small monospace labels above titles. */
 .eyebrow {
+  font-family: var(--font-mono);
   font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.14em;
+  font-weight: 500;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
-  color: var(--color-accent);
+  color: var(--color-ink-3);
+}
+
+/* A faint field of code characters behind hero content. The glyphs are
+   painted from a data: SVG so the page stays a single request. */
+.glyph-field {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  font: 11px/14px var(--font-mono);
+  color: var(--color-ink-3);
+  opacity: 0.12;
+  white-space: pre;
+  user-select: none;
+  -webkit-mask-image: radial-gradient(ellipse 70% 60% at 50% 36%, transparent 0%, transparent 34%, #000 68%, transparent 96%);
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 36%, transparent 0%, transparent 34%, #000 68%, transparent 96%);
 }
 
 /* Decorative backgrounds */
@@ -378,7 +412,7 @@ body {
 }
 
 .accent-glow {
-  background: radial-gradient(60% 60% at 50% 0%, color-mix(in oklab, var(--color-accent) 22%, transparent), transparent 70%);
+  background: radial-gradient(60% 60% at 50% 0%, color-mix(in oklab, var(--color-surface) 70%, transparent), transparent 70%);
 }
 
 .text-gradient {

@@ -41,7 +41,7 @@ export const ErrorFallback = ({ error, onReset, fullscreen = false }) => {
         <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-warning-soft text-warning">
           {stale ? <RefreshCw className="h-5 w-5" aria-hidden="true" /> : <TriangleAlert className="h-5 w-5" aria-hidden="true" />}
         </div>
-        <h1 ref={headingRef} tabIndex={-1} className="mt-4 text-lg font-semibold tracking-tight text-ink">
+        <h1 ref={headingRef} tabIndex={-1} className="section-title mt-4 text-2xl text-ink">
           {offline ? 'You are offline' : stale ? 'A newer version is available' : 'This page ran into a problem'}
         </h1>
         <p className="mt-2 text-sm leading-relaxed text-ink-2">

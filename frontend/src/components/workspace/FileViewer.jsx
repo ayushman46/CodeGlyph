@@ -38,11 +38,11 @@ const CodeRow = ({ number, html, cited, other, selected, onSelectLine }) => {
   let rowTone = '';
   if (selected) rowTone = 'bg-[rgba(96,165,250,0.16)]';
   else if (cited) rowTone = 'bg-[var(--color-highlight)]';
-  else if (other) rowTone = 'bg-[rgba(229,86,27,0.07)]';
+  else if (other) rowTone = 'bg-[rgba(63,154,102,0.07)]';
   let gutterTone = 'text-code-muted';
   if (selected) gutterTone = 'text-code-ink shadow-[inset_3px_0_0_#60a5fa]';
-  else if (cited) gutterTone = 'text-code-ink shadow-[inset_3px_0_0_var(--color-accent)]';
-  else if (other) gutterTone = 'text-code-muted shadow-[inset_3px_0_0_rgba(229,86,27,0.45)]';
+  else if (cited) gutterTone = 'text-code-ink shadow-[inset_3px_0_0_#3f9a66]';
+  else if (other) gutterTone = 'text-code-muted shadow-[inset_3px_0_0_rgba(63,154,102,0.45)]';
   return (
     <tr data-line={number} className={rowTone} style={{ height: ROW_HEIGHT }}>
       <td
