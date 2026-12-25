@@ -39,7 +39,11 @@ import weakref
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from agent.code_edit import _diff_lines, _line_opcodes
+from agent.code_edit import (
+    _diff_lines,
+    _line_opcodes,
+    hidden_character_findings,  # noqa: F401  (a gate too; lives there so the push path never depends on this module)
+)
 from config import settings
 
 logger = logging.getLogger(__name__)
@@ -97,6 +101,61 @@ def is_source_path(path: str) -> bool:
     return file_extension(path) in CODE_EXTENSIONS and not is_test_path(path) and not is_doc_path(path)
 
 
+# Files that run by themselves, or decide what runs, who reviews or where
+# packages come from: a change to one takes effect without anybody calling it.
+_CI_PATH = re.compile(
+    r"^\.github/(?:workflows|actions)/|^\.circleci/|^\.gitlab/ci/|(?:^|/)\.gitlab-ci\.ya?ml$|(?:^|/)jenkinsfile$"
+    r"|(?:^|/)\.travis\.yml$|(?:^|/)(?:azure|bitbucket)-pipelines\.ya?ml$", re.IGNORECASE,
+)
+_HOOK_PATH = re.compile(r"(?:^|/)\.husky/|(?:^|/)\.pre-commit-config\.ya?ml$", re.IGNORECASE)
+_AUTOMATION_CONFIG_PATH = re.compile(
+    r"^\.github/dependabot\.ya?ml$|(?:^|/)(?:codeowners|\.gitattributes|\.gitmodules|\.npmrc|\.yarnrc[^/]*|\.pypirc)$",
+    re.IGNORECASE,
+)
+_CI_WORDS = re.compile(r"\b(?:ci|ci/cd|workflows?|pipelines?|actions?|circleci|travis|jenkins(?:file)?|gitlab)\b", re.IGNORECASE)
+_HOOK_WORDS = re.compile(r"\b(?:hooks?|husky|pre-?commit|pre-?push)\b", re.IGNORECASE)
+_WEB_ADDRESS = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
+def is_automation_path(path: str) -> bool:
+    """CI, git hooks, code ownership and package-registry configuration (not all of ``.github``)."""
+    value = str(path or "")
+    return bool(_CI_PATH.search(value) or _HOOK_PATH.search(value) or _AUTOMATION_CONFIG_PATH.search(value))
+
+
+def is_workflow_path(path: str) -> bool:
+    """A GitHub Actions workflow, which GitHub accepts only from a token with the ``workflow`` scope."""
+    return str(path or "").lower().startswith(".github/workflows/")
+
+
+def names_path(text: str, path: str) -> bool:
+    """Whether ``text`` names ``path`` or its file name (web addresses do not count)."""
+    words = _WEB_ADDRESS.sub(" ", str(text or "")).lower()
+    path = str(path or "").lower()
+    # A bare word ("build" for .husky/build) is no file name.
+    names = [path] + [name for name in (file_name(path),) if re.search(r"[.\-_]", name) or name in {"codeowners", "jenkinsfile"}]
+    return any(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", words) for name in names if name)
+
+
+def asks_for_automation(text: str, path: str) -> bool:
+    """Whether the user's own words ask for a change to this automation file."""
+    if names_path(text, path):
+        return True
+    words = _WEB_ADDRESS.sub(" ", str(text or ""))
+    if _CI_PATH.search(path):
+        return bool(_CI_WORDS.search(words))
+    if _HOOK_PATH.search(path):
+        return bool(_HOOK_WORDS.search(words))
+    name = file_name(path).lower().lstrip(".")
+    if name.startswith("dependabot"):
+        return bool(re.search(r"\bdependabot\b", words, re.IGNORECASE))
+    if name == "codeowners":
+        return bool(re.search(r"\bcode ?owners?\b", words, re.IGNORECASE))
+    if name == "gitmodules":
+        return bool(re.search(r"\bsub-?modules?\b", words, re.IGNORECASE))
+    return bool(re.search(rf"\b{re.escape(name)}\b", words, re.IGNORECASE))
+
+
 # ===========================================================================
 # G1: syntax
 # ===========================================================================
@@ -142,6 +201,10 @@ _JSONC_NAMES = re.compile(r"(?:^|/)(?:tsconfig[^/]*|jsconfig[^/]*|\.eslintrc|dev
 _ESBUILD_MESSAGE = re.compile(r"^\s*\S{0,2}\s*\[(ERROR|WARNING)\]\s+(.*?)\s*$")
 _ESBUILD_LOCATION = re.compile(r"^\s+<stdin>:(\d+):(\d+):\s*$")
 _ESBUILD_TIMEOUT_SECONDS = 10
+_YAML_MAX_DEPTH = 200
+_YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
+_YAML_VALUE_TAG = "tag:yaml.org,2002:value"
+_YAML_CONFIG_MAX_CHARS = 16_000
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 # One parse (or esbuild process) at a time in the whole process: parse cost
@@ -297,15 +360,76 @@ def _toml_errors(text: str) -> list[dict]:
     return []
 
 
+def _yaml_node_error(document: Any, constructors: dict) -> dict | None:
+    """The first error SafeLoader would raise while building ``document``.
+
+    Works on the composed nodes and builds no values: a tag without a
+    constructor (``!Ref``), a list or mapping used as a key (an unquoted
+    ``{{ template }}``) and a merge key whose value is not a mapping. Every
+    node is visited once, so aliases cost nothing.
+    """
+    pending, seen, merge_checked = [document], set(), set()
+    while pending:
+        node = pending.pop()
+        if node is None or id(node) in seen:
+            continue
+        seen.add(id(node))
+        mark = node.start_mark
+        if node.tag not in constructors:
+            return _error(mark.line + 1, mark.column + 1, f"could not determine a constructor for the tag {node.tag!r}")
+        if node.id == "sequence":
+            pending.extend(reversed(node.value))
+            continue
+        if node.id != "mapping":
+            continue
+        children = []
+        for key, value in node.value:
+            if key.tag == _YAML_MERGE_TAG:
+                if id(value) in merge_checked:  # one list merged many times
+                    continue
+                merge_checked.add(id(value))
+                merged = value.value if value.id == "sequence" else [value]
+                wrong = next((item for item in merged if item.id != "mapping"), None)
+                if wrong is not None:
+                    return _error(wrong.start_mark.line + 1, wrong.start_mark.column + 1,
+                                  f"expected a mapping for merging, but found {wrong.id}")
+            elif key.id != "scalar":
+                return _error(key.start_mark.line + 1, key.start_mark.column + 1, "found unhashable key")
+            elif key.tag != _YAML_VALUE_TAG:  # a plain "=" key is read as text
+                children.append(key)
+            children.append(value)
+        pending.extend(reversed(children))
+    return None
+
+
 def _yaml_errors(text: str) -> list[dict] | None:
+    """YAML errors, found without ever building the document's values.
+
+    Building them is unsafe on untrusted text: nested ``<<`` merge keys grow
+    tenfold per level, so a 500-byte file can exhaust the server's memory.
+    The depth check reads parser events and must come first: libyaml's
+    composer recurses in C, and deep nesting there ends the whole process
+    instead of raising an exception.
+    """
     try:
         import yaml
     except ImportError:
         return None
     loader = getattr(yaml, "CSafeLoader", None) or yaml.SafeLoader
     try:
-        for _document in yaml.load_all(text, Loader=loader):
-            pass
+        depth = 0
+        for event in yaml.parse(text, Loader=loader):
+            if isinstance(event, yaml.events.CollectionStartEvent):
+                depth += 1
+                if depth > _YAML_MAX_DEPTH:
+                    mark = event.start_mark
+                    return [_error(mark.line + 1, mark.column + 1, f"nested too deeply (more than {_YAML_MAX_DEPTH} levels)")]
+            elif isinstance(event, yaml.events.CollectionEndEvent):
+                depth -= 1
+        for document in yaml.compose_all(text, Loader=loader):
+            error = _yaml_node_error(document, loader.yaml_constructors)
+            if error is not None:
+                return [error]
     except yaml.YAMLError as error:
         mark = getattr(error, "problem_mark", None) or getattr(error, "context_mark", None)
         problem = getattr(error, "problem", None) or str(error).split("\n")[0]
@@ -620,6 +744,30 @@ def _loose_json(text: str) -> Any:
         return None
 
 
+def _load_config_yaml(text: str) -> Any:
+    """A small YAML config file's data, or None when it cannot be read safely.
+
+    Merge keys are refused: nested ones grow tenfold per level (see
+    ``_yaml_errors``), and this runs on the event loop. Checking for errors
+    first also rejects deep nesting, which the Python scanner reads slowly.
+    """
+    if len(text) > _YAML_CONFIG_MAX_CHARS or _yaml_errors(text):
+        return None
+    try:
+        import yaml
+
+        class ConfigLoader(yaml.SafeLoader):
+            def flatten_mapping(self, node):
+                for key, _value in node.value:
+                    if key.tag == _YAML_MERGE_TAG:
+                        raise yaml.constructor.ConstructorError(None, None, "merge keys are not supported", key.start_mark)
+                super().flatten_mapping(node)
+
+        return yaml.load(text, Loader=ConfigLoader)
+    except Exception:
+        return None
+
+
 def build_repo_style(*, editorconfig: str | None = None, package_json: str | dict | None = None,
                      prettier: tuple[str, str] | None = None, pyproject: str | None = None) -> dict:
     """Repository-wide style sources, read once per repository and commit.
@@ -642,21 +790,11 @@ def build_repo_style(*, editorconfig: str | None = None, package_json: str | dic
         name, text = prettier
         data: Any = None
         if name.endswith((".yaml", ".yml")):
-            try:
-                import yaml
-
-                data = yaml.safe_load(text)
-            except Exception:
-                data = None
+            data = _load_config_yaml(text)
         else:
             data = _loose_json(text)
             if data is None and name.endswith(".prettierrc"):
-                try:
-                    import yaml
-
-                    data = yaml.safe_load(text)
-                except Exception:
-                    data = None
+                data = _load_config_yaml(text)
         if isinstance(data, dict):
             style["prettier"] = data
     if pyproject:

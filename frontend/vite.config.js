@@ -4,6 +4,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
+import { publicOrigin, withAbsolutePreviewImage } from './src/lib/previewImage.js'
 
 // Opening /app directly (a bookmark, a reload, the sign-in redirect) used to
 // fetch the workspace chunk only after the entry chunk had downloaded and
@@ -131,8 +132,28 @@ const precompressAssets = () => {
   }
 }
 
+// Gives og:image and twitter:image an absolute URL when the build knows the
+// public address. There is deliberately no og:url: this one index.html serves
+// every route, so a fixed value would name the homepage as the address of
+// /pricing and of shared answers.
+const absolutePreviewImage = () => {
+  let origin = ''
+  return {
+    name: 'absolute-preview-image',
+    apply: 'build',
+    configResolved(config) {
+      // config.env holds the VITE_ values, including those from envDir.
+      origin = publicOrigin({ ...process.env, ...config.env })
+    },
+    transformIndexHtml: {
+      order: 'pre',
+      handler: (html) => withAbsolutePreviewImage(html, origin),
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), workspacePreload(), precompressAssets()],
+  plugins: [react(), tailwindcss(), workspacePreload(), absolutePreviewImage(), precompressAssets()],
   // The project keeps its shared local configuration at the repository root.
   // Without this, Vite only checks frontend/.env and Google sign-in falls back
   // to the disabled authentication client during local development.

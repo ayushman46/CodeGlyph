@@ -10,6 +10,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -131,8 +132,80 @@ class ContentSecurityPolicyTests(unittest.TestCase):
         # services; apart from that it matches the policy the API serves.
         self.assertEqual(set(vercel["connect-src"]) - set(backend["connect-src"]), {"https://*.onrender.com"})
         self.assertEqual(set(backend["connect-src"]) - set(vercel["connect-src"]), set())
-        for name in ("script-src", "frame-src", "img-src", "style-src", "frame-ancestors", "base-uri", "form-action"):
+        for name in ("script-src", "frame-src", "img-src", "font-src", "style-src", "frame-ancestors", "base-uri", "form-action"):
             self.assertEqual(set(vercel[name]), set(backend[name]), name)
+        # Google avatars are the only remote images; a bare https: would let
+        # injected script send data anywhere in an image URL.
+        # *.googleusercontent.com is too wide: it includes customers' VMs.
+        avatars = [f"https://lh{n}.googleusercontent.com" for n in (3, 4, 5, 6)]
+        for policy in (vercel, backend):
+            self.assertEqual(policy["img-src"], ["'self'", "data:", *avatars])
+            self.assertEqual(policy["font-src"], ["'self'", "data:"])
+
+
+class VercelRoutingTests(unittest.TestCase):
+    def setUp(self):
+        self.config = json.loads((REPO / "frontend" / "vercel.json").read_text(encoding="utf-8"))
+
+    def test_only_page_urls_fall_back_to_the_spa(self):
+        self.assertEqual(len(self.config["rewrites"]), 1)
+        rewrite = self.config["rewrites"][0]
+        self.assertEqual(rewrite["destination"], "/index.html")
+        for path in ("/assets/x.js", "/assets/", "/api/x"):
+            self.assertIsNone(re.fullmatch(rewrite["source"], path), path)
+        for path in ("/", "/app/r/foo", "/invite/t", "/shared/answer/t", "/github/callback", "/docs"):
+            self.assertIsNotNone(re.fullmatch(rewrite["source"], path), path)
+
+    def test_token_pages_are_not_indexed(self):
+        def robots(path):
+            return [
+                header["value"]
+                for block in self.config["headers"] if re.fullmatch(block["source"], path)
+                for header in block["headers"] if header["key"] == "X-Robots-Tag"
+            ]
+
+        for path in ("/invite/abc", "/shared/answer/abc"):
+            self.assertEqual(robots(path), ["noindex, nofollow"], path)
+        for path in ("/", "/pricing", "/docs"):
+            self.assertEqual(robots(path), [], path)
+
+
+class TokenPageIndexingTests(unittest.TestCase):
+    def test_only_pages_with_a_token_in_the_url_are_noindex(self):
+        client = TestClient(main.app)
+        for path in ("/invite/abc", "/shared/answer/abc", "/Invite/abc"):
+            self.assertEqual(client.get(path).headers.get("x-robots-tag"), "noindex, nofollow", path)
+        for path in ("/", "/pricing", "/docs"):
+            self.assertNotIn("x-robots-tag", client.get(path).headers, path)
+
+
+class ApiDocsPolicyTests(unittest.TestCase):
+    def policy(self, path: str, exposed: bool) -> dict[str, list[str]]:
+        with patch.object(settings, "expose_api_docs", exposed):
+            return directives(TestClient(main.app).get(path).headers["content-security-policy"])
+
+    def test_only_the_docs_page_gets_the_docs_policy_and_only_when_enabled(self):
+        docs = self.policy("/api/docs", True)
+        self.assertEqual(docs["default-src"], ["'none'"])
+        self.assertEqual(docs["script-src"], ["https://cdn.jsdelivr.net", "'unsafe-inline'"])
+        self.assertEqual(docs["connect-src"], ["'self'"])
+        self.assertEqual(docs["frame-ancestors"], ["'none'"])
+
+        strict = ["'self'", "https://checkout.razorpay.com"]
+        self.assertEqual(self.policy("/api/docs", False)["script-src"], strict)
+        for path in ("/", "/docs", "/api/openapi.json", "/api/docs/x", "/api/nope"):
+            self.assertEqual(self.policy(path, True)["script-src"], strict, path)
+
+    def test_the_docs_policy_covers_everything_the_page_loads(self):
+        from fastapi.openapi.docs import get_swagger_ui_html
+
+        html = get_swagger_ui_html(openapi_url="/api/openapi.json", title="x").body.decode()
+        docs = self.policy("/api/docs", True)
+        sources = re.findall(r'<(script|link|img)\b[^>]*?(?:src|href)="(https://[^/"]+)', html)
+        self.assertTrue(sources)
+        allowed = {*docs["script-src"], *docs["style-src"], *docs["img-src"]}
+        for _tag, origin in sources:
+            self.assertIn(origin, allowed)
 
 
 class ApiDocsExposureTests(unittest.TestCase):

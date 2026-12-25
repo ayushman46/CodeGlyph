@@ -35,10 +35,17 @@ from api.answer_trust import (
 )
 from api import impact
 from api.auth import get_current_user
-from api.repository_state import fetch_accessible_repository, repository_access_by_id, role_allows
+from api.repository_state import (
+    fetch_accessible_repository,
+    is_database_misconfigured,
+    repository_access_by_id,
+    role_allows,
+    storage_error_detail,
+)
 from config import ModelConfigurationError, get_editing_ticket_secret, query_request_limiter, settings
-from database import DatabaseConfigurationError, assert_turso_schema, explain_database_error, get_turso_store
+from database import DatabaseConfigurationError, assert_turso_schema, get_turso_store
 from ingest.cloner import RepositoryValidationError, parse_github_repository
+from quota import reserve_daily_usage
 from retrieval import provenance
 from retrieval.code_search import enclosing_declaration, file_outline, find_symbols, indexed_file_lines, is_support_path
 from retrieval.retriever import (
@@ -1832,7 +1839,8 @@ async def save_exchange(store, *, repo_id: str, user_id: str, conversation: dict
     await save_message(store, repo_id=repo_id, user_id=user_id, role="user", content=question, conversation_id=conversation_id)
     message_id = await save_message(
         store, repo_id=repo_id, user_id=user_id, role="assistant", content=answer,
-        citations=citations, tool_calls=tool_calls, mode=mode, latency_ms=latency_ms, conversation_id=conversation_id,
+        citations=_stored_citations(citations, mode), tool_calls=tool_calls, mode=mode, latency_ms=latency_ms,
+        conversation_id=conversation_id,
     )
     return _conversation_payload({**conversation, "updated_at": now}), message_id
 
@@ -1909,6 +1917,27 @@ async def persist_proposal(store, proposal: dict, *, repo: dict, repo_name: str,
         "INSERT INTO edit_proposals (id, user_id, repo_id, repo_name, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         [proposal["id"], user_id, repo["id"], repo_name, _compact_proposal(proposal), timestamp()],
     )
+    await _prune_proposals(store, user_id)
+
+
+async def _prune_proposals(store, user_id: str) -> None:
+    """Remove the user's oldest proposals beyond the configured number (best effort).
+
+    Proposals saved before ``09_usage_limits.sql`` was applied are never
+    removed; without that file nothing is.
+    """
+    keep = settings.max_stored_proposals_per_user
+    if keep <= 0:
+        return
+    try:
+        await store.execute(
+            "DELETE FROM edit_proposals WHERE user_id = ? "
+            "AND created_at >= (SELECT started_at FROM retention_start WHERE kind = 'edit_proposals') "
+            "AND id NOT IN (SELECT id FROM edit_proposals WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?)",
+            [user_id, user_id, keep],
+        )
+    except Exception:
+        logger.warning("Could not remove old edit proposals", exc_info=True)
 
 
 def issue_edit_ticket(user_id: str, repo_name: str, proposal: dict) -> str | None:
@@ -2303,7 +2332,7 @@ async def continue_answer_events(store, repo: dict, req, user_id: str, *, stream
     if workflow == "editing" or model_profile == "code":
         raise HTTPException(status_code=422, detail="Only answers to questions can be continued.")
     row = await store.fetch_one(
-        "SELECT id, role, content, citations, tool_calls, mode, created_at FROM chat_messages "
+        "SELECT id, role, content, citations, tool_calls, mode, created_at, conversation_id FROM chat_messages "
         "WHERE id = ? AND repo_id = ? AND user_id = ?",
         [message_id, repo["id"], user_id],
     )
@@ -2318,10 +2347,12 @@ async def continue_answer_events(store, repo: dict, req, user_id: str, *, stream
     ]
     if not evidence:
         raise HTTPException(status_code=409, detail="The evidence for that answer is no longer stored. Ask the question again.")
+    # Only this answer's conversation: a question saved from another tab at the
+    # same moment must not become the question being continued.
     question_row = await store.fetch_one(
-        "SELECT content FROM chat_messages WHERE repo_id = ? AND user_id = ? AND role = 'user' AND created_at <= ? "
-        "ORDER BY created_at DESC, id DESC LIMIT 1",
-        [repo["id"], user_id, row.get("created_at") or ""],
+        "SELECT content FROM chat_messages WHERE repo_id = ? AND user_id = ? AND conversation_id IS ? "
+        "AND role = 'user' AND created_at <= ? ORDER BY created_at DESC, id DESC LIMIT 1",
+        [repo["id"], user_id, row.get("conversation_id"), row.get("created_at") or ""],
     )
     question = str((question_row or {}).get("content") or getattr(req, "question", "")).strip()
     evidence_plan = build_evidence_plan(question, workflow)
@@ -2391,7 +2422,7 @@ async def continue_answer_events(store, repo: dict, req, user_id: str, *, stream
         await store.execute(
             "UPDATE chat_messages SET content = ?, citations = ?, tool_calls = ?, mode = ? "
             "WHERE id = ? AND repo_id = ? AND user_id = ?",
-            [answer, json.dumps(citations), json.dumps([*previous.get("tool_calls", []), *([check] if check else [])]),
+            [answer, json.dumps(_stored_citations(citations, mode)), json.dumps([*previous.get("tool_calls", []), *([check] if check else [])]),
              mode, message_id, repo["id"], user_id],
         )
     except Exception:
@@ -2519,12 +2550,19 @@ def _diverse_citation_chunks(chunks: list[dict], limit: int) -> list[dict]:
 def _map_errors(error: Exception) -> HTTPException:
     if isinstance(error, HTTPException):
         return error
-    if isinstance(error, (ModelConfigurationError, DatabaseConfigurationError)) and not str(error).startswith("The Turso database connection"):
-        return HTTPException(status_code=503, detail=str(error))
+    if isinstance(error, ModelConfigurationError):
+        logger.error("Could not answer a question: %s", error)
+        return HTTPException(status_code=503, detail="Answers are temporarily unavailable. Try again in a few minutes.")
     if isinstance(error, RuntimeError) and str(error) in {"rate_limit", "concurrency_limit"}:
         return HTTPException(status_code=429, detail="Too many questions are already being processed. Please wait a moment and try again.")
-    logger.exception("Repository query failed", exc_info=error)
-    return HTTPException(status_code=500, detail=explain_database_error(error))
+    status_code = 503 if is_database_misconfigured(error) else 500
+    return HTTPException(status_code=status_code, detail=storage_error_detail(error, "answer this question", logger))
+
+
+async def _reserve_question(store, req, user_id: str) -> None:
+    """Count a request that is about to use the model against the user's daily allowance."""
+    editing = (getattr(req, "workflow", "general") or "general") == "editing"
+    await reserve_daily_usage(store, user_id, "question", settings.edit_question_cost if editing else 1)
 
 
 @router.post("/query")
@@ -2536,8 +2574,11 @@ async def query_repo(req: QueryRequest, current_user=Depends(get_current_user)):
         await assert_turso_schema()
         store = get_turso_store()
         repo = await get_owned_repo(store, req.repo_name, current_user.id, "edit" if getattr(req, "workflow", "") == "editing" else "view")
+        _check_answerable(repo, req)
+        conversation = await resolve_conversation(store, repo, req, current_user.id)
+        await _reserve_question(store, req, current_user.id)
         result: dict | None = None
-        async for event, data in answer_events(store, repo, req, current_user.id, stream=False):
+        async for event, data in answer_events(store, repo, req, current_user.id, stream=False, conversation=conversation):
             if event == "done":
                 result = data
         if result is None:  # pragma: no cover - the pipeline always finishes with done
@@ -2602,6 +2643,7 @@ async def query_repo_stream(req: QueryRequest, current_user=Depends(get_current_
         _check_answerable(repo, req)
         # A deleted or unknown conversation is a plain 404, like the checks above.
         conversation = await resolve_conversation(store, repo, req, current_user.id)
+        await _reserve_question(store, req, current_user.id)
     except BaseException as error:
         # BaseException: a cancelled request (shutdown, timeout) must not keep
         # one of the user's few concurrent slots until the process restarts.
@@ -2686,6 +2728,15 @@ def _history_citations(citations) -> list:
     ]
 
 
+def _stored_citations(citations, mode: str) -> list:
+    """Citations as saved with an answer: the cited code is stored only while it is needed.
+
+    Continue rebuilds its evidence from that code, and only an answer that
+    stopped at the output limit ("truncated") can be continued.
+    """
+    return citations if mode == "truncated" else _history_citations(citations)
+
+
 def _history_cursor(message: dict) -> str:
     return f"{message.get('created_at') or ''}|{message.get('id') or ''}"
 
@@ -2693,10 +2744,8 @@ def _history_cursor(message: dict) -> str:
 def _conversation_http_error(error: Exception, action: str) -> HTTPException:
     if isinstance(error, HTTPException):
         return error
-    if isinstance(error, DatabaseConfigurationError):
-        return HTTPException(status_code=503, detail=str(error))
-    logger.exception("Could not %s", action)
-    return HTTPException(status_code=500, detail=explain_database_error(error))
+    status_code = 503 if isinstance(error, DatabaseConfigurationError) else 500
+    return HTTPException(status_code=status_code, detail=storage_error_detail(error, action, logger))
 
 
 async def _repository_for(repo_name: str, user_id: str):
@@ -2905,8 +2954,7 @@ async def get_edit_proposal(proposal_id: str, current_user=Depends(get_current_u
         return {"proposal": proposal, "edit_ticket": ticket, "repo_name": repo_name}
     except HTTPException:
         raise
-    except DatabaseConfigurationError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
     except Exception as error:
-        logger.exception("Could not load edit proposal")
-        raise HTTPException(status_code=500, detail=explain_database_error(error)) from error
+        status_code = 503 if isinstance(error, DatabaseConfigurationError) else 500
+        detail = storage_error_detail(error, "load this proposed change", logger)
+        raise HTTPException(status_code=status_code, detail=detail) from error

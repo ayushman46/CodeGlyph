@@ -6,7 +6,9 @@ import {
   renameConversation as renameConversationRequest, renameRepository, restoreConversation as restoreConversationRequest,
   notifySignedOut, streamQuery,
 } from '../api/client';
-import { isSupabaseConfigured, supabase } from '../api/supabase';
+import { forgetStoredSession, isSupabaseConfigured, supabase } from '../api/supabase';
+import { claimAccountData, forgetAccountData } from '../lib/accountData';
+import { endSession } from '../lib/authSession';
 import {
   appendConversations, cleanTitle, conversationFromLocation, recordExchange, rememberedConversationKey, upsertConversation,
 } from '../lib/conversations';
@@ -16,6 +18,8 @@ let queryController = null;
 let statusPollInFlight = false;
 let reposRevision = 0;
 let usageRevision = 0;
+// Moves when an account leaves this page, so its late responses are dropped.
+let accountRevision = 0;
 const mutationRevisions = new Map();
 const TICKET_MAX_AGE_MS = 9 * 60 * 1000;
 // Proposal hydrations in flight, by proposal id (one request per proposal).
@@ -99,6 +103,51 @@ const closedSources = () => ({ open: false, messageId: null, activeIndex: null, 
 const emptyConversationList = (repoName = null) => ({
   repoName, items: [], loaded: false, loading: false, error: '', hasMore: false, cursor: null,
 });
+
+/** Everything in the store that belongs to the signed-in account, at its initial value. */
+const emptyAccountState = (state) => ({
+  repos: [],
+  reposLoaded: false,
+  reposError: null,
+  selectedRepo: null,
+  messages: [],
+  isHistoryLoading: false,
+  historyError: '',
+  historyHasMore: false,
+  historyCursor: null,
+  isLoadingOlder: false,
+  conversation: null,
+  newChat: false,
+  conversationList: emptyConversationList(),
+  isQuerying: false,
+  queryEpoch: state.queryEpoch + 1,
+  accountUsage: null,
+  accountUsageLoading: false,
+  accountUsageError: '',
+  impactAnalysis: null,
+  impactAnalysisLoading: false,
+  impactAnalysisError: '',
+  sources: closedSources(),
+  composerDraft: null,
+  overviews: {},
+  files: {},
+  review: null,
+  github: { connected: false, username: '', checked: false },
+});
+
+/** Stop the leaving account's requests and forget what this browser kept of it. */
+const leaveAccount = () => {
+  historyController?.abort();
+  queryController?.abort();
+  historyController = null;
+  queryController = null;
+  historyPrefetch = null;
+  accountRevision += 1;
+  reposRevision += 1;
+  usageRevision += 1;
+  conversationListRevision += 1;
+  forgetAccountData();
+};
 
 const rememberConversation = (repoName, conversationId) => {
   try {
@@ -191,24 +240,19 @@ const useStore = create((set, get) => ({
 
   setServerWaking: (serverWaking) => set({ serverWaking }),
 
-  setUser: (user) => set((state) => {
-    if (state.user?.id === user?.id) return { user };
-    return {
-      user,
-      repos: [],
-      reposLoaded: false,
-      selectedRepo: null,
-      messages: [],
-      conversation: null,
-      newChat: false,
-      conversationList: emptyConversationList(),
-      accountUsage: null,
-      overviews: {},
-      files: {},
-      review: null,
-      github: { connected: false, username: '', checked: false },
-    };
-  }),
+  setUser: (user) => {
+    const previousId = get().user?.id;
+    if (previousId === user?.id) {
+      set({ user });
+      return;
+    }
+    // Only when someone was signed in. Every page load goes from nobody to
+    // the stored user, and must keep the remembered conversations and the
+    // history request the page has already started.
+    if (previousId) leaveAccount();
+    claimAccountData(user?.id);
+    set((state) => ({ user, ...emptyAccountState(state) }));
+  },
 
   clearAuthError: () => set({ authError: null }),
 
@@ -243,28 +287,9 @@ const useStore = create((set, get) => ({
   signOut: async () => {
     historyController?.abort();
     queryController?.abort();
-    // Read the token first: after sign-out the stored session is gone.
-    let accessToken = null;
-    try {
-      accessToken = (await supabase.auth.getSession()).data?.session?.access_token || null;
-    } catch {
-      // Without a readable session there is nothing to tell the API.
-    }
-    try {
-      await supabase.auth.signOut();
-      // After the upstream revocation, so a request still in flight cannot
-      // put the token back in the API's session cache. Not awaited and never
-      // allowed to fail sign-out: the cache entry expires on its own anyway.
-      void notifySignedOut(accessToken).catch(() => {});
-    } finally {
-      usageRevision += 1;
-      set((state) => ({
-        user: null, selectedRepo: null, messages: [], repos: [], reposLoaded: false, accountUsage: null,
-        overviews: {}, files: {}, review: null, isQuerying: false, queryEpoch: state.queryEpoch + 1,
-        sources: { open: false, messageId: null, activeIndex: null, file: null, stack: [] },
-        conversation: null, newChat: false, conversationList: emptyConversationList(),
-      }));
-    }
+    await endSession({ auth: supabase.auth, forgetStored: forgetStoredSession, notifyApi: notifySignedOut });
+    leaveAccount();
+    set((state) => ({ user: null, ...emptyAccountState(state) }));
   },
 
   // ---------------------------------------------------------------- repos
@@ -372,12 +397,15 @@ const useStore = create((set, get) => ({
   },
 
   analyzeImpact: async (repo, filePath) => {
+    const revision = accountRevision;
     set({ impactAnalysis: null, impactAnalysisLoading: true, impactAnalysisError: '' });
     try {
       const response = await getRepositoryImpact(repo.repo_name, filePath);
+      if (revision !== accountRevision) return null;
       set({ impactAnalysis: response.data, impactAnalysisLoading: false });
       return response.data;
     } catch (error) {
+      if (revision !== accountRevision) return null;
       set({ impactAnalysisLoading: false, impactAnalysisError: errorMessage(error, 'Impact analysis failed. Check the file path and try again.') });
       return null;
     }
@@ -388,11 +416,14 @@ const useStore = create((set, get) => ({
   loadOverview: async (repoName, { force = false } = {}) => {
     const existing = get().overviews[repoName];
     if (!force && (existing?.data || existing?.loading)) return;
+    const revision = accountRevision;
     set((state) => ({ overviews: { ...state.overviews, [repoName]: { ...(state.overviews[repoName] || {}), loading: true, error: '' } } }));
     try {
       const response = await getRepositoryOverview(repoName);
+      if (revision !== accountRevision) return;
       set((state) => ({ overviews: { ...state.overviews, [repoName]: { data: response.data, loading: false, error: '' } } }));
     } catch (error) {
+      if (revision !== accountRevision) return;
       set((state) => ({ overviews: { ...state.overviews, [repoName]: { data: existing?.data || null, loading: false, error: errorMessage(error, 'Overview unavailable.') } } }));
     }
   },
@@ -401,9 +432,11 @@ const useStore = create((set, get) => ({
     const key = `${repoName}::${path}`;
     const existing = get().files[key];
     if (existing?.data || existing?.loading) return existing;
+    const revision = accountRevision;
     set((state) => ({ files: { ...state.files, [key]: { loading: true, error: '', data: null, at: Date.now() } } }));
     try {
       const response = await getRepositoryFile(repoName, path);
+      if (revision !== accountRevision) return undefined;
       set((state) => {
         const files = { ...state.files, [key]: { loading: false, error: '', data: response.data, at: Date.now() } };
         const keys = Object.keys(files);
@@ -413,6 +446,7 @@ const useStore = create((set, get) => ({
         return { files };
       });
     } catch (error) {
+      if (revision !== accountRevision) return undefined;
       set((state) => ({ files: { ...state.files, [key]: { loading: false, error: errorMessage(error, 'Could not load this file.'), data: null, at: Date.now() } } }));
     }
     return get().files[key];
@@ -1044,12 +1078,15 @@ const useStore = create((set, get) => ({
   },
 
   checkGithub: async () => {
+    const revision = accountRevision;
     try {
       const response = await getGithubStatus();
+      if (revision !== accountRevision) return null;
       const github = { connected: Boolean(response.data?.connected), username: response.data?.github_username || '', updatedAt: response.data?.updated_at || null, checked: true };
       set({ github });
       return github;
     } catch {
+      if (revision !== accountRevision) return null;
       set({ github: { connected: false, username: '', checked: true } });
       return null;
     }

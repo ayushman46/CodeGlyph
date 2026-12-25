@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from api import impact
-from api.auth import get_current_user
+from api.auth import get_current_user, limit_requests
 from api.repository_state import (
     fetch_accessible_repository,
     friendly_conflict,
@@ -19,7 +19,7 @@ from api.repository_state import (
     raise_storage_error,
     remove_repository_access,
 )
-from config import ingest_request_limiter
+from config import ingest_request_limiter, read_request_limiter
 from database import assert_turso_schema, get_turso_store
 from ingest.pipeline import (
     IngestionConflictError,
@@ -29,6 +29,7 @@ from ingest.pipeline import (
     is_safe_repo_label,
     queue_existing_repo,
 )
+from quota import reserve_daily_usage
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -162,7 +163,7 @@ async def repository_coverage(repo_name: str, current_user=Depends(get_current_u
         _database_errors("load the coverage report")(error)
 
 
-@router.get("/repos/{repo_name}/impact")
+@router.get("/repos/{repo_name}/impact", dependencies=[Depends(limit_requests(read_request_limiter))])
 async def repository_impact(
     repo_name: str,
     file_path: str = Query(min_length=1, max_length=500),
@@ -243,7 +244,7 @@ async def repository_impact(
         _database_errors("analyze the change impact")(error)
 
 
-@router.get("/repos/{repo_name}/impact/suggestions")
+@router.get("/repos/{repo_name}/impact/suggestions", dependencies=[Depends(limit_requests(read_request_limiter))])
 async def repository_impact_suggestions(repo_name: str, current_user=Depends(get_current_user)):
     """The most imported indexed files: examples to start an impact check from.
 
@@ -328,6 +329,7 @@ async def reindex_repository(repo_name: str, current_user=Depends(get_current_us
         await ingest_request_limiter.acquire(current_user.id)
         try:
             await enforce_ingestion_capacity(store, current_user.id, existing["github_url"])
+            await reserve_daily_usage(store, current_user.id, "index")
             _repo_id, normalized_name = await queue_existing_repo(store, existing, current_user.id)
         finally:
             await ingest_request_limiter.release(current_user.id)

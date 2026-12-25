@@ -57,6 +57,15 @@ class BillingTests(unittest.TestCase):
         self.assertTrue(verify_signature(order_id, payment_id, signature, secret))
         self.assertFalse(verify_signature(order_id, payment_id, "0" * 64, secret))
 
+    def test_signature_check_returns_false_for_non_ascii_text(self):
+        from api.billing_router import verify_signature
+
+        signature = hmac.new(b"test-secret", b"order_1|pay_1", hashlib.sha256).hexdigest()
+        self.assertTrue(verify_signature("order_1", "pay_1", signature, "test-secret"))
+        for value in ("é", "é" * 64, signature[:-1] + "\u0661"):
+            with self.subTest(value=value):
+                self.assertIs(verify_signature("order_1", "pay_1", value, "test-secret"), False)
+
     def test_payment_payload_requires_bounded_non_empty_fields(self):
         from api.billing_router import VerifyPaymentRequest
 
@@ -130,7 +139,7 @@ class BillingTests(unittest.TestCase):
         asyncio.run(ensure_repository_usage_capacity(store, "user-1", 40_000_000, replacing_repo_id="repo-1"))
 
     def test_create_order_uses_fixed_server_amount_and_authenticated_user(self):
-        from api.billing_router import CreateOrderRequest, create_order
+        from api.billing_router import _RAZORPAY_TIMEOUT, CreateOrderRequest, create_order
 
         store = QuotaStore()
         razorpay_client = MagicMock()
@@ -144,6 +153,8 @@ class BillingTests(unittest.TestCase):
         self.assertEqual(result, {"order_id": "order_test_1", "amount": 30_000, "currency": "INR", "key_id": "rzp_test"})
         args = razorpay_client.order.create.call_args.args[0]
         self.assertEqual(args, {"amount": 30_000, "currency": "INR", "receipt": args["receipt"]})
+        self.assertEqual(razorpay_client.order.create.call_args.kwargs, {"timeout": _RAZORPAY_TIMEOUT})
+        razorpay_client.order.payments.assert_not_called()
         self.assertTrue(any("billing_orders" in sql for sql, _ in store.executed))
 
     def test_create_order_maps_provider_auth_failure_to_401(self):

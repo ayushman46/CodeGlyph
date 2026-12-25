@@ -26,3 +26,52 @@ tree-sitter-ruby==0.23.1
 tree-sitter-php==0.25.1
 tree-sitter-kotlin==1.1.0
 tree-sitter-bash==0.25.1
+
+# Packages the ones above depend on, pinned so that a deploy installs the
+# versions CI tested instead of the newest release of the day. Some only move
+# together: pydantic with pydantic_core, httpx2 with httpcore2, and supabase
+# with postgrest, realtime, storage3, supabase-auth and supabase-functions.
+# When an upgrade adds a new dependency, add it here
+# (tests/test_sec_deploy_pins.py names any that are missing).
+annotated-doc==0.0.4
+annotated-types==0.7.0
+anyio==4.14.1
+certifi==2026.6.17
+cffi==2.1.0
+charset-normalizer==3.4.9
+click==8.4.2
+deprecation==2.1.0
+gitdb==4.0.12
+h11==0.16.0
+h2==4.3.0
+hpack==4.2.0
+httpcore==1.0.9
+httpcore2==2.12.0
+httpx2==2.12.0
+hyperframe==6.1.0
+idna==3.18
+jiter==0.16.0
+multidict==6.7.1
+packaging==26.2
+postgrest==2.31.0
+propcache==0.5.2
+pycparser==3.0
+pydantic==2.13.4
+pydantic_core==2.46.4
+PyJWT==2.13.0
+python-dotenv==1.2.2
+realtime==2.31.0
+requests==2.34.2
+smmap==5.0.3
+sniffio==1.3.1
+starlette==1.3.1
+storage3==2.31.0
+StrEnum==0.4.15
+supabase-auth==2.31.0
+supabase-functions==2.31.0
+truststore==0.10.4
+typing_extensions==4.16.0
+typing-inspection==0.4.2
+urllib3==2.7.0
+websockets==15.0.1
+yarl==1.24.2

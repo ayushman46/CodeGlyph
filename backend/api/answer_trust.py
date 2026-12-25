@@ -716,6 +716,9 @@ def _failure_sentence(error: Exception | None, model: str) -> str:
         return f"the {model} model did not respond in time"
     if reason == "connection":
         return "the server could not connect to NVIDIA"
+    if reason == "rate_limited" and status is None:
+        # The server's own limit (LocalRateLimitError): NVIDIA was not called.
+        return "this server has reached its limit of model requests per minute, so try again in a minute"
     if reason == "rate_limited":
         return "NVIDIA is limiting how many requests this server can make right now (HTTP 429)"
     if reason == "unavailable":

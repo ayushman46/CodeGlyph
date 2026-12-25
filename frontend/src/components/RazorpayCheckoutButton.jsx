@@ -131,6 +131,14 @@ const RazorpayCheckoutButton = ({
     update('loading');
     try {
       const { data: order } = await createTeamOrder();
+      // The server found an earlier payment that this browser never confirmed
+      // and activated Team from it, so there is nothing left to pay.
+      if (order?.already_paid) {
+        busyRef.current = false;
+        update('success', 'Your earlier payment was found, so nothing new was charged. Team is active: 800 MB for 30 days.');
+        await onSuccess?.();
+        return;
+      }
       // Prefer the server-provided public key. This prevents a stale/missing
       // Vite build variable from making an otherwise configured checkout look
       // inert. The key is intentionally public; the secret never leaves the

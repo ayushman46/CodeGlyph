@@ -4,13 +4,16 @@
 resolves the authentication dependency, so anonymous callers could each make
 the 512 MB instance hold several copies of 21 MB. The body-size middleware
 now verifies the bearer token before reading a body above the default cap and
-limits how many such bodies are in flight. Supabase is always mocked.
+limits how many such bodies are in flight, one per account, each with a
+deadline to arrive (r2-diff-backend-http-1). Supabase is always mocked.
 """
 
 import asyncio
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+
+from fastapi import FastAPI, Request
 
 import api.auth as auth
 import main
@@ -20,6 +23,7 @@ from database import DatabaseConfigurationError
 
 PATH = "/api/github/push-pr"
 LARGE = main.DEFAULT_MAX_BODY_BYTES + 1
+USERS = {"good-token": "user-1", "second-token": "user-2", "third-token": "user-3"}
 
 
 def scope_for(*, length=None, token=None, path=PATH):
@@ -41,6 +45,8 @@ class Exchange:
 
     async def receive(self):
         self.reads += 1
+        if not self.messages:
+            await asyncio.Event().wait()  # an open socket that sends nothing more
         return self.messages.pop(0)
 
     async def send(self, message):
@@ -65,13 +71,15 @@ class LargeBodyGateTests(unittest.TestCase):
             self.addCleanup(target.stop)
         self.assertNotIn(get_current_user, main.app.dependency_overrides)
         self.assertEqual(main._large_bodies_in_flight, 0)
+        self.assertEqual(main._large_body_user_ids, set())
         self.addCleanup(setattr, main, "_large_bodies_in_flight", 0)
+        self.addCleanup(main._large_body_user_ids.clear)
 
     @staticmethod
     def get_user(token):
-        if token != "good-token":
+        if token not in USERS:
             raise RuntimeError("bad jwt")
-        return SimpleNamespace(user=SimpleNamespace(id="user-1"))
+        return SimpleNamespace(user=SimpleNamespace(id=USERS[token]))
 
     def run_one(self, scope, exchange=None, downstream=None):
         exchange = exchange or Exchange()
@@ -150,9 +158,10 @@ class LargeBodyGateTests(unittest.TestCase):
 
             middleware = main.BodySizeLimitMiddleware(downstream)
             held = [Exchange() for _ in range(main.MAX_CONCURRENT_LARGE_BODIES)]
+            # One slot per account, so different users hold them.
             tasks = [
-                asyncio.create_task(middleware(scope_for(length=LARGE, token="good-token"), ex.receive, ex.send))
-                for ex in held
+                asyncio.create_task(middleware(scope_for(length=LARGE, token=token), ex.receive, ex.send))
+                for ex, token in zip(held, ["good-token", "second-token"], strict=True)
             ]
             for _ in range(200):
                 if len(entered) == len(held):
@@ -162,7 +171,7 @@ class LargeBodyGateTests(unittest.TestCase):
             self.assertEqual(main._large_bodies_in_flight, main.MAX_CONCURRENT_LARGE_BODIES)
 
             extra = Exchange()
-            await middleware(scope_for(length=LARGE, token="good-token"), extra.receive, extra.send)
+            await middleware(scope_for(length=LARGE, token="third-token"), extra.receive, extra.send)
             self.assertEqual(extra.status, 503)
             self.assertEqual(extra.header(b"retry-after"), b"5")
             self.assertEqual(extra.reads, 0)
@@ -229,6 +238,138 @@ class LargeBodyGateTests(unittest.TestCase):
         downstream.assert_not_awaited()
         # A refused request must not release a slot it never held.
         self.assertEqual(main._large_bodies_in_flight, main.MAX_CONCURRENT_LARGE_BODIES)
+
+    def assert_no_slot_held(self):
+        self.assertEqual(main._large_bodies_in_flight, 0)
+        self.assertEqual(main._large_body_user_ids, set())
+
+    def test_one_account_cannot_hold_both_slots(self):
+        async def scenario():
+            async def downstream(scope, receive, send):
+                await receive()
+
+            middleware = main.BodySizeLimitMiddleware(downstream)
+            stalled = Exchange()
+            stalled.messages = []
+            task = asyncio.create_task(
+                middleware(scope_for(length=LARGE, token="good-token"), stalled.receive, stalled.send)
+            )
+            for _ in range(200):
+                if stalled.reads:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(stalled.reads, 1)
+
+            # Refused for the same account, declared or chunked.
+            second = Exchange()
+            await middleware(scope_for(length=LARGE, token="good-token"), second.receive, second.send)
+            self.assertEqual(second.status, 503)
+            self.assertEqual(second.header(b"retry-after"), b"5")
+            self.assertEqual(second.header(b"connection"), b"close")
+            self.assertIn(b"your account", second.sent[1]["body"])
+            self.assertEqual(second.reads, 0)
+            chunked = Exchange(self.chunks(3))
+            await middleware(scope_for(token="good-token"), chunked.receive, chunked.send)
+            self.assertEqual(chunked.status, 503)
+            self.assertEqual(chunked.reads, 2)
+            # The refusals released nothing they did not hold.
+            self.assertEqual(main._large_bodies_in_flight, 1)
+            self.assertEqual(main._large_body_user_ids, {"user-1"})
+
+            other = Exchange()
+            await middleware(scope_for(length=LARGE, token="second-token"), other.receive, other.send)
+            self.assertEqual(other.sent, [])
+            self.assertEqual(other.reads, 1)
+
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.assert_no_slot_held()
+
+        asyncio.run(scenario())
+
+    def test_a_stalled_declared_body_gets_408_and_frees_its_slot(self):
+        # Through a real FastAPI route: its body parsing must not turn the
+        # timeout into a 400.
+        probe = FastAPI()
+        handled = []
+
+        @probe.post(PATH)
+        async def push(payload: dict):
+            handled.append(payload)
+
+        for sent in ([], [{"type": "http.request", "body": b"{", "more_body": True}]):
+            exchange = Exchange()
+            exchange.messages = list(sent)
+            scope = scope_for(length=LARGE, token="good-token")
+            scope["headers"].append((b"content-type", b"application/json"))
+            scope.update(query_string=b"", root_path="", scheme="http", http_version="1.1")
+            with patch.object(main, "LARGE_BODY_READ_SECONDS", 0.05):
+                self.run_one(scope, exchange=exchange, downstream=probe)
+            self.assertEqual(exchange.status, 408)
+            self.assertEqual(exchange.header(b"connection"), b"close")
+            self.assert_no_slot_held()
+        self.assertEqual(handled, [])
+
+    def test_a_stalled_chunked_body_gets_408_and_frees_its_slot(self):
+        exchange = Exchange(self.chunks(5)[:2])
+        with patch.object(main, "LARGE_BODY_READ_SECONDS", 0.05):
+            _, downstream = self.run_one(scope_for(token="good-token"), exchange=exchange)
+        self.assertEqual(exchange.status, 408)
+        self.assertEqual(exchange.header(b"connection"), b"close")
+        downstream.assert_not_awaited()
+        self.assert_no_slot_held()
+
+    def test_a_trickled_body_does_not_extend_its_deadline(self):
+        exchange = Exchange()
+
+        async def trickle():
+            exchange.reads += 1
+            await asyncio.sleep(0.02)
+            return {"type": "http.request", "body": b"x", "more_body": True}
+
+        async def downstream(scope, receive, send):
+            while (await receive()).get("more_body"):
+                pass
+
+        async def scenario():
+            with self.assertRaises(main.HTTPException) as caught:
+                await asyncio.wait_for(
+                    main.BodySizeLimitMiddleware(downstream)(
+                        scope_for(length=LARGE, token="good-token"), trickle, exchange.send
+                    ),
+                    5,
+                )
+            self.assertEqual(caught.exception.status_code, 408)
+
+        with patch.object(main, "LARGE_BODY_READ_SECONDS", 0.1):
+            asyncio.run(scenario())
+        self.assertGreater(exchange.reads, 1)
+        self.assert_no_slot_held()
+
+    def test_slow_work_after_a_complete_body_is_not_timed_out(self):
+        for scope, messages in (
+            (scope_for(length=LARGE, token="good-token"), None),
+            (scope_for(token="good-token"), self.chunks(3)),
+        ):
+            seen = []
+
+            async def downstream(scope, receive, send):
+                request = Request(scope, receive)
+                await request.body()
+                await asyncio.sleep(0.2)
+                # The slot bounds memory, so it is held through the handler.
+                seen.append(main._large_bodies_in_flight)
+                # Listening for a disconnect past the deadline just waits.
+                waiting = asyncio.ensure_future(receive())
+                done, _ = await asyncio.wait({waiting}, timeout=0.05)
+                seen.append(bool(done))
+                waiting.cancel()
+
+            with patch.object(main, "LARGE_BODY_READ_SECONDS", 0.1):
+                exchange, _ = self.run_one(scope, exchange=Exchange(messages), downstream=downstream)
+            self.assertEqual(seen, [1, False])
+            self.assertEqual(exchange.sent, [])
+            self.assert_no_slot_held()
 
     def test_an_installed_auth_override_stays_the_authority(self):
         # Tests and the local dev server replace authentication; the route

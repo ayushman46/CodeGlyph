@@ -21,7 +21,9 @@ import os
 import posixpath
 import re
 import shutil
+import signal
 import stat
+import subprocess
 import tarfile
 import tempfile
 import time
@@ -37,18 +39,12 @@ from urllib.parse import quote, unquote, urlsplit
 from config import settings
 
 try:
-    from git import GitCommandError, GitCommandNotFound, Repo
+    from git import Repo
 except ImportError:
     # GitPython refuses to import when no git executable is installed. The
     # archive download needs no git, so a missing binary must only disable the
     # clone fallback; it must not make the whole ingestion package unimportable.
     Repo = None
-
-    class GitCommandError(Exception):  # type: ignore[no-redef]
-        """Placeholder so ``except`` clauses stay valid without GitPython."""
-
-    class GitCommandNotFound(Exception):  # type: ignore[no-redef]
-        """Placeholder so ``except`` clauses stay valid without GitPython."""
 
 logger = logging.getLogger(__name__)
 
@@ -295,6 +291,12 @@ BUDGET_SAMPLE_LIMIT = 200
 
 ARCHIVE_USER_AGENT = "codebase-intel"
 ARCHIVE_SOCKET_TIMEOUT_SECONDS = 120
+# An archive that dropped after this many (compressed) bytes is known to be
+# large, so it is not started again through git.
+GIT_FALLBACK_MAX_ARCHIVE_BYTES = 100_000_000
+CLONE_POLL_SECONDS = 0.5
+# Measuring a clone walks its .git directory, so it runs less often.
+CLONE_SIZE_CHECK_SECONDS = 5.0
 COPY_BLOCK_BYTES = 1024 * 1024
 _UNREAD_SIZE_BLOCK_BYTES = 1024 * 1024
 _SAFE_COMMIT_SHA = re.compile(r"[0-9A-Fa-f]{6,64}")
@@ -309,6 +311,10 @@ _DOWNLOAD_TIMEOUT_MESSAGE = "Repository download took too long. Try again later.
 _DOWNLOAD_UNREACHABLE_MESSAGE = "Could not download the repository archive from GitHub."
 _DOWNLOAD_INTERRUPTED_MESSAGE = "The repository archive download was interrupted."
 _ARCHIVE_UNREADABLE_MESSAGE = "The repository archive could not be read."
+_CLONE_TIMEOUT_MESSAGE = "Repository clone took too long. Try again later."
+_CLONE_FAILED_MESSAGE = (
+    "Repository clone failed. Verify that it is public, accessible, and a valid GitHub repository."
+)
 _GIT_UNAVAILABLE_MESSAGE = "Git is not available on this server, so the repository could not be cloned."
 
 
@@ -323,9 +329,10 @@ class RepositoryCloneError(RuntimeError):
     private" answer from transient failures, so callers only retry (or fall
     back to git) when another attempt could succeed. ``retry_with_git`` marks
     the failures where GitHub's archive service could not be reached or
-    dropped the connection. Only those may fall back to a git clone: the
-    clone applies none of the archive path's size limits, so an archive that
-    was rejected, unreadable or too slow must never be retried through it.
+    dropped the connection early. Only those may fall back to a git clone:
+    the clone applies none of the archive path's per-file limits, so an
+    archive that was rejected, unreadable, too slow, or already known to be
+    large must never be retried through it.
     """
 
     def __init__(self, message: str, *, not_found: bool = False, retry_with_git: bool = False):
@@ -1080,8 +1087,11 @@ class _ArchiveStreamReader:
             # Socket timeouts, resets, and truncated chunked bodies
             # (IncompleteRead) are translated here, at the network boundary,
             # so a local disk error during extraction (such as ENOSPC) is
-            # never mistaken for a transient download failure.
-            raise RepositoryCloneError(_DOWNLOAD_INTERRUPTED_MESSAGE, retry_with_git=True) from error
+            # never mistaken for a transient download failure. A stalled read
+            # means "too slow", which must not be retried through git.
+            raise RepositoryCloneError(
+                _DOWNLOAD_INTERRUPTED_MESSAGE, retry_with_git=not isinstance(error, TimeoutError),
+            ) from error
         self.bytes_read += len(data)
         if self.bytes_read > self._max_bytes:
             raise RepositoryValidationError(_DOWNLOAD_LIMIT_MESSAGE)
@@ -1372,15 +1382,19 @@ def _download_and_extract(request: urllib.request.Request, destination: str, dea
         ) from None
     except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as error:
         raise RepositoryCloneError(_DOWNLOAD_UNREACHABLE_MESSAGE, retry_with_git=True) from error
+    reader = _ArchiveStreamReader(response, settings.archive_max_download_bytes, deadline, should_stop)
     try:
         with response:
-            reader = _ArchiveStreamReader(response, settings.archive_max_download_bytes, deadline, should_stop)
             with _open_archive_stream(reader) as archive:
                 snapshot = _extract_archive(archive, destination)
                 _require_complete_stream(archive)
             snapshot.downloaded_bytes = reader.bytes_read
             return snapshot
-    except (RepositoryValidationError, RepositoryCloneError, SourceFetchCancelled):
+    except RepositoryCloneError as error:
+        if reader.bytes_read > GIT_FALLBACK_MAX_ARCHIVE_BYTES:
+            error.retry_with_git = False
+        raise
+    except (RepositoryValidationError, SourceFetchCancelled):
         raise
     except (tarfile.TarError, zlib.error, EOFError, ValueError) as error:
         # ValueError here is a malformed header; RepositoryValidationError
@@ -1439,15 +1453,17 @@ def acquire_repository_source(github_url: str, should_stop=None) -> RepositorySn
 
     A 404 is definitive (missing or private) and validation errors (such as
     the download limit) would fail the same way through git, so neither
-    falls back. Nor does an archive that could not be read or outlasted the
-    download deadline: the clone enforces none of the archive size limits,
-    so only errors marked ``retry_with_git`` (GitHub unreachable, connection
-    dropped, HTTP 5xx) reach it. Without GitPython (no git executable) there
+    falls back. Nor does an archive that could not be read, stalled, outlasted
+    the download deadline or dropped after a large part had arrived: the clone
+    enforces none of the per-file limits, so only errors marked
+    ``retry_with_git`` (GitHub unreachable, connection dropped early, HTTP
+    5xx) reach it. Without GitPython (no git executable) there
     is nothing to fall back to, and the archive error is the clearest
     explanation.
     ``github_url`` may name a branch or commit (``/tree/<ref>``,
     ``/commit/<sha>``); that ref is fetched instead of the default branch.
-    ``should_stop`` is polled while downloading so a stopped job ends fast.
+    ``should_stop`` is polled while downloading or cloning so a stopped job
+    ends fast.
     """
     ref = parse_github_ref(github_url)
     canonical_url = normalize_github_url(github_url)
@@ -1471,11 +1487,15 @@ def acquire_repository_source(github_url: str, should_stop=None) -> RepositorySn
     for branch in branches:
         if last_error is not None and time.monotonic() >= retry_deadline:
             break
-        # The clone itself cannot be interrupted, so honour a stop before it.
+        # Honour a stop before starting git; the clone also polls it.
         if should_stop is not None and should_stop():
             raise SourceFetchCancelled("Indexing was stopped while the repository was downloading.")
         try:
-            local_path = clone_repo_shallow(canonical_url, **({"branch": branch} if branch else {}))
+            local_path = clone_repo_shallow(
+                canonical_url,
+                **({"branch": branch} if branch else {}),
+                **({"should_stop": should_stop} if should_stop is not None else {}),
+            )
             break
         except RepositoryCloneError as error:
             last_error = error
@@ -1488,37 +1508,100 @@ def acquire_repository_source(github_url: str, should_stop=None) -> RepositorySn
     return RepositorySnapshot(path=local_path, commit_sha=commit_sha, source="git", ref=branch)
 
 
-def clone_repo_shallow(github_url: str, branch: str | None = None) -> str:
-    """Clone to a unique temporary directory to avoid concurrent-ingestion collisions."""
+def _clone_download_bytes(local_path: str) -> int:
+    """Size of a clone's ``.git`` directory (0 when there is none).
+
+    Its objects are compressed, so this is comparable to the archive's
+    download limit in a way the checked-out files are not.
+    """
+    total = 0
+    for directory, _, file_names in os.walk(os.path.join(local_path, ".git")):
+        for file_name in file_names:
+            try:
+                total += os.lstat(os.path.join(directory, file_name)).st_size
+            except OSError:
+                continue  # git renames and removes temporary packs as it works
+    return total
+
+
+def _require_clone_within_limit(local_path: str) -> None:
+    if _clone_download_bytes(local_path) > settings.archive_max_download_bytes:
+        raise RepositoryValidationError(_DOWNLOAD_LIMIT_MESSAGE)
+
+
+def _wait_for_clone(process: subprocess.Popen, local_path: str, should_stop=None) -> int:
+    """Wait for git, enforcing the time limit, the size limit and a stop."""
+    deadline = time.monotonic() + settings.clone_timeout_seconds
+    next_size_check = time.monotonic() + CLONE_SIZE_CHECK_SECONDS
+    while True:
+        try:
+            return process.wait(timeout=CLONE_POLL_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+        if should_stop is not None and should_stop():
+            raise SourceFetchCancelled("Indexing was stopped while the repository was downloading.")
+        now = time.monotonic()
+        if now >= deadline:
+            raise RepositoryCloneError(_CLONE_TIMEOUT_MESSAGE)
+        if now >= next_size_check:
+            _require_clone_within_limit(local_path)
+            next_size_check = time.monotonic() + CLONE_SIZE_CHECK_SECONDS
+
+
+def _kill_clone(process: subprocess.Popen) -> None:
+    """Kill git together with the helper processes it started."""
+    if process.poll() is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        # git exited since the check; macOS reports a group that holds only an
+        # unreaped process as "not permitted".
+        pass
+    process.wait()
+
+
+def clone_repo_shallow(github_url: str, branch: str | None = None, should_stop=None) -> str:
+    """Clone to a unique temporary directory to avoid concurrent-ingestion collisions.
+
+    git is run directly because GitPython ignores ``kill_after_timeout`` for
+    clones: one stalled clone would block the only ingestion worker forever.
+    """
     canonical_url = normalize_github_url(github_url)
     if Repo is None:
         raise RepositoryCloneError(_GIT_UNAVAILABLE_MESSAGE)
     REPOS_DIR.mkdir(parents=True, exist_ok=True)
     local_path = tempfile.mkdtemp(prefix="repo-", dir=REPOS_DIR)
+    # The blob filter avoids downloading historical blobs before checkout.
+    command = ["git", "clone", "--depth=1", "--filter=blob:none"]
+    if branch:
+        command.append(f"--branch={branch}")
+    command += ["--", canonical_url, local_path]
     try:
-        Repo.clone_from(
-            canonical_url,
-            local_path,
-            depth=1,
-            **({"branch": branch} if branch else {}),
-            # Avoid downloading historical blobs before checkout. This reduces
-            # the blast radius of very large public repositories; the worker's
-            # post-clone limits remain a second line of defence.
-            multi_options=["--filter=blob:none"],
-            kill_after_timeout=settings.clone_timeout_seconds,
-        )
+        try:
+            process = subprocess.Popen(
+                command,
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                # Its own process group, so a kill also reaches git's helpers.
+                start_new_session=True,
+            )
+        except (FileNotFoundError, PermissionError) as error:
+            # GitPython can import (GIT_PYTHON_REFRESH=quiet) yet find no git at
+            # run time; report that plainly instead of an unexplained crash.
+            raise RepositoryCloneError(_GIT_UNAVAILABLE_MESSAGE) from error
+        try:
+            exit_code = _wait_for_clone(process, local_path, should_stop)
+        finally:
+            _kill_clone(process)
+        if exit_code != 0:
+            logger.warning("git clone exited with status %s.", exit_code)
+            raise RepositoryCloneError(_CLONE_FAILED_MESSAGE)
+        _require_clone_within_limit(local_path)
         return local_path
-    except GitCommandNotFound as error:
-        # GitPython can import (GIT_PYTHON_REFRESH=quiet) yet find no git at
-        # run time; report that plainly instead of an unexplained crash.
-        shutil.rmtree(local_path, ignore_errors=True)
-        raise RepositoryCloneError(_GIT_UNAVAILABLE_MESSAGE) from error
-    except GitCommandError as error:
-        shutil.rmtree(local_path, ignore_errors=True)
-        raise RepositoryCloneError(
-            "Repository clone failed. Verify that it is public, accessible, and a valid GitHub repository."
-        ) from error
-    except Exception:
+    except BaseException:
         shutil.rmtree(local_path, ignore_errors=True)
         raise
 

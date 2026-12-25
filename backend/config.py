@@ -1,8 +1,15 @@
 import asyncio
+import base64
+import hashlib
+import hmac
+import logging
+import math
 import time
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
 
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 
@@ -209,6 +216,9 @@ class Settings(BaseSettings):
     render_external_url: str = ""
     github_oauth_state_ttl_seconds: int = 600
     github_token_encryption_key: str = ""
+    # Comma-separated retired values of the key above. They only decrypt rows
+    # written before a rotation; new rows always use the current key.
+    github_token_encryption_key_previous: str = ""
     # Signs short-lived, file-scoped tickets issued only by the editing query
     # flow. A ticket is required before the GitHub file and PR endpoints act.
     editing_ticket_secret: str = ""
@@ -221,6 +231,25 @@ class Settings(BaseSettings):
     ingest_requests_per_minute: int = 6
     query_requests_per_minute: int = 12
     max_concurrent_queries_per_user: int = 2
+    # Daily allowance per account (UTC day), kept in Turso so restarts do not
+    # reset it. A question or a continued answer counts as 1; an Edit & PR
+    # request makes several model calls and counts as ``edit_question_cost``.
+    # 500 is a question every two minutes for more than 16 hours. 0 = no limit.
+    free_daily_questions: int = 500
+    team_daily_questions: int = 2_000
+    edit_question_cost: int = 5
+    # Adding or re-indexing a repository, per account and UTC day. 0 = no limit.
+    free_daily_index_runs: int = 50
+    team_daily_index_runs: int = 200
+    # Code search, symbol search, overview and change impact, together, per
+    # account. Search runs while the user types, and a superseded search keeps
+    # running on the server, so both values leave room for that. The account
+    # meter has its own allowance of the same size.
+    read_requests_per_minute: int = 90
+    max_concurrent_reads_per_user: int = 8
+    # Saved Edit & PR proposals kept per account (up to 3 MB each); older ones
+    # are removed when a new one is saved. 0 keeps all of them.
+    max_stored_proposals_per_user: int = 100
     clone_timeout_seconds: int = 180
     # Retain enough diverse evidence for accurate multi-file answers without
     # turning each question into an excessively large hosted-model request.
@@ -304,14 +333,73 @@ def should_run_local_ingestion_worker() -> bool:
 
 
 def get_editing_ticket_secret() -> str:
-    """Return the dedicated ticket key, with GitHub's server key as fallback.
+    """Return the dedicated ticket key, or one derived from GitHub's server key.
 
     Existing deployments already set GITHUB_TOKEN_ENCRYPTION_KEY for the PR
-    integration. Reusing it only for HMAC signing keeps the new editing mode
-    functional during a rolling deploy; EDITING_TICKET_SECRET can be set to a
-    separate value when operators want independent key rotation.
+    integration, so editing keeps working without EDITING_TICKET_SECRET. The
+    fallback signs with a derived key, never the encryption key itself. That
+    separates the two uses but adds no strength: a guessable encryption key
+    stays guessable, so a separate random EDITING_TICKET_SECRET is better.
     """
-    return settings.editing_ticket_secret.strip() or settings.github_token_encryption_key.strip()
+    dedicated = settings.editing_ticket_secret.strip()
+    if dedicated:
+        return dedicated
+    base = settings.github_token_encryption_key.strip()
+    # Deriving from an empty or short value would turn "not configured" into a
+    # key anyone could compute; the ticket code refuses it as it is.
+    if len(base) < 16:
+        return base
+    return hmac.new(base.encode("utf-8"), b"codeglyph/editing-ticket/v1", hashlib.sha256).hexdigest()
+
+
+def get_previous_token_encryption_keys() -> list[str]:
+    """Retired GITHUB_TOKEN_ENCRYPTION_KEY values, still accepted for decryption."""
+    value = settings.github_token_encryption_key_previous.strip()
+    keys = [key.strip() for key in value.split(",") if key.strip()]
+    # A key entered as ordinary random text may itself contain a comma, so the
+    # whole value is tried as one key too.
+    return [*keys, value] if len(keys) > 1 else keys
+
+
+def _is_one_repeated_character(key: str) -> bool:
+    """True for "aaaa..." and for a Fernet key whose bytes are all the same."""
+    if len(set(key)) == 1:
+        return True
+    try:
+        decoded = base64.urlsafe_b64decode(key.encode("ascii"))
+    except ValueError:
+        return False
+    return len(decoded) == 32 and len(set(decoded)) == 1
+
+
+def validate_secret_configuration() -> None:
+    """Log unusable or trivially weak secrets at startup.
+
+    Only logs: GitHub is optional, so a bad value must not stop the service.
+    Messages name the variable and never contain its value.
+    """
+    from github.token_crypto import TokenCryptoError, assert_token_key_usable
+
+    if settings.github_client_id.strip():
+        key = settings.github_token_encryption_key.strip()
+        try:
+            assert_token_key_usable(key)
+        except TokenCryptoError:
+            logger.error(
+                "GITHUB_TOKEN_ENCRYPTION_KEY is missing or too short: connecting GitHub will fail. "
+                "Set a Fernet key or a random secret of at least 32 characters."
+            )
+        else:
+            if _is_one_repeated_character(key):
+                logger.warning("GITHUB_TOKEN_ENCRYPTION_KEY is one repeated character. Replace it with a random value.")
+        for previous in get_previous_token_encryption_keys():
+            try:
+                assert_token_key_usable(previous)
+            except TokenCryptoError:
+                logger.warning("GITHUB_TOKEN_ENCRYPTION_KEY_PREVIOUS contains an unusable key, which is ignored.")
+    ticket_secret = settings.editing_ticket_secret.strip()
+    if ticket_secret and len(ticket_secret) < 32:
+        logger.warning("EDITING_TICKET_SECRET is shorter than 32 characters. Use a longer random value.")
 
 
 # Model IDs NVIDIA no longer serves to this account (listed by /models, but
@@ -372,33 +460,54 @@ def get_alternate_chat_model(profile: str) -> str:
     return other if other and other != primary else ""
 
 
+class RateLimiterBusy(RuntimeError):
+    """No slot can free up within the caller's maximum wait."""
+
+
 class RateLimiter:
-    def __init__(self, calls_per_minute: int):
+    def __init__(self, calls_per_minute: int, max_wait_seconds: float):
         self.calls_per_minute = calls_per_minute
+        self.max_wait_seconds = max_wait_seconds
         self.calls: list[float] = []
         self._lock = asyncio.Lock()
 
-    async def acquire(self):
-        """Acquire without holding the lock while waiting for a slot."""
+    async def acquire(self, max_wait_seconds: float | None = None):
+        """Take a slot, waiting at most ``max_wait_seconds`` for one.
+
+        The argument can only shorten the limiter's own maximum wait. Raises
+        ``RateLimiterBusy`` as soon as no slot can free up in time, instead of
+        waiting first. The lock is not held while waiting.
+        """
+        max_wait = self.max_wait_seconds
+        if max_wait_seconds is not None:
+            max_wait = min(max_wait, max(0.0, max_wait_seconds))
+        give_up_at = time.monotonic() + max_wait
         while True:
             async with self._lock:
-                now = time.time()
+                now = time.monotonic()
                 self.calls = [call for call in self.calls if now - call < 60]
                 if len(self.calls) < self.calls_per_minute:
                     self.calls.append(now)
                     return
                 sleep_time = max(0.1, 60 - (now - self.calls[0]))
+            if now + sleep_time > give_up_at:
+                raise RateLimiterBusy("The request limit is used up for now.")
             await asyncio.sleep(sleep_time)
 
 
-nvidia_rate_limiter = RateLimiter(calls_per_minute=settings.nvidia_calls_per_minute)
+# The slots are shared by everyone on this server. A question that cannot get
+# one soon fails with a clear message instead of waiting up to a minute or more
+# while it holds one of its user's concurrent requests.
+NVIDIA_SLOT_MAX_WAIT_SECONDS = 20.0
+nvidia_rate_limiter = RateLimiter(settings.nvidia_calls_per_minute, max_wait_seconds=NVIDIA_SLOT_MAX_WAIT_SECONDS)
 
 
 class UserRequestLimiter:
     """Small process-local fairness guard for authenticated API work.
 
-    Durable per-account quotas still live in Supabase. This limiter protects a
-    single web process from bursts before expensive provider work begins.
+    It protects a single web process from bursts before expensive work begins,
+    and starts empty after a restart. The durable per-account daily allowance
+    is ``quota.reserve_daily_usage``, counted in Turso.
     """
 
     def __init__(self, requests_per_minute: int, max_concurrent: int = 1):
@@ -420,6 +529,13 @@ class UserRequestLimiter:
             self._requests[user_id] = requests
             self._active[user_id] = self._active.get(user_id, 0) + 1
 
+    def retry_after_seconds(self, user_id: str) -> int:
+        """Whole seconds until this user's oldest counted request leaves the window (at least 1)."""
+        requests = self._requests.get(user_id)
+        if not requests or len(requests) < self.requests_per_minute:
+            return 1
+        return max(1, min(60, math.ceil(60 - (time.monotonic() - requests[-self.requests_per_minute]))))
+
     async def release(self, user_id: str) -> None:
         async with self._lock:
             active = max(0, self._active.get(user_id, 0) - 1)
@@ -434,3 +550,17 @@ query_request_limiter = UserRequestLimiter(
     settings.query_requests_per_minute,
     settings.max_concurrent_queries_per_user,
 )
+read_request_limiter = UserRequestLimiter(
+    settings.read_requests_per_minute,
+    settings.max_concurrent_reads_per_user,
+)
+# Separate from the one above, so searching never blocks the account meter.
+account_usage_request_limiter = UserRequestLimiter(
+    settings.read_requests_per_minute,
+    settings.max_concurrent_reads_per_user,
+)
+# Creating invite and shared-answer links, together, per person and minute.
+# Above the 20 active invites a repository may have, so a fresh set can be
+# made in one go. Only the rate matters here, so concurrency never refuses.
+SHARE_LINKS_PER_MINUTE = 30
+share_request_limiter = UserRequestLimiter(SHARE_LINKS_PER_MINUTE, max_concurrent=SHARE_LINKS_PER_MINUTE)

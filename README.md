@@ -70,6 +70,22 @@ Remote Turso is accessed through an asynchronous Hrana-over-HTTP client (`httpx`
 | `FREE_CODEBASE_BYTES` / `TEAM_CODEBASE_BYTES` | 200 MB / 800 MB | Indexed-source quota per plan |
 | `NVIDIA_CALLS_PER_MINUTE` | 40 | Set to your NVIDIA key's limit |
 
+### Limits per account
+
+These keep one account from using up the shared model key and database. A refused request gets `429` with a `Retry-After` header and a message saying when to try again.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `QUERY_REQUESTS_PER_MINUTE` / `MAX_CONCURRENT_QUERIES_PER_USER` | 12 / 2 | Questions and edits per minute, and at once |
+| `FREE_DAILY_QUESTIONS` / `TEAM_DAILY_QUESTIONS` | 500 / 2,000 | Questions per UTC day and plan (`0` = no limit) |
+| `EDIT_QUESTION_COST` | 5 | How many questions one Edit & PR request counts as |
+| `INGEST_REQUESTS_PER_MINUTE` | 6 | Repositories added or re-indexed per minute |
+| `FREE_DAILY_INDEX_RUNS` / `TEAM_DAILY_INDEX_RUNS` | 50 / 200 | Repositories added or re-indexed per UTC day and plan (`0` = no limit) |
+| `READ_REQUESTS_PER_MINUTE` / `MAX_CONCURRENT_READS_PER_USER` | 90 / 8 | Code search, symbol search, overview and change impact together, per minute and at once. The account usage meter has a separate allowance of the same size |
+| `MAX_STORED_PROPOSALS_PER_USER` | 100 | Saved Edit & PR proposals kept per account; the oldest are removed when a new one is saved (`0` = keep all). Proposals saved before `turso/09_usage_limits.sql` was applied are never removed |
+
+The daily counts are stored in Turso, so a restart does not reset them. They need `turso/09_usage_limits.sql`; without it the backend logs a warning and applies no daily limit. The per-minute limits are kept in memory by each server process.
+
 ## Answers and citations
 
 Each question is classified (explicit file, component, location, API, impact, overview, issue) and retrieved with a bounded evidence set: keyword (FTS5 with prefix matching and 4× weight on path matches), file-level semantic search followed by an exact chunk rerank, a semantic rerank of keyword candidates, path-hint targets, and the import graph for impact questions. Results are fused with reciprocal-rank fusion, kept file-diverse, and passed to the model with real line numbers and a compact repository map so it can name exact folders. A named file's sections are ranked by the identifiers and words of the question (declarations first) instead of being read from the top; dotted names such as `Client.get` resolve to the method under that class; a call site in the evidence brings in the definition it calls when the name matches the question; test questions pair source with tests by file name (`lib/response.js` with `test/res.redirect.js`, `foo.py` with `tests/test_foo.py`), and a whole family such as `test/res.*.js` is listed by name; "what imports this file?" adds the importing lines; and "not tests or docs" removes that evidence. "What does this file load / re-export / call?" follows the file's own imports one hop (`retrieval/provenance.py`): each import is resolved through the stored graph (an outdated graph is rebuilt from the index first, with a bounded wait) to the declaration it loads (a default export, a named member, a `__all__` name or a module attribute such as `sessions.Session`), shown as an `imported_definition` source; bare imports are matched against the declared dependencies of `package.json`, `pyproject.toml`, `requirements*.txt`, `setup.cfg` and `setup.py`, and their manifest lines are shown as `external_package` sources. A generated import map (never cited) tells the model, line by line, which imports are repository files, external packages (with version and manifest line) or built-ins. A requested path the index does not have that names a declared package, and a "where does routing live?" question whose concept is a package's job, get that package's import lines and manifest line; the reference check labels such paths `external_dependency`. Named identifiers that no retrieved section contains are listed in the evidence plan as `unretrieved_identifiers`. Short follow-up questions inherit terms and cited files from the previous turn. Citations the answer actually uses are ranked first. When the model is unavailable the retrieved evidence is returned instead of a guess.
@@ -91,8 +107,8 @@ Workflows: general, new-engineer onboarding, architecture, security review, open
 
 ### 1. Turso, Supabase, NVIDIA
 
-- Create a Turso database and token (`turso db create`, `turso db tokens create`). The schema is created automatically on first start; you can also apply `turso/00_init.sql` … `turso/07_conversations.sql` manually.
-- In Supabase, enable the Google provider and add your frontend origins (Vercel and/or Render URL, and `http://localhost:5173`) to the redirect allow list.
+- Create a Turso database and token (`turso db create`, `turso db tokens create`). The schema is created automatically on first start; you can also apply `turso/00_init.sql` … `turso/09_usage_limits.sql` manually.
+- In Supabase, enable the Google provider and add your frontend origins (Vercel and/or Render URL, and `http://localhost:5173`) to the redirect allow list. List every origin people sign in from exactly: sign-in uses PKCE, so it only completes on the origin where it started, and Supabase sends an unlisted origin to the Site URL instead.
 - Create an NVIDIA API key with access to the configured Nemotron models.
 
 ### 2. Backend on Render
@@ -102,9 +118,12 @@ Create a service from `render.yaml` (Blueprint) and fill in the secrets marked `
 - `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `NVIDIA_API_KEY`, `SUPABASE_URL`, `SUPABASE_KEY`.
 - `CORS_ORIGINS`: the frontend origin(s), e.g. `https://your-app.vercel.app,https://your-service.onrender.com`. CORS exposes the `X-Error-Code` and `Retry-After` response headers to the SPA.
 - `GITHUB_FRONTEND_ORIGIN` (**required**): the single origin that serves the SPA. After GitHub authorization the API redirects the browser to `{GITHUB_FRONTEND_ORIGIN}/github/callback` with the one-time code in the URL fragment; the SPA then POSTs `/api/github/complete` with the user's bearer token. Use the Vercel origin for split deploys (e.g. `https://your-app.vercel.app`) or the Render URL for a single-service deploy.
-- `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URI=https://your-service.onrender.com/api/github/callback` (register the same callback in the GitHub OAuth App; it stays on the Render API host even when the frontend is on Vercel), `GITHUB_TOKEN_ENCRYPTION_KEY` (a stable Fernet key or a random secret of at least 32 characters), `EDITING_TICKET_SECRET`.
+- `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URI=https://your-service.onrender.com/api/github/callback` (register the same callback in the GitHub OAuth App; it stays on the Render API host even when the frontend is on Vercel), `GITHUB_TOKEN_ENCRYPTION_KEY` (a stable Fernet key or a random secret of at least 32 characters), `EDITING_TICKET_SECRET` (a separate random secret of at least 32 characters; when empty, the signing key is derived from `GITHUB_TOKEN_ENCRYPTION_KEY`).
+- To change `GITHUB_TOKEN_ENCRYPTION_KEY`, move the old value to `GITHUB_TOKEN_ENCRYPTION_KEY_PREVIOUS` (comma-separated if there are several) and set the new one in the same deploy. Each stored token is re-encrypted with the new key the next time it is used. Once the old value is removed, users whose token was not used in the meantime must reconnect GitHub, and those old tokens can no longer be revoked by CodeGlyph. If the old key may have leaked, also revoke the OAuth App's user tokens in its GitHub settings.
 - If your Render environment still sets `MAX_REPOSITORY_FILES=5000`, raise it to `10000` (or remove it) to use the new default of 10,000.
 - Request bodies over 256 KB are rejected with `413` (the GitHub push endpoint allows `2 × MAX_GITHUB_CHANGE_BYTES + 1 MB`).
+
+`render.yaml` deploys a commit only after its CI checks pass (`autoDeployTrigger: checksPass`), because startup also applies database migrations. If the service is not synced from the Blueprint, set **Auto-Deploy** to **After CI Checks Pass** in the Render dashboard, and check that `PYTHON_VERSION` there matches `render.yaml`.
 
 Health check: `/api/health`. Dependency readiness (Turso query and NVIDIA probe): `/api/ready`.
 
@@ -114,10 +133,11 @@ Import the repository in Vercel with **Root Directory = `frontend`** (framework 
 
 - `VITE_API_BASE_URL=https://your-service.onrender.com/api`
 - `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, optional `VITE_RAZORPAY_KEY_ID`
+- `VITE_PUBLIC_ORIGIN` (optional): the site's public address, e.g. `https://your-domain.com`. The build uses it to give the link-preview image an absolute URL. When it is unset, the build uses the production address Vercel provides, or the service URL on Render; with neither, the image path stays relative and some sites may show the preview without an image.
 
 Then add the Vercel origin to `CORS_ORIGINS` and set `GITHUB_FRONTEND_ORIGIN` on Render to the Vercel origin (the GitHub OAuth callback URL stays `https://your-service.onrender.com/api/github/callback`). See `frontend/.env.example`.
 
-The Content-Security-Policy in `frontend/vercel.json` expects the API on `*.onrender.com` and Supabase on `*.supabase.co`. If the API or Supabase is on another host (for example a custom domain), add that origin to `connect-src` there, or the browser will block those calls.
+The Content-Security-Policy in `frontend/vercel.json` expects the API on `*.onrender.com` and Supabase on `*.supabase.co`. If the API or Supabase is on another host (for example a custom domain), add that origin to `connect-src` there, or the browser will block those calls. Before going live, replace `https://*.onrender.com` and `https://*.supabase.co` in `connect-src` with your exact API and Supabase origins: the wildcards also match other people's projects on those hosts.
 
 ## Local development
 
@@ -218,7 +238,7 @@ Repository routes accept the owner's repository name or a member's name for a sh
 ## Troubleshooting
 
 - **The first request is slow** — a free Render instance is waking up; the UI shows a notice.
-- **GitHub popup says the connection expired** — check that `GITHUB_REDIRECT_URI` matches the OAuth App callback exactly and that `GITHUB_TOKEN_ENCRYPTION_KEY` has not changed between deploys. The review screen polls the connection, so it also works when the browser blocks the popup from messaging back.
+- **GitHub popup says the connection expired** — check that `GITHUB_REDIRECT_URI` matches the OAuth App callback exactly and that `GITHUB_TOKEN_ENCRYPTION_KEY` has not changed between deploys without the old value in `GITHUB_TOKEN_ENCRYPTION_KEY_PREVIOUS`. The review screen polls the connection, so it also works when the browser blocks the popup from messaging back.
 - **A file is "partially indexed" or "lower priority"** — the repository exceeded a budget; raise the limits above or upgrade the plan quota. The coverage report lists every skipped path.
 - **Semantic search unavailable** — the embedding provider did not respond; keyword search keeps working and a re-index adds semantic search later.
 

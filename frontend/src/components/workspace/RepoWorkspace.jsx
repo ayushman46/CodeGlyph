@@ -8,6 +8,7 @@ import { flushSync } from 'react-dom';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import useMediaQuery from '../../hooks/useMediaQuery';
 import { errorMessage } from '../../api/client';
+import { withoutRemoteImages } from '../../lib/answerText';
 import { parseRepository } from '../../lib/citations';
 import { fileLinkKey, readFileLink, viewerLink, writeFileLink } from '../../lib/codeNav';
 import { CONVERSATION_PARAM } from '../../lib/conversations';
@@ -44,7 +45,7 @@ const exportMarkdown = (repo, messages, conversation) => {
   const heading = [repo.full_name || repo.repo_name, conversation?.title].filter(Boolean).join(': ');
   const lines = [`# ${heading}`, '', `Exported from CodeGlyph on ${new Date().toLocaleString()}.`, ''];
   messages.forEach((message) => {
-    lines.push(message.role === 'user' ? `## Q: ${message.content}` : message.content, '');
+    lines.push(message.role === 'user' ? `## Q: ${message.content}` : withoutRemoteImages(message.content), '');
     if (message.role === 'assistant' && message.citations?.length) {
       lines.push('Sources:');
       message.citations.forEach((citation) => lines.push(`- ${citation.file_path}:L${citation.start_line}-L${citation.end_line}${citation.github_url ? ` (${citation.github_url})` : ''}`));

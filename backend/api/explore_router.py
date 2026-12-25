@@ -12,10 +12,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from agent.code_edit import CodeEditValidationError, normalise_repository_path
 from agent.editor import language_for, reconstruct_indexed_file
-from api.auth import get_current_user
+from api.auth import get_current_user, limit_requests
 from api.repository_state import fetch_accessible_repository, public_view, raise_storage_error
 from api.start_here import gather_start_here
-from config import settings
+from config import read_request_limiter, settings
 from database import assert_turso_schema, get_turso_store
 from github.github_client import GitHubAPIError, fetch_raw_file
 from ingest.chunker import LONG_LINE_OVERLAP
@@ -843,7 +843,7 @@ async def _unsearchable_files(store, repo: dict) -> list[tuple[str, int]]:
     return [(str(row.get("file_path") or ""), int(row.get("byte_size") or 0)) for row in rows if row.get("file_path")]
 
 
-@router.get("/repos/{repo_name}/overview")
+@router.get("/repos/{repo_name}/overview", dependencies=[Depends(limit_requests(read_request_limiter))])
 async def repository_overview(repo_name: str, current_user=Depends(get_current_user)):
     try:
         await assert_turso_schema()
@@ -887,7 +887,7 @@ async def repository_overview(repo_name: str, current_user=Depends(get_current_u
         _handle(error, "load the repository overview")
 
 
-@router.get("/repos/{repo_name}/search")
+@router.get("/repos/{repo_name}/search", dependencies=[Depends(limit_requests(read_request_limiter))])
 async def repository_search(
     repo_name: str,
     q: str = Query(min_length=1, max_length=200),
@@ -956,7 +956,7 @@ async def repository_files(
         _handle(error, "list the files")
 
 
-@router.get("/repos/{repo_name}/symbols")
+@router.get("/repos/{repo_name}/symbols", dependencies=[Depends(limit_requests(read_request_limiter))])
 async def repository_symbols(
     repo_name: str,
     q: str = Query(min_length=1, max_length=120),

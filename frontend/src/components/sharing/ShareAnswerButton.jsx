@@ -2,7 +2,7 @@ import { Check, Copy, Link2 } from 'lucide-react';
 import { useState } from 'react';
 import { errorMessage, revokeAnswerShare, shareAnswer } from '../../api/client';
 import { toast } from '../../hooks/useToasts';
-import { canShareAnswer, linkUrl } from '../../lib/sharing';
+import { answerShareTarget, canShareAnswer, linkUrl } from '../../lib/sharing';
 import Button from '../ui/Button';
 import Modal from '../ui/Modal';
 
@@ -34,7 +34,8 @@ const ShareAnswerButton = ({ message, repo }) => {
     }
     setBusy(true);
     try {
-      const response = await shareAnswer(repo.repo_name, message.id, message.content);
+      const target = answerShareTarget(message);
+      const response = await shareAnswer(repo.repo_name, target.messageId, target.answer);
       setShare({
         ...response.data,
         url: linkUrl(response.data.path, window.location.origin),
@@ -85,7 +86,7 @@ const ShareAnswerButton = ({ message, repo }) => {
         busy={revoking}
         size="sm"
         title="Share this answer"
-        description="Anyone signed in with the link sees a read-only copy of the question, this answer and its sources. Later changes to your conversation do not change it."
+        description="Anyone signed in with the link sees a read-only copy of the question, this answer and its sources, and the name on your account (not your email address). Later changes to your conversation do not change it."
         footer={(
           <>
             <Button key="stop" variant="danger-ghost" size="sm" className="mr-auto" loading={revoking} onClick={revoke}>Stop sharing</Button>

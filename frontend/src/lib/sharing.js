@@ -72,6 +72,16 @@ export const canShareAnswer = (message) => Boolean(
   && !message.error && !message.stopped && !message.interrupted && !UNSHAREABLE_MODES.has(message.mode),
 );
 
+/**
+ * How the server finds the answer to share: by its stored id. `message_id`
+ * differs from the page's own `id` when the server said where a new answer
+ * was saved (null: it was not). The text is then left out, because the same
+ * text may be saved in another, private conversation.
+ */
+export const answerShareTarget = (message) => (message.message_id !== undefined && message.message_id !== message.id
+  ? { messageId: message.message_id || '', answer: '' }
+  : { messageId: message.id, answer: message.content });
+
 /** "source/retry.ts:1–3" for a citation (one line: "source/retry.ts:7"). */
 export const citationLabel = (citation) => {
   const start = Number(citation?.start_line) || 0;

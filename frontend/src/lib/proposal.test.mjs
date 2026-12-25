@@ -82,6 +82,18 @@ test('pull requests are remembered per proposal without a browser', async () => 
   assert.equal(safeGithubUrl('https://evil.example/github.com'), '');
 });
 
+test('forgetting pull requests empties the memory and tells the open cards', async () => {
+  const { pullRequestFor, rememberPullRequest, subscribePullRequests } = await import('./proposal.js');
+  const { forgetPullRequests } = await import('./pullRequests.js');
+  rememberPullRequest('p-forget', { pr_url: 'https://github.com/o/r/pull/3', pr_number: 3 }, 3);
+  let calls = 0;
+  const stop = subscribePullRequests(() => { calls += 1; });
+  forgetPullRequests();
+  stop();
+  assert.equal(pullRequestFor('p-forget'), null);
+  assert.equal(calls, 1);
+});
+
 test('a file requested from the chat card is read until cleared', async () => {
   const { clearReviewFile, peekReviewFile, requestReviewFile } = await import('./proposal.js');
   requestReviewFile('p1', 'src/a.ts');

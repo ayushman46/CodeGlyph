@@ -1,17 +1,22 @@
 import base64
 import hashlib
 import json
+import logging
 import math
 import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
 
-from fastapi import Security, HTTPException, status
+import httpx
+from fastapi import Depends, Security, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from supabase_auth.errors import AuthRetryableError
 
-from config import settings
+from config import UserRequestLimiter, settings
 from database import supabase, DatabaseConfigurationError
+
+logger = logging.getLogger(__name__)
 
 security = HTTPBearer()
 
@@ -86,6 +91,23 @@ def forget_user_sessions(user_id: str) -> int:
             _auth_cache.pop(key, None)
             _unindex_locked(user_id, key)
         return len(keys)
+
+
+def revoke_user_sessions(user: AuthenticatedUser) -> bool:
+    """Ask Supabase to end every session of ``user``; False when it could not.
+
+    Best effort: sign-out must still evict the cache when Supabase fails, and
+    the browser asks Supabase itself afterwards. This is the admin call with
+    the user's own token, not supabase.auth.sign_out(), which would act on the
+    session of the client shared by all requests.
+    """
+    try:
+        supabase.auth.admin.sign_out(user.access_token, "global")
+        return True
+    except Exception as error:
+        # The type only: the message could repeat request details.
+        logger.warning("could not revoke sessions at sign-out error=%s", type(error).__name__)
+        return False
 
 
 def _token_cache_key(token: str) -> str:
@@ -308,11 +330,23 @@ def _verify_with_supabase(token: str) -> AuthenticatedUser:
         )
     except HTTPException:
         raise
-    except DatabaseConfigurationError as e:
+    except DatabaseConfigurationError as error:
+        # The message names server settings: it belongs in the log only.
+        logger.error("Could not check a session: %s", error)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(e)
-        )
+            detail="Sign-in could not be checked right now. Try again in a few minutes."
+        ) from error
+    except (httpx.TransportError, AuthRetryableError) as error:
+        # Supabase was unreachable or down, which says nothing about the token.
+        # A 401 here would tell a signed-in person that their session, or their
+        # GitHub connection, was lost.
+        logger.warning("Supabase could not be asked about a session: %s", type(error).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Sign-in could not be checked right now. Please try again in a moment.",
+            headers={"Retry-After": "5"},
+        ) from error
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -337,3 +371,25 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Security(securi
     if expires_at is not None:
         _cache_store(key, user, expires_at)
     return user
+
+
+def limit_requests(limiter: UserRequestLimiter):
+    """A route dependency: one ``limiter`` slot per request of the signed-in user, always handed back."""
+    async def slot(current_user=Depends(get_current_user)):
+        try:
+            await limiter.acquire(current_user.id)
+        except RuntimeError as error:
+            if str(error) == "rate_limit":
+                seconds = limiter.retry_after_seconds(current_user.id)
+                detail = f"Too many requests in the last minute. Try again in {seconds} second{'' if seconds == 1 else 's'}."
+            else:
+                seconds = 2
+                detail = "Several of your requests are still running. Try again in a few seconds."
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=detail, headers={"Retry-After": str(seconds)},
+            ) from error
+        try:
+            yield
+        finally:
+            await limiter.release(current_user.id)
+    return slot

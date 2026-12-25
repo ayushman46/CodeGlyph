@@ -7,8 +7,8 @@ import base64
 import logging
 import re
 import time
-from datetime import UTC, datetime
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import Any, Awaitable, Callable
 from urllib.parse import quote, urlencode
 
 import httpx
@@ -68,6 +68,14 @@ class GitHubStaleConflictError(GitHubConflictError):
 
 class GitHubNotFoundError(GitHubAPIError):
     """Raised when GitHub answers 404 for a repository, ref, or file."""
+
+
+class GitHubRepositoryMovedError(GitHubAPIError):
+    """Raised when GitHub redirects because the repository was renamed or moved.
+
+    Deliberately not a ``GitHubNotFoundError``: callers read that one as "this
+    file, branch or pull request does not exist", which a redirect never says.
+    """
 
 
 class GitHubRateLimitError(GitHubAPIError):
@@ -225,8 +233,13 @@ def _raise_for_api(response: httpx.Response, action: str) -> None:
     ``action`` is a verb phrase such as "read the repository".
     """
     status_code = response.status_code
-    if status_code < 400:
+    if status_code < 300:
         return
+    # GitHub answers requests for a renamed or transferred repository with a
+    # redirect. It is never followed (the token must not go to a Location the
+    # repository's owner controls), and its body is not the requested data.
+    if status_code in {301, 302, 307, 308}:
+        raise GitHubRepositoryMovedError("This repository was renamed or moved on GitHub. Add it again using its new address.")
     if status_code == 401:
         raise GitHubAuthRequiredError("Your GitHub connection expired or was revoked. Reconnect GitHub.")
     if status_code in {403, 429}:
@@ -276,8 +289,10 @@ async def get_repo_details(
         response = await client.get(endpoint, headers=_github_headers(access_token))
         if response.status_code in {401, 403} and allow_public_fallback:
             public_response = await client.get(endpoint, headers=_github_public_headers())
-            if public_response.status_code < 400:
+            if public_response.status_code == 200:
                 return public_response.json()
+            if 300 <= public_response.status_code < 400:
+                _raise_for_api(public_response, "read the repository")
     _raise_for_api(response, "read the repository")
     return response.json()
 
@@ -403,7 +418,7 @@ async def _current_file_modes(client: httpx.AsyncClient, owner: str, repo: str, 
                 raise LookupError(path)
             if str(entry.get("mode")) in _PRESERVED_MODES:
                 modes[path] = str(entry["mode"])
-        except (GitHubRateLimitError, GitHubAuthRequiredError, GitHubPermissionError):
+        except (GitHubRateLimitError, GitHubAuthRequiredError, GitHubPermissionError, GitHubRepositoryMovedError):
             raise
         except Exception as error:
             logger.warning("Could not determine the file mode of %s: %s", path, error)
@@ -707,7 +722,7 @@ async def _refresh_on_latest(access_token: str, owner: str, repo: str, item: dic
     try:
         base = await get_blob_text(access_token, owner, repo, reviewed_sha, limit)
         latest = await get_blob_text(access_token, owner, repo, latest_sha, limit)
-    except (GitHubAuthRequiredError, GitHubRateLimitError, GitHubPermissionError):
+    except (GitHubAuthRequiredError, GitHubRateLimitError, GitHubPermissionError, GitHubRepositoryMovedError):
         raise
     except GitHubAPIError as error:
         raise refuse("the reviewed and latest versions could not be read to re-apply it") from error
@@ -740,6 +755,8 @@ async def create_branch_and_commit_files(
     source_owner: str = "",
     source_repo: str = "",
     resume_commit_sha: str = "",
+    resume_started_at: str = "",
+    record_commit: Callable[[str, list[dict[str, str]]], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """Create one atomic commit for a bounded set of reviewed files.
 
@@ -757,9 +774,16 @@ async def create_branch_and_commit_files(
     reviewed change, whatever the state of the fork's own default branch.
 
     ``resume_commit_sha`` is the commit an earlier attempt of the same
-    operation already put on ``branch_name``. When the branch still points at
-    it, no new objects are created and the call returns that commit, so a
-    retry after a failed pull request creation can continue.
+    operation created for ``branch_name``. A resumed call never creates another
+    commit: it returns the pull request that attempt already opened (if any,
+    as ``pull_request``), or puts that same commit on the branch.
+    ``resume_started_at`` is when the operation began, so an older pull
+    request from a reused branch name is not mistaken for this one.
+
+    ``record_commit(commit_sha, refreshed_files)`` is awaited after the commit
+    object exists and before any branch points at it, so an interrupted
+    attempt always leaves a retry something to resume. It is called with an
+    empty SHA when GitHub refuses the branch and that commit is abandoned.
 
     A modified file whose upstream revision moved on since review is not
     refused outright: the reviewed change is re-applied to the latest version
@@ -795,9 +819,10 @@ async def create_branch_and_commit_files(
     headers = _github_headers(access_token)
     read_owner, read_repo = (source_owner or owner).strip(), (source_repo or repo).strip()
     if resume_commit_sha.strip():
-        head = await get_branch_head(access_token, owner, repo, clean_branch)
-        if head and head == resume_commit_sha.strip():
-            return {"commit_sha": head, "branch_name": clean_branch, "owner": owner, "repo": repo, "resumed": True}
+        return await _resume_commit(
+            access_token, owner, repo, clean_branch, resume_commit_sha.strip(),
+            base_owner=read_owner, base_repo=read_repo, started_at=resume_started_at,
+        )
     async with httpx.AsyncClient(timeout=30.0) as client:
         ref_res = await client.get(f"{GITHUB_API_BASE}/repos/{_api_path(read_owner, read_repo)}/git/ref/heads/{quote(base_branch, safe='')}", headers=headers)
         _raise_for_api(ref_res, "read the base branch")
@@ -853,6 +878,8 @@ async def create_branch_and_commit_files(
         if new_commit_res.status_code != 201:
             _raise_for_api(new_commit_res, "create the commit")
         new_commit_sha = str(new_commit_res.json().get("sha") or "")
+        if record_commit:
+            await record_commit(new_commit_sha, refreshed)
         new_ref_res = await client.post(f"{GITHUB_API_BASE}/repos/{_api_path(owner, repo)}/git/refs", headers=headers, json={"ref": f"refs/heads/{clean_branch}", "sha": new_commit_sha})
         if new_ref_res.status_code == 422:
             # An earlier attempt (whose reply was lost, or whose PR step
@@ -860,14 +887,102 @@ async def create_branch_and_commit_files(
             # change. Continue when it holds exactly this tree on this base.
             existing = await _branch_commit(client, owner, repo, headers, clean_branch)
             if existing and existing.get("tree") == new_tree_sha and base_commit_sha in existing.get("parents", []):
+                if record_commit:
+                    await record_commit(existing["sha"], refreshed)
                 return {"commit_sha": existing["sha"], "branch_name": clean_branch, "owner": owner, "repo": repo, "resumed": True,
                         "refreshed_files": refreshed}
-            raise GitHubConflictError(
-                f"The branch {clean_branch} already exists with different content. Choose a new branch name to avoid overwriting it."
-            )
+            if record_commit:
+                await record_commit("", [])
+            raise _branch_exists_error(clean_branch)
         if new_ref_res.status_code != 201:
             _raise_for_api(new_ref_res, "create the branch")
     return {"commit_sha": new_commit_sha, "branch_name": clean_branch, "owner": owner, "repo": repo, "refreshed_files": refreshed}
+
+
+def _branch_exists_error(branch: str) -> GitHubConflictError:
+    return GitHubConflictError(
+        f"The branch {branch} already exists with different content. Choose a new branch name to avoid overwriting it."
+    )
+
+
+async def _resume_commit(access_token: str, owner: str, repo: str, branch: str, commit_sha: str, *,
+                         base_owner: str, base_repo: str, started_at: str) -> dict[str, Any]:
+    """Continue an interrupted push from its recorded commit, never a new one."""
+    result = {"commit_sha": commit_sha, "branch_name": branch, "owner": owner, "repo": repo, "resumed": True}
+    # The pull request comes first: once it is merged or closed its branch may
+    # be gone, and restoring the branch would lead to a second pull request.
+    existing = await _find_pull_request(access_token, base_owner, base_repo, owner, branch, commit_sha, started_at)
+    if existing:
+        return {**result, "pull_request": existing}
+    head = await get_branch_head(access_token, owner, repo, branch)
+    if head is None:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(
+                f"{GITHUB_API_BASE}/repos/{_api_path(owner, repo)}/git/refs",
+                headers=_github_headers(access_token), json={"ref": f"refs/heads/{branch}", "sha": commit_sha},
+            )
+        if response.status_code == 201:
+            return result
+        if response.status_code != 422:
+            _raise_for_api(response, "create the branch")
+        # The interrupted attempt's own request may have landed just now.
+        head = await get_branch_head(access_token, owner, repo, branch)
+        if head is None:
+            raise GitHubConflictError(
+                "GitHub could not restore the commit from the interrupted attempt. Review the change again before pushing it."
+            )
+    if head != commit_sha:
+        raise _branch_exists_error(branch)
+    return result
+
+
+# Clock difference tolerated between this server and GitHub.
+_CLOCK_SKEW = timedelta(minutes=5)
+
+
+def _parse_time(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+async def _find_pull_request(access_token: str, base_owner: str, base_repo: str, head_owner: str, branch: str,
+                             commit_sha: str, started_at: str) -> dict[str, Any] | None:
+    """The pull request (open, closed or merged) an operation already opened.
+
+    A failed lookup raises: treating it as "none" could open a duplicate.
+    """
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        response = await client.get(
+            f"{GITHUB_API_BASE}/repos/{_api_path(base_owner, base_repo)}/pulls",
+            params={"head": f"{head_owner}:{branch}", "state": "all", "per_page": 100},
+            headers=_github_headers(access_token),
+        )
+    if response.status_code == 404:
+        # No pull request can be created in a repository that is not visible.
+        return None
+    _raise_for_api(response, "look for the existing pull request")
+    try:
+        pulls = response.json()
+    except ValueError as error:
+        raise GitHubAPIError("GitHub returned an unreadable list of pull requests.") from error
+    if not isinstance(pulls, list):
+        raise GitHubAPIError("GitHub returned an unreadable list of pull requests.")
+    started = _parse_time(started_at)
+    for pull in pulls:
+        head = pull.get("head") if isinstance(pull, dict) and isinstance(pull.get("head"), dict) else {}
+        if head.get("ref") != branch:
+            continue
+        created = _parse_time(pull.get("created_at"))
+        # Someone may have pushed to the branch since, so its head commit only
+        # decides when the dates cannot.
+        ours = created >= started - _CLOCK_SKEW if created and started else head.get("sha") == commit_sha
+        if ours:
+            return {"pr_url": str(pull.get("html_url") or ""), "pr_number": pull.get("number"),
+                    "title": str(pull.get("title") or ""), "already_existed": True}
+    return None
 
 
 async def _branch_commit(client: httpx.AsyncClient, owner: str, repo: str, headers: dict[str, str], branch: str) -> dict | None:
@@ -1133,7 +1248,7 @@ def _ci_payload(response: httpx.Response, action: str, *, best_effort: bool = Fa
     """
     if response.status_code == 404:
         return {}
-    if response.status_code >= 400:
+    if response.status_code >= 300:
         try:
             _raise_for_api(response, action)
         except (GitHubAuthRequiredError, GitHubRateLimitError):

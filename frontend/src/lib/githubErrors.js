@@ -10,6 +10,8 @@
  *  - ticket        any other 403: the edit ticket expired; retry once fresh.
  *  - not_found     404: repository missing or not visible.
  *  - branch_exists 409 "already exists": choose a new branch name.
+ *  - in_progress   409 + X-Error-Code: push_in_progress: an earlier attempt is
+ *                  still running; the same key returns its pull request.
  *  - stale         other 409: the file changed upstream; refresh.
  *  - too_large     413: show the server's detail; offer the .patch instead.
  *  - rate_limited  429: wait Retry-After, same idempotency key.
@@ -77,6 +79,14 @@ export const classifyGithubError = (error, { now = Date.now() } = {}) => {
     return { ...base, kind: 'not_found', message: detail || 'The repository was not found or is not visible to your GitHub account.' };
   }
   if (status === 409) {
+    const code = String(header(error, 'x-error-code') || error?.response?.data?.error_code || '').toLowerCase();
+    if (code === 'push_in_progress') {
+      // A new key here would start a second push of the same change.
+      return {
+        ...base, kind: 'in_progress',
+        message: 'This change is still being pushed. Wait a minute, then try again to see its pull request.',
+      };
+    }
     if (/already exists/i.test(detail)) {
       return {
         ...base, kind: 'branch_exists', keepKey: false, action: 'new_branch',

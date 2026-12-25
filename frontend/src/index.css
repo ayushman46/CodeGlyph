@@ -544,6 +544,14 @@ body {
 .code-tokens .token.atrule, .code-tokens .token.attr-value, .code-tokens .token.keyword { color: #cdb4f0; }
 .code-tokens .token.function, .code-tokens .token.class-name { color: #89c2ff; }
 .code-tokens .token.regex, .code-tokens .token.important, .code-tokens .token.variable { color: #e8a9bd; }
+/* A hidden or bidirectional character, spelled out on the code surface. */
+.hidden-char {
+  border-radius: 0.2rem;
+  padding: 0 0.15rem;
+  background: var(--color-code-warn);
+  color: var(--color-code);
+  font-style: normal;
+}
 /* Prism's diff grammar: the same inks the diff view uses. */
 .code-tokens .token.inserted { color: var(--color-diff-add-ink); }
 .code-tokens .token.deleted { color: var(--color-diff-del-ink); }

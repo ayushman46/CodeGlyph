@@ -3,9 +3,12 @@
  * section"), the code names an answer says it did not find (for a one-click
  * "Search code" that checks the claim against the index), which search
  * results match such a name exactly, and the server's note on an answer that
- * stopped partway.
+ * stopped partway. Also makes an answer safe to paste elsewhere: no image in
+ * it is left for another app to load.
  */
 
+import Markdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { looksLikePath } from './citations.js';
 
 const FENCE = /^\s{0,3}(```|~~~)/;
@@ -43,6 +46,105 @@ export const markdownSection = (markdown, line) => {
     end += 1;
   }
   return lines.slice(index, end).map((item) => item.text).join('\n').replace(/\s+$/, '');
+};
+
+const hexByte = (character) => (/[^\x00-\x7f]/.test(character)
+  ? encodeURIComponent(character)
+  : `%${character.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`);
+
+/** `text` written so that it stays plain text inside a Markdown link label. */
+const labelText = (text) => String(text || '').replace(/\s+/g, ' ').trim().replace(/[\\`[\]<|]/g, '\\$&');
+
+/** `url` written so that it stays one Markdown link destination. */
+const linkDestination = (url) => String(url || '')
+  .replace(/[\s\x00-\x1f\x7f()<>\\`|]/g, hexByte)
+  .replace(/&(?=#?\w+;)/g, '&amp;');
+
+/** The Markdown that stands in for one image node written as `raw`. */
+const imageReplacement = (node, raw, inLink) => {
+  const alt = labelText(node.alt);
+  const label = alt ? `image: ${alt}` : 'image';
+  // Links cannot be nested: an image that is itself a link keeps that link.
+  if (inLink) return label;
+  if (node.type === 'imageReference') {
+    const id = /\[((?:\\[\s\S]|[^\\[\]])+)\]$/.exec(raw.replace(/\[\]$/, ''))?.[1];
+    return id ? `[${label}][${id}]` : label;
+  }
+  // As in the chat: a data: or javascript: address is not made clickable.
+  if (/^\s*(?!https?:)[a-z][a-z0-9+.-]*:/i.test(node.url)) return label;
+  return `[${label}](${linkDestination(node.url)})`;
+};
+
+// A lone tag without attributes (`<br>`, `</sub>`) loads nothing.
+const PLAIN_TAG = /^<\/?(?!(?:img|script|style)\b)[a-z][a-z0-9-]*\s*\/?>$/i;
+const MAY_LOAD = /!\[|<[a-z!?/]/i;
+const MAX_PASSES = 8;
+
+const inertImagesPass = (source) => {
+  const edits = [];
+  const code = [];
+  const visit = (node, inLink) => {
+    const start = node.position?.start?.offset;
+    const end = node.position?.end?.offset;
+    if (node.type === 'code' || node.type === 'inlineCode') code.push({ start, end });
+    else if (node.type === 'image' || node.type === 'imageReference') {
+      const text = imageReplacement(node, source.slice(start, end), inLink);
+      // "!" right before the new link would turn it back into an image.
+      edits.push({ start, end, text: text.startsWith('[') && source[start - 1] === '!' ? ` ${text}` : text });
+    } else if (node.type === 'html') {
+      const raw = source.slice(start, end);
+      if (!PLAIN_TAG.test(raw.trim())) edits.push({ start, end, text: raw.replace(/</g, '&lt;') });
+    }
+    const linked = inLink || node.type === 'link' || node.type === 'linkReference';
+    node.children?.forEach((child) => visit(child, linked));
+  };
+  // The parser the chat itself renders with, called for its syntax tree only,
+  // so what counts as code here is what counts as code there.
+  const readTree = () => (tree) => {
+    visit(tree, false);
+    return { type: 'root', children: [] };
+  };
+  Markdown({ children: source, remarkPlugins: [remarkGfm, readTree] });
+
+  // `![alt][id]` without a definition is text here, but a definition in the
+  // text it is pasted into would make it an image.
+  const known = [...code, ...edits];
+  for (const { index } of source.matchAll(/!\[/g)) {
+    if (!known.some(({ start, end }) => index >= start && index < end)) edits.push({ start: index, end: index + 2, text: '!\\[' });
+  }
+
+  let result = '';
+  let position = 0;
+  edits.sort((a, b) => a.start - b.start).forEach(({ start, end, text }) => {
+    result += source.slice(position, start) + text;
+    position = end;
+  });
+  return result + source.slice(position);
+};
+
+/**
+ * An answer's Markdown for use outside the chat, with nothing that loads on
+ * its own. The chat never fetches an image an answer names, because indexed
+ * repository text is untrusted model input and an image address could carry
+ * the conversation to another host. An exported or pasted answer must not
+ * restore that request, so images become links the reader can choose to open
+ * (`![alt](url)` -> `[image: alt](url)`) and raw HTML becomes plain text, as
+ * the chat shows it. Code blocks and inline code stay as they are.
+ *
+ * @param {string} markdown
+ */
+export const withoutRemoteImages = (markdown) => {
+  let text = String(markdown || '').replace(/^\uFEFF/, '');
+  // Escaping an HTML block can expose Markdown that was inert inside it, so
+  // repeat until nothing changes.
+  for (let pass = 0; pass < MAX_PASSES; pass += 1) {
+    if (!MAY_LOAD.test(text)) return text;
+    const next = inertImagesPass(text);
+    if (next === text) return text;
+    text = next;
+  }
+  // Never settles for text built to defeat this: give up on keeping code as is.
+  return text.replace(/!\[/g, '!\\[').replace(/</g, '&lt;');
 };
 
 // "I did not retrieve `X`", "the retrieved evidence does not include `X`",

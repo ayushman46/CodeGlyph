@@ -1116,6 +1116,43 @@ async def recover_orphaned_runs(store) -> int:
     return recovered
 
 
+async def recover_unqueued_repos(store) -> int:
+    """Release repositories marked queued whose job was never written.
+
+    The repository row and its job are separate writes. If the second one
+    fails, nothing will ever index the repository, and it can be neither
+    stopped, re-indexed nor added again. Rows younger than the liveness window
+    are left alone, because a request may still be between the two writes.
+    Only 'queued' qualifies: a direct run without a job legitimately holds
+    the other active statuses.
+    """
+    recovered = 0
+    rows = await store.fetch_all(
+        "SELECT r.id, r.updated_at FROM repos r LEFT JOIN ingestion_jobs j ON j.repo_id = r.id "
+        "WHERE r.status = 'queued' AND j.repo_id IS NULL"
+    )
+    for row in rows:
+        if not _older_than(row.get("updated_at"), WORKER_LIVENESS_SECONDS):
+            continue
+        repo_id = str(row["id"])
+        # Conditional, so a job or a new request that arrived since the read
+        # wins, and overlapping sweeps repair the repository only once.
+        result = await store.execute(
+            "UPDATE repos SET status = 'failed', error_message = ?, updated_at = ? "
+            "WHERE id = ? AND status = 'queued' AND updated_at IS ? "
+            "AND NOT EXISTS (SELECT 1 FROM ingestion_jobs WHERE repo_id = repos.id)",
+            ["Indexing could not be started. Re-index to try again.", timestamp(), repo_id, row.get("updated_at")],
+        )
+        if not result.rows_affected:
+            continue
+        if not await restore_published_index(
+            store, repo_id, "The refresh could not be started. The previous index remains available.",
+        ):
+            await update_index_state(store, repo_id, phase="failed", embedding_status="degraded")
+        recovered += 1
+    return recovered
+
+
 async def release_claimed_job(store, job: dict) -> None:
     """Hand a claimed job back to the queue (graceful worker shutdown).
 

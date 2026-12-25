@@ -179,7 +179,7 @@ class RouterRevocationTests(unittest.TestCase):
     def stored_plaintext(self):
         from github.token_crypto import decrypt_token
 
-        return decrypt_token(self.row()["access_token"], TOKEN_KEY)
+        return decrypt_token(self.row()["access_token"], TOKEN_KEY, user_id=USER)
 
     def test_reconnect_revokes_the_previous_token_and_keeps_the_new_one(self):
         self.store_token(encrypt_token("gho_old", TOKEN_KEY))

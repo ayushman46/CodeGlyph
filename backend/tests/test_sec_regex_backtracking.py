@@ -9,8 +9,8 @@ forms and the matches the callers rely on.
 import time
 import unittest
 
-from agent import quality
-from api import query_router
+from agent import conventions, quality
+from api import github_router, query_router
 from retrieval import retriever
 
 # The old patterns needed seconds to days on these inputs; the fixed ones need
@@ -118,6 +118,52 @@ class NarrativeWordingInQuestionTests(_Timed):
 
     def test_code_shaped_use_of_the_word_is_kept(self):
         self.assertIn("trace", retriever.search_terms("Where is trace(request) defined"))
+
+
+class PullRequestMarkdownTests(_Timed):
+    """The PR body comes from the client, the template from the indexed repository."""
+
+    FILES = [{"file_path": "a.py", "action": "modify", "summary": "Fix it"}]
+
+    def finalize(self, body, template=""):
+        return conventions.finalize_pr_body(body, template=template, summary="Fix it.", files=self.FILES, validation=["Run it"])[0]
+
+    def test_heading_padded_with_spaces_returns_promptly(self):
+        hostile = "# a" + " " * 19_000 + "x"
+        self.assertEqual(self.timed(github_router._headings, hostile), {"a x": "a x"})
+        self.assertEqual(len(self.timed(conventions.template_headings, hostile)), 1)
+        self.timed(self.finalize, "", hostile)
+        self.timed(self.finalize, hostile, hostile)
+        self.timed(conventions.note_tests_not_run, hostile)
+
+    def test_unclosed_comments_return_promptly(self):
+        hostile = "<!--" * 16_384
+        self.assertEqual(self.timed(conventions.template_headings, hostile), [])
+        self.timed(self.finalize, "", hostile)
+        self.timed(self.finalize, hostile)
+
+    def test_blank_lines_and_padded_keywords_return_promptly(self):
+        self.timed(self.finalize, "", "a" + "\n" * 60_000 + "b\n# Summary\n")
+        self.timed(conventions.untick, "\n" * 60_000 + "x")
+        self.timed(lambda: conventions.ensure_issue_reference("fix" + " " * 19_000 + "x", "#1", closes=True))
+
+    def test_neutralising_hostile_text_returns_promptly(self):
+        for hostile in ("![" * 10_000, "<img" * 5_000, "`" * 20_000, "` `` " * 4_000, "fix" + " " * 19_000, "@a/" + "." * 19_000,
+                        "fix a/" + "a" * 19_000, "[](" * 6_000, "```\n" * 5_000, "a.a." * 5_000 + "/", "issue 1, " * 2_000,
+                        "<img " * 4_000 + ">", '<img alt=" ' * 2_000 + ">", "![a](" + "x" * 19_000):
+            with self.subTest(hostile=hostile[:12]):
+                self.timed(conventions.neutralise_references, hostile, set())
+                self.timed(conventions.mentioned_references, hostile)
+                self.timed(github_router._CLOSING_KEYWORD.findall, hostile)
+
+    def test_headings_and_comments_still_parse(self):
+        self.assertEqual(github_router._headings("## Title ##\n```\n# code\n```\n#  Two   words \n##\n# #"),
+                         {"title": "Title", "two words": "Two words"})
+        template = "<!-- one\n# hidden\n-->\n## Title ##\ntext\n### C\r\n"
+        self.assertEqual(conventions.template_headings(template), ["Title", "C"])
+        self.assertTrue(conventions.follows_template("## title\nx\n### c ###", template))
+        self.assertEqual(conventions._strip_html_comments("a<!-- x\ny -->b<!---->c<!-- open"), "abc<!-- open")
+        self.assertNotIn("hidden", self.finalize("<!-- hidden\nnote -->## Summary\nDone."))
 
 
 if __name__ == "__main__":

@@ -35,6 +35,14 @@ test('409 branch conflicts offer a new branch instead of a refresh', () => {
   assert.equal(stale.keepKey, false);
 });
 
+test('409 push_in_progress keeps the idempotency key, so a retry cannot push twice', () => {
+  const busy = classifyGithubError(failure(409, 'This change is already being pushed. Wait for the existing pull request.', { 'x-error-code': 'push_in_progress' }));
+  assert.equal(busy.kind, 'in_progress');
+  assert.equal(busy.keepKey, true);
+  assert.equal(busy.action, null);
+  assert.match(busy.message, /still being pushed/);
+});
+
 test('429, 503 and 400 keep the idempotency key; 429 reports the wait', () => {
   const limited = classifyGithubError(failure(429, 'slow down', { 'retry-after': '42' }));
   assert.equal(limited.kind, 'rate_limited');

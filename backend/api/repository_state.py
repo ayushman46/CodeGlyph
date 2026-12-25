@@ -820,32 +820,41 @@ def friendly_conflict(message: Any) -> str:
     return _CONFLICT_REWRITES.get(text, text or "That can't be done right now. Refresh the page and try again.")
 
 
-def raise_storage_error(error: Exception, action: str, log: logging.Logger) -> NoReturn:
-    """Raise a safe, actionable HTTP error for a failed storage operation.
+def is_database_misconfigured(error: Exception) -> bool:
+    """A missing or misconfigured database, not a connection that dropped for a moment."""
+    return isinstance(error, DatabaseConfigurationError) and not str(error).startswith("The Turso database connection")
+
+
+def storage_error_detail(error: Exception, action: str, log: logging.Logger) -> str:
+    """Log a failed storage operation and return the text that is safe to show.
 
     ``action`` completes "Couldn't ..." (e.g. "load the repository overview").
     Operator detail (setting names, schema hints) goes to the log only; the
-    user gets what happened and what to do next. Status codes are unchanged:
-    503 for a missing/misconfigured database, 502 for a failed request.
+    user gets what happened and what to do next. The caller picks the status.
+    """
+    if is_database_misconfigured(error):
+        log.error("Could not %s: %s", action, error)
+        return f"Couldn't {action} because the service is temporarily unavailable. Try again in a few minutes."
+    log.exception("Could not %s", action, exc_info=error)
+    explanation = explain_database_error(error)
+    if "temporarily unavailable" in explanation:
+        return f"Couldn't {action} because the database is briefly unavailable. Wait a few seconds and try again."
+    if explanation.startswith("The database could not complete"):
+        return f"Couldn't {action} right now. Try again in a moment."
+    log.error("Storage needs operator attention: %s", explanation)
+    return (
+        f"Couldn't {action} because of a server problem. Try again later; "
+        "if it keeps happening, contact support."
+    )
+
+
+def raise_storage_error(error: Exception, action: str, log: logging.Logger) -> NoReturn:
+    """Raise a safe, actionable HTTP error for a failed storage operation.
+
+    See ``storage_error_detail`` for the wording. Status codes: 503 for a
+    missing/misconfigured database, 502 for a failed request.
     """
     if isinstance(error, HTTPException):
         raise error
-    if isinstance(error, DatabaseConfigurationError) and not str(error).startswith("The Turso database connection"):
-        log.error("Could not %s: %s", action, error)
-        raise HTTPException(
-            status_code=503,
-            detail=f"Couldn't {action} because the service is temporarily unavailable. Try again in a few minutes.",
-        ) from error
-    log.exception("Could not %s", action)
-    explanation = explain_database_error(error)
-    if "temporarily unavailable" in explanation:
-        detail = f"Couldn't {action} because the database is briefly unavailable. Wait a few seconds and try again."
-    elif explanation.startswith("The database could not complete"):
-        detail = f"Couldn't {action} right now. Try again in a moment."
-    else:
-        log.error("Storage needs operator attention: %s", explanation)
-        detail = (
-            f"Couldn't {action} because of a server problem. Try again later; "
-            "if it keeps happening, contact support."
-        )
-    raise HTTPException(status_code=502, detail=detail) from error
+    status_code = 503 if is_database_misconfigured(error) else 502
+    raise HTTPException(status_code=status_code, detail=storage_error_detail(error, action, log)) from error

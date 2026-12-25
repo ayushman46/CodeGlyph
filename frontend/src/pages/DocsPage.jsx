@@ -203,7 +203,7 @@ const SECTIONS = [
         ],
       },
       { type: 'callout', title: 'Conversations stay private', text: 'Each person’s questions, answers and saved changes are visible only to them. A member who no longer needs a repository can leave it from its header. An invite link that still works brings them back, and a role the owner changed for them stays as set.' },
-      { type: 'callout', title: 'Share one answer', text: 'Share answer under an answer makes a read-only link to a copy of the question, the answer and its sources (pinned to the indexed commit) for anyone signed in. Stop sharing it from the same dialog or from your account page.' },
+      { type: 'callout', title: 'Share one answer', text: 'Share answer under an answer makes a read-only link to a copy of the question, the answer and its sources (pinned to the indexed commit) for anyone signed in. It shows the name on your account, not your email address. Stop sharing it from the same dialog or from your account page.' },
     ],
   },
   {

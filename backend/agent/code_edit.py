@@ -557,6 +557,25 @@ _WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:")
 # Paths are echoed into diff headers and commit metadata, where a newline or
 # other control character could forge an extra line.
 _PATH_CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
+# Characters that are invisible or reorder the text around them, so a reviewer
+# can read something other than what is committed ("Trojan Source",
+# CVE-2021-42574). The browser uses the same set and the same rule for what a
+# change adds (frontend/src/lib/hiddenChars.js); keep the two in step.
+_HIDDEN_CHARACTERS = re.compile("[\u200b\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
+# Invisible too, but ordinary in emoji, Persian, Arabic, Indic and hyphenated
+# text: refused only in the name of a new file, and shown by the review UI.
+_CONTEXTUAL_CHARACTERS = re.compile("[\u00ad\u061c\u200c-\u200f]")
+_HIDDEN_CHARACTER_NAMES = {
+    "\u200b": "zero width space", "\u202a": "left-to-right embedding", "\u202b": "right-to-left embedding",
+    "\u202c": "pop directional formatting", "\u202d": "left-to-right override", "\u202e": "right-to-left override",
+    "\u2060": "word joiner", "\u2061": "function application", "\u2062": "invisible times",
+    "\u2063": "invisible separator", "\u2064": "invisible plus", "\u2066": "left-to-right isolate",
+    "\u2067": "right-to-left isolate", "\u2068": "first strong isolate", "\u2069": "pop directional isolate",
+    "\ufeff": "zero width no-break space",
+}
+# How much text beside a hidden character identifies it as one the file had.
+_HIDDEN_CONTEXT = 8
+_HIDDEN_CONTEXT_MIN = 4
 _DIFF_CONTEXT_LINES = 3
 # Equal-line pairs one longest-match search may visit (about 0.15 s per
 # million in CPython). Below this the full, spec-exact comparison runs.
@@ -1090,18 +1109,96 @@ def unified_diff_text(before: str, after: str, path: str, *, is_new: bool = Fals
     return "\n".join(output)
 
 
+def hidden_path_character(path: str, *, created: bool = False) -> str:
+    """The first hidden character a path may not contain as ``U+XXXX``, or "".
+
+    Joiners, direction marks and soft hyphens are refused only for a new
+    file, so existing files with emoji or Persian names stay editable.
+    """
+    match = _HIDDEN_CHARACTERS.search(path) or (_CONTEXTUAL_CHARACTERS.search(path) if created else None)
+    return f"U+{ord(match.group()):04X}" if match else ""
+
+
+def _hidden_hits(text: str) -> list[tuple[int, int, str, str, str]]:
+    """``(line, column, character, text before, text after)`` of every hidden character."""
+    hits = []
+    if not _HIDDEN_CHARACTERS.search(text):
+        return hits
+    for number, line in enumerate(text.replace("\r\n", "\n").split("\n"), start=1):
+        for match in _HIDDEN_CHARACTERS.finditer(line):
+            start = match.start()
+            if number == 1 and start == 0 and match.group() == "\ufeff":
+                continue  # an ordinary byte order mark
+            hits.append((number, start + 1, match.group(), line[max(0, start - _HIDDEN_CONTEXT):start],
+                         line[start + 1:start + 1 + _HIDDEN_CONTEXT]))
+    return hits
+
+
+def _identifies_hidden(context: str) -> bool:
+    visible = sum(1 for char in context if not char.isspace() and not _HIDDEN_CHARACTERS.match(char))
+    return visible >= _HIDDEN_CONTEXT_MIN
+
+
+def hidden_character_findings(before: str | None, after: str | None, *, limit: int | None = 20) -> list[dict]:
+    """The hidden characters ``after`` adds, as ``{line, column, message}``.
+
+    One that ``before`` already had is not reported: each is matched once, by
+    the same text on both sides or by enough of the same text on one side, so
+    editing a line that has one, or moving that line, stays possible. A byte
+    order mark at the start of the file is never reported.
+    """
+    hits = _hidden_hits(after or "")
+    if not hits:
+        return []
+    known = _hidden_hits(before or "")
+    exact: dict[tuple, list[int]] = {}
+    for index, (_, _, char, left, right) in enumerate(known):
+        exact.setdefault((char, left, right), []).append(index)
+    used: set[int] = set()
+    pending = []
+    for hit in hits:
+        indexes = exact.get(hit[2:])
+        if indexes:
+            used.add(indexes.pop())
+        else:
+            pending.append(hit)
+    beside: dict[tuple, list[int]] = {}
+    for index, (_, _, char, left, right) in enumerate(known):
+        if index not in used:
+            for side, context in (("left", left), ("right", right)):
+                if _identifies_hidden(context):
+                    beside.setdefault((char, side, context), []).append(index)
+    findings: list[dict] = []
+    for line, column, char, left, right in pending:
+        for key in ((char, "left", left), (char, "right", right)):
+            indexes = beside.get(key) or []
+            while indexes and indexes[-1] in used:
+                indexes.pop()
+            if indexes:
+                used.add(indexes.pop())
+                break
+        else:
+            findings.append({"line": line, "column": column, "message": (
+                f"Adds the hidden character U+{ord(char):04X} ({_HIDDEN_CHARACTER_NAMES[char]}), "
+                "so this line can read differently from what is committed")})
+            if limit is not None and len(findings) >= limit:
+                break
+    return findings
+
+
 def normalise_repository_path(value: str) -> str:
     """Return a canonical repository-relative POSIX path or raise.
 
     This is the public form of ``_normalise_path`` for the write endpoints.
     It additionally rejects Windows drive paths, which ``PurePosixPath``
-    would accept as an ordinary ``"C:"`` directory, control characters, and
-    ``"."``, which names the repository root rather than a file.
+    would accept as an ordinary ``"C:"`` directory, control characters,
+    hidden characters that make a path display as another one, and ``"."``,
+    which names the repository root rather than a file.
     """
     if not isinstance(value, str):
         raise CodeEditValidationError(_INVALID_PATH_MESSAGE)
     candidate = value.strip().replace("\\", "/")
-    if _PATH_CONTROL_CHARACTERS.search(candidate):
+    if _PATH_CONTROL_CHARACTERS.search(candidate) or hidden_path_character(candidate):
         raise CodeEditValidationError(_INVALID_PATH_MESSAGE)
     path = _normalise_path(candidate)
     # The drive check runs on the canonical form: normalisation drops a

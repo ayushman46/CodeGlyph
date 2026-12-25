@@ -680,6 +680,24 @@ class AnswerTrustEndpointTests(answers.EndpointTestCase):
         events = self.continue_answer(message_id, stream_of("never"))
         self.assertEqual(events[-1], ("error", {"detail": "That answer is already complete.", "status": 409}))
 
+    def test_continue_uses_the_question_of_the_answers_own_conversation(self):
+        """Another tab's question saved between this question and its answer is not picked up."""
+        message_id = self.ask(stream_of(CUT_ANSWER, ANSWER_TRUNCATED))[-1][1]["message_id"]
+        answered_at = run(self.store.fetch_one("SELECT created_at FROM chat_messages WHERE id = ?", [message_id]))["created_at"]
+        run(self.store.execute(
+            "INSERT INTO chat_messages (id, repo_id, user_id, role, content, created_at, conversation_id) "
+            "VALUES ('zzzz', ?, ?, 'user', 'A question from another conversation', ?, 'other-conversation')",
+            [answers.REPO_ID, answers.USER, answered_at],
+        ))
+        asked = []
+
+        def continuation(question, *args):
+            asked.append(question)
+            return stream_of("The rest.")()
+
+        self.assertEqual(self.continue_answer(message_id, continuation)[-1][0], "done")
+        self.assertEqual(asked, [answers.QUESTION])
+
     def test_a_failed_continuation_leaves_the_stored_answer_unchanged(self):
         message_id = self.ask(stream_of(CUT_ANSWER, ANSWER_TRUNCATED))[-1][1]["message_id"]
         events = self.continue_answer(message_id, stream_of(error=LLMProviderError("x", reason="timeout")))

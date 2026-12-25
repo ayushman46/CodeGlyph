@@ -141,11 +141,12 @@ class VerifyPaymentCaptureTests(unittest.TestCase):
     # -- finding 1: the payment must be captured ---------------------------
 
     def test_captured_payment_activates_team_and_marks_the_order_paid(self):
+        from api.billing_router import _RAZORPAY_TIMEOUT
         from config import settings
 
         client = _client(_payment())
         self.assertEqual(self._verify(client), {"verified": True, "plan": "team"})
-        client.payment.fetch.assert_called_once_with(PAYMENT_ID)
+        client.payment.fetch.assert_called_once_with(PAYMENT_ID, timeout=_RAZORPAY_TIMEOUT)
         entitlement = self._entitlement()
         self.assertEqual(entitlement["plan"], "team")
         self.assertEqual(entitlement["status"], "active")
@@ -154,7 +155,7 @@ class VerifyPaymentCaptureTests(unittest.TestCase):
         self.assertEqual(self._order(), {"status": "paid", "razorpay_payment_id": PAYMENT_ID})
 
     def test_authorized_payment_is_not_granted_and_asks_for_a_retry(self):
-        client = _client(_payment(status="authorized"))
+        client = _client(_payment(status="authorized"), _payment(status="authorized"))
         error = self._rejected(client)
         self.assertEqual(error.status_code, 409)
         self.assertIn("Try again", error.detail)
@@ -167,7 +168,7 @@ class VerifyPaymentCaptureTests(unittest.TestCase):
         self.assertEqual(self._order()["status"], "paid")
 
     def test_retry_after_a_409_succeeds_once_razorpay_captures(self):
-        self.assertEqual(self._rejected(_client(_payment(status="authorized"))).status_code, 409)
+        self.assertEqual(self._rejected(_client(_payment(status="authorized"), _payment(status="authorized"))).status_code, 409)
         self.assertEqual(self._verify(_client(_payment())), {"verified": True, "plan": "team"})
         self.assertEqual(self._entitlement()["plan"], "team")
 

@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 
-from config import ModelConfigurationError, nvidia_rate_limiter, require_nvidia_api_key, settings
+from config import ModelConfigurationError, RateLimiterBusy, nvidia_rate_limiter, require_nvidia_api_key, settings
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +47,15 @@ class LLMOutputTruncatedError(LLMProviderError):
     """
 
     default_reason = "length"
+
+
+class LocalRateLimitError(LLMProviderError):
+    """This server's own NVIDIA request limit had no slot in time; nothing was sent.
+
+    Every model shares that limit, so neither a retry nor another model helps.
+    """
+
+    default_reason = "rate_limited"
 
 
 class _EmptyCompletion(LLMProviderError):
@@ -228,6 +237,17 @@ def retry_delay(error: Exception, attempt: int) -> float:
     return min(30.0, settings.embedding_retry_base_seconds * (2 ** attempt))
 
 
+async def _acquire_slot(model_name: str, **limits: float) -> None:
+    """Wait for a slot in the shared NVIDIA limiter, or fail as ``LocalRateLimitError``."""
+    try:
+        await nvidia_rate_limiter.acquire(**limits)
+    except RateLimiterBusy as error:
+        logger.warning("NVIDIA call not started: model=%s, this server's request limit is used up", model_name)
+        raise LocalRateLimitError(
+            "This server has reached its limit of model requests per minute. Try again in a minute."
+        ) from error
+
+
 def _log_provider_failure(model_name: str, attempt: int, attempts: int, error: Exception) -> None:
     """Log why an NVIDIA call failed: model, attempt, error class and HTTP status only.
 
@@ -285,7 +305,8 @@ async def complete(
     ``timeout`` overrides the provider timeout for this call only.
     ``deadline`` (a ``time.monotonic()`` value) bounds every attempt,
     fallback models included: an attempt gets at most the time left, and no
-    attempt starts with less than 5 s left.
+    attempt starts with less than 5 s left. Waiting for a slot in the shared
+    request limiter counts against it.
     """
     api_key = require_nvidia_api_key()
     # Validate configuration before entering the retry loop, then reuse the
@@ -302,8 +323,14 @@ async def complete(
         for model_index, model_name in enumerate(model_names):
             for attempt in range(attempts):
                 call_timeout = timeout
-                if deadline is not None:
+                if deadline is None:
+                    await _acquire_slot(model_name)
+                else:
                     remaining = deadline - time.monotonic()
+                    if remaining >= 5:
+                        await _acquire_slot(model_name, max_wait_seconds=remaining - 5)
+                        # The wait used up part of the time left.
+                        remaining = deadline - time.monotonic()
                     if remaining < 5:
                         if last_error is None:
                             last_error = APITimeoutError(request=httpx.Request("POST", settings.nvidia_base_url))
@@ -311,7 +338,6 @@ async def complete(
                         break
                     call_timeout = min(float(timeout), remaining) if timeout else remaining
                 try:
-                    await nvidia_rate_limiter.acquire()
                     request: dict[str, Any] = {
                         "model": model_name,
                         "messages": messages,
@@ -866,7 +892,7 @@ async def stream_complete(
         stream: Any = None
         finish_reason: str | None = None
         try:
-            await nvidia_rate_limiter.acquire()
+            await _acquire_slot(model_name)
             stream = await client.chat.completions.create(
                 model=model_name,
                 messages=messages,

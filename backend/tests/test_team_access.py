@@ -121,6 +121,7 @@ class TeamAccessCase(unittest.TestCase):
             for module in ("query_router", "repos_router", "explore_router", "sharing_router")
         ] + [
             patch("api.query_router.query_request_limiter", UserRequestLimiter(100, 1)),
+            patch("api.sharing_router.share_request_limiter", UserRequestLimiter(100, 100)),
             patch("api.query_router.build_repo_map", new=AsyncMock(return_value={"text": ""})),
             patch("api.query_router.retrieve_context", new=AsyncMock(return_value=[dict(CHUNK)])),
             patch("api.query_router.run_agent_loop", new=AsyncMock(return_value=(ANSWER, []))),
@@ -830,7 +831,9 @@ class AnswerShareTests(TeamAccessCase):
         self.assertEqual(body["answer"], ANSWER)
         self.assertEqual(body["repository"], "sindresorhus/ky")
         self.assertEqual(body["commit_sha"], COMMIT)
-        self.assertEqual(body["shared_by"], f"{VIEWER}@example.test")
+        # Link holders never see the sharer's email (the test users have no name).
+        self.assertEqual(body["shared_by"], "A CodeGlyph user")
+        self.assertNotIn("@", shown.text)
         self.assertFalse(body["yours"])
         citation = body["citations"][0]
         self.assertEqual(citation["file_path"], "source/retry.ts")

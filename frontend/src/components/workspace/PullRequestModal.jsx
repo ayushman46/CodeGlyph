@@ -8,6 +8,7 @@ import { errorMessage, getEditProposal, getGithubFile, getGithubLoginUrl, pushGi
 import { compactPath } from '../../lib/citations';
 import { exactStats, restoreLineEndings } from '../../lib/eol';
 import { classifyGithubError } from '../../lib/githubErrors';
+import { addedHiddenChars, revealHidden } from '../../lib/hiddenChars';
 import { applyHunks, downloadText, proposalPatch, slugify } from '../../lib/patch';
 import useFocusTrap from '../../hooks/useFocusTrap';
 import useStore from '../../store/useStore';
@@ -58,7 +59,7 @@ const FileListItem = ({ file, active, stats, dirty, approximate, quality, onSele
       <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${created ? 'text-success' : active ? 'text-accent' : 'text-ink-3'}`} aria-hidden="true" />
       <span className="min-w-0 flex-1" title={file.file_path}>
         <span className={`flex min-w-0 items-center gap-1 font-mono text-[12.5px] ${active ? 'font-semibold text-ink' : 'text-ink-2'}`}>
-          <span className="truncate">{name}</span>
+          <span className="truncate">{revealHidden(name)}</span>
           {marker && (
             <span className={`shrink-0 ${marker.className}`} title={marker.label}>
               <marker.icon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -67,7 +68,7 @@ const FileListItem = ({ file, active, stats, dirty, approximate, quality, onSele
           )}
         </span>
         {/* Keep the trailing folders, which tell same-named files apart. */}
-        {directory && <span className={`block truncate font-mono text-[10.5px] ${active ? 'text-ink-2' : 'text-ink-3'}`}>{compactPath(directory, 30)}</span>}
+        {directory && <span className={`block truncate font-mono text-[10.5px] ${active ? 'text-ink-2' : 'text-ink-3'}`}>{revealHidden(compactPath(directory, 30))}</span>}
       </span>
       <span className="shrink-0 text-right font-mono text-[10.5px] leading-4">
         <span className="block text-success">+{stats.additions}</span>
@@ -109,6 +110,10 @@ const PushOutcome = ({ result }) => {
   const pushQuality = result?.quality && typeof result.quality === 'object' ? result.quality : null;
   const failedFiles = (Array.isArray(pushQuality?.files) ? pushQuality.files : []).filter((file) => file?.status === 'fail');
   if (!refreshed.length && !applied.length && !warnings.length && !pushQuality) return null;
+  // `causes` is only sent when a file added hidden characters.
+  const causes = new Set(failedFiles.flatMap((file) => (Array.isArray(file.causes) ? file.causes : ['syntax'])));
+  const syntaxFailed = causes.has('syntax') || !causes.size;
+  const failedWith = [syntaxFailed && 'syntax errors', causes.has('hidden_characters') && 'hidden characters'].filter(Boolean).join(' and ');
   const box = 'rounded-2xl border px-4 py-3 text-left text-[12.5px] leading-relaxed text-ink-2';
   return (
     <div className="space-y-3" data-slot="push-outcome">
@@ -158,7 +163,7 @@ const PushOutcome = ({ result }) => {
         <section className={`${box} border-danger/30 bg-danger-soft`} aria-label="Push-time checks">
           <p className="m-0 flex items-center gap-2 font-semibold text-danger">
             <CircleX className="h-4 w-4 shrink-0" aria-hidden="true" />
-            Pushed with syntax errors{pushQuality.acknowledged ? ', as you confirmed' : ''}
+            Pushed with {failedWith}{pushQuality.acknowledged ? ', as you confirmed' : ''}
           </p>
           <ul className="mt-1 space-y-0.5">
             {failedFiles.flatMap((file) => (Array.isArray(file.errors) && file.errors.length ? file.errors : [{}]).map((item, index) => (
@@ -168,7 +173,7 @@ const PushOutcome = ({ result }) => {
               </li>
             )))}
           </ul>
-          <p className="m-0 mt-1">CI will likely fail until these are fixed on the branch.</p>
+          {syntaxFailed && <p className="m-0 mt-1">CI will likely fail until these are fixed on the branch.</p>}
         </section>
       )}
       {pushQuality && pushQuality.status !== 'fail' && (
@@ -432,6 +437,14 @@ const PullRequestReview = ({ review }) => {
   const serverFailed = Boolean(serverQuality) && serverQuality.content === contentByPath;
   const needsAcknowledgement = proposalFailed || serverFailed;
 
+  // Hidden characters the current content adds, manual edits included. Only a
+  // warning here: the server's push-time check asks for the confirmation.
+  const hiddenFindings = useMemo(() => files.flatMap((file) => {
+    const content = deferredContent[file.file_path];
+    if (content == null) return [];
+    return addedHiddenChars(file.action === 'create' ? '' : file.before, content).map((finding) => ({ file_path: file.file_path, ...finding }));
+  }), [files, deferredContent]);
+
   const patchText = () => proposalPatch({ files }, contentByPath);
 
   const copyPatch = async () => {
@@ -618,11 +631,11 @@ const PullRequestReview = ({ review }) => {
                 >
                   {files.map((file) => (
                     <option key={file.file_path} value={file.file_path}>
-                      {file.file_path}{FILE_QUALITY[qualityByPath[file.file_path]] && qualityByPath[file.file_path] !== 'pass' ? ` (${FILE_QUALITY[qualityByPath[file.file_path]].label.toLowerCase()})` : ''}
+                      {revealHidden(file.file_path)}{FILE_QUALITY[qualityByPath[file.file_path]] && qualityByPath[file.file_path] !== 'pass' ? ` (${FILE_QUALITY[qualityByPath[file.file_path]].label.toLowerCase()})` : ''}
                     </option>
                   ))}
                 </select>
-                <span className="hidden truncate font-mono text-[12.5px] font-medium text-ink lg:block">{selected?.file_path}</span>
+                <span className="hidden truncate font-mono text-[12.5px] font-medium text-ink lg:block">{revealHidden(selected?.file_path)}</span>
                 {selected?.action === 'create' && <Badge tone="success">New file</Badge>}
                 {selected?.refreshed && <Badge tone="info">Re-applied to latest</Badge>}
                 {qualityByPath[selected?.file_path] === 'fail' && <Badge tone="danger" icon={CircleX}>Checks failed</Badge>}
@@ -758,6 +771,21 @@ const PullRequestReview = ({ review }) => {
               )}
             </div>
             <div className="space-y-2 border-t border-line p-4">
+              {hiddenFindings.length > 0 && (
+                <div className="rounded-xl border border-warning/40 bg-warning-soft px-3 py-2 text-[12.5px] leading-snug text-ink" role="status" data-slot="hidden-characters">
+                  <p className="m-0 flex items-start gap-1.5 font-semibold">
+                    <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
+                    This change adds hidden characters
+                  </p>
+                  <p className="m-0 mt-1 text-ink-2">They can make a line read differently from what is committed. The diff shows each one as [U+…].</p>
+                  <ul className="scroll-thin mt-1 max-h-24 space-y-0.5 overflow-y-auto">
+                    {hiddenFindings.slice(0, 20).map((finding) => (
+                      <li key={`${finding.file_path}:${finding.line}:${finding.column}`} className="break-words font-mono text-[11.5px]">{findingText(finding)}</li>
+                    ))}
+                    {hiddenFindings.length > 20 && <li>and {(hiddenFindings.length - 20).toLocaleString()} more</li>}
+                  </ul>
+                </div>
+              )}
               {needsAcknowledgement && (
                 <label className="flex items-start gap-2 rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-[12.5px] leading-snug text-ink" data-slot="acknowledge-quality">
                   <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 accent-danger" />

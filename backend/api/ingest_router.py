@@ -17,6 +17,7 @@ from ingest.cloner import (
     repository_source_url,
 )
 from ingest.pipeline import IngestionConflictError, enqueue_ingestion_job, enforce_ingestion_capacity, ensure_repo_record
+from quota import reserve_daily_usage
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -87,6 +88,7 @@ async def ingest_repo(req: IngestRequest, current_user=Depends(get_current_user)
         # each record and is required again by all user-facing queries.
         store = get_turso_store()
         await enforce_ingestion_capacity(store, current_user.id, github_url)
+        await reserve_daily_usage(store, current_user.id, "index")
         repo_id, repo_name = await ensure_repo_record(store, github_url, current_user.id)
         await enqueue_ingestion_job(store, source_url, current_user.id, repo_id)
     except HTTPException:

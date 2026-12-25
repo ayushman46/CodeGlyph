@@ -16,12 +16,15 @@ checklist box.
 from __future__ import annotations
 
 import asyncio
+import bisect
+import html
 import json
 import logging
 import posixpath
 import re
 import time
 from typing import Any, Awaitable, Callable
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -612,7 +615,7 @@ def note_tests_not_run(body: str) -> str:
     if TESTS_NOT_RUN_NOTE in text:
         return text
     for match in _HEADING.finditer(text):
-        title = match.group(2)
+        title = _heading_text(match)
         # A file heading ("### tests/test_app.py") is not a testing section.
         if re.search(r"[/\\]|\.[A-Za-z]{1,5}\b|`", title):
             continue
@@ -647,8 +650,17 @@ def conventions_summary(conventions: dict) -> str:
     return "; ".join(parts)[:400]
 
 
-def conventions_prompt_block(conventions: dict | None, style_lines: list[str] | None = None) -> str:
-    """The "Repository conventions" block for the edit and review prompts."""
+def quoted_block(text: str, nonce: str) -> str:
+    """Repository or issue text between fence lines only this edit knows ("" nonce: the text unchanged)."""
+    return f"<<<QUOTED {nonce}\n{text}\nQUOTED {nonce}>>>" if nonce else text
+
+
+def conventions_prompt_block(conventions: dict | None, style_lines: list[str] | None = None, *, nonce: str = "") -> str:
+    """The "Repository conventions" block for the edit and review prompts.
+
+    With a ``nonce`` the excerpts copied from the repository's own files are
+    fenced (``quoted_block``), so their text cannot pose as the prompt's.
+    """
     if not conventions:
         return ""
     lines = []
@@ -659,9 +671,9 @@ def conventions_prompt_block(conventions: dict | None, style_lines: list[str] | 
     if conventions.get("dco_required"):
         lines.append("Commits need a DCO sign-off.")
     if conventions.get("contributing_excerpt"):
-        lines.append(f"From {conventions['contributing_path']}:\n{conventions['contributing_excerpt']}")
+        lines.append(f"From {conventions['contributing_path']}:\n{quoted_block(conventions['contributing_excerpt'], nonce)}")
     if conventions.get("agent_instructions"):
-        lines.append(f"From {conventions['agent_instructions_path']} (coding rules for this repository):\n{conventions['agent_instructions']}")
+        lines.append(f"From {conventions['agent_instructions_path']} (coding rules for this repository):\n{quoted_block(conventions['agent_instructions'], nonce)}")
     return "\n".join(lines).strip()
 
 
@@ -755,14 +767,34 @@ def conventional_title(title: str, kind: str) -> str:
     return _shorten(f"{kind}: {description}")
 
 
-_HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$", re.MULTILINE)
-_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
-_CHECKBOX = re.compile(r"^(\s*[-*]\s*)\[[xX]\]", re.MULTILINE)
+# Templates and bodies are text an outsider can shape: neighbouring parts of
+# these patterns never match the same characters, so they stay linear.
+_HEADING = re.compile(r"^(#{1,6})[ \t]+(\S[^\n]*)$", re.MULTILINE)
+_CHECKBOX = re.compile(r"^([ \t]*[-*][ \t]*)\[[xX]\]", re.MULTILINE)
 _VERIFY_HEADING = re.compile(
     r"^#{1,6}\s*(?:how\s+(?:to\s+)?(?:verify|test)|how\s+has\s+this\s+been\s+tested\??|testing|tests?|test\s+plan|"
     r"verification|validation|steps\s+to\s+(?:verify|test))\b",
     re.IGNORECASE | re.MULTILINE,
 )
+
+
+def _heading_text(match: re.Match) -> str:
+    """A heading's title without its closing "##" ("## Title ##" -> "Title")."""
+    return match.group(2).rstrip().rstrip("#").rstrip()
+
+
+def _strip_html_comments(text: str) -> str:
+    """``text`` without closed HTML comments, in linear time; an unclosed one stays."""
+    parts: list[str] = []
+    position = 0
+    while (start := text.find("<!--", position)) >= 0:
+        end = text.find("-->", start + 4)
+        if end < 0:
+            break
+        parts.append(text[position:start])
+        position = end + 3
+    parts.append(text[position:])
+    return "".join(parts)
 
 
 def untick(body: str) -> str:
@@ -771,7 +803,8 @@ def untick(body: str) -> str:
 
 
 def template_headings(template: str) -> list[str]:
-    return [match.group(2).strip() for match in _HEADING.finditer(_HTML_COMMENT.sub("", template or ""))]
+    titles = (_heading_text(match) for match in _HEADING.finditer(_strip_html_comments(template or "")))
+    return [title for title in titles if title]
 
 
 def follows_template(body: str, template: str) -> bool:
@@ -779,7 +812,7 @@ def follows_template(body: str, template: str) -> bool:
     headings = [heading.lower() for heading in template_headings(template)]
     if not headings:
         return True
-    present = {match.group(2).strip().lower() for match in _HEADING.finditer(body or "")}
+    present = {_heading_text(match).lower() for match in _HEADING.finditer(body or "")}
     return all(heading in present for heading in headings)
 
 
@@ -827,7 +860,7 @@ def fill_pr_template(template: str, *, summary: str, files: list[dict], validati
     related issue -> ``Fixes #N``/``Refs #N``. Checklists keep their items,
     unticked. Unknown sections keep only their (unticked) checkboxes.
     """
-    text = _HTML_COMMENT.sub("", template or "").replace("\r\n", "\n")
+    text = _strip_html_comments(template or "").replace("\r\n", "\n")
     matches = list(_HEADING.finditer(text))
     if not matches:
         return default_pr_body(summary=summary, files=files, validation=validation, issue_line=issue_line)
@@ -837,7 +870,7 @@ def fill_pr_template(template: str, *, summary: str, files: list[dict], validati
     for index, match in enumerate(matches):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
         original = text[match.end():end].strip("\n")
-        kind = _section_kind(match.group(2))
+        kind = _section_kind(_heading_text(match))
         content = ""
         if kind == "summary" and "summary" not in used:
             content = summary.strip()
@@ -858,7 +891,7 @@ def fill_pr_template(template: str, *, summary: str, files: list[dict], validati
     if "testing" not in used and any(str(step).strip() for step in validation):
         # The template has no testing section: the steps still belong in the
         # body, before its checklist when it has one (parts[0] is the preamble).
-        kinds = [None, *(_section_kind(match.group(2)) for match in matches)]
+        kinds = [None, *(_section_kind(_heading_text(match)) for match in matches)]
         at = next((index for index, kind in enumerate(kinds) if kind == "checklist"), len(parts))
         parts.insert(at, f"## How to verify\n\n{_bullets(validation)}")
     if "summary" not in used and summary.strip():
@@ -968,7 +1001,7 @@ def dedupe_sections(body: str, *, protected: set[str] | None = None) -> str:
     merged: list[tuple[str, str]] = []
     first_by_key: dict[str, int] = {}
     for heading, content in sections:
-        title = _HEADING.match(heading).group(2).strip().lower()
+        title = _heading_text(_HEADING.match(heading)).lower()
         key = "testing" if _VERIFY_HEADING.match(heading) and title not in keep else f"heading:{title}"
         if title in keep:
             key = f"protected:{title}:{len(merged)}"
@@ -989,7 +1022,7 @@ def replace_changes_section(body: str, files: list[dict]) -> str:
     preamble, sections = _sections(str(body or "").replace("\r\n", "\n"))
     bullets = _bullets(change_lines(files))
     for index, (heading, _content) in enumerate(sections):
-        if _section_kind(_HEADING.match(heading).group(2)) == "changes":
+        if _section_kind(_heading_text(_HEADING.match(heading))) == "changes":
             sections[index] = (heading, bullets)
             return _join_sections(preamble, sections)
     insert_at = next((index for index, (heading, _content) in enumerate(sections) if _VERIFY_HEADING.match(heading)), len(sections))
@@ -1015,7 +1048,7 @@ def fill_empty_sections(body: str, template: str, *, summary: str, files: list[d
     used: set[str] = set()
     filled: list[tuple[str, str]] = []
     for heading, content in sections:
-        kind = _section_kind(_HEADING.match(heading).group(2))
+        kind = _section_kind(_heading_text(_HEADING.match(heading)))
         if not content.strip() and kind not in used:
             if kind == "summary":
                 content = summary.strip()
@@ -1029,7 +1062,7 @@ def fill_empty_sections(body: str, template: str, *, summary: str, files: list[d
         filled.append((heading, content))
     text = _join_sections(preamble, filled)
     if summary.strip() and not preamble.strip() and not any(
-            _section_kind(_HEADING.match(heading).group(2)) == "summary" and content.strip() for heading, content in filled):
+            _section_kind(_heading_text(_HEADING.match(heading))) == "summary" and content.strip() for heading, content in filled):
         text = f"{summary.strip()}\n\n{text}".strip()
     if not has_verify_section(text) and not any(_section_kind(heading) == "testing" for heading in template_headings(template)) \
             and any(str(step).strip() for step in validation):
@@ -1052,7 +1085,7 @@ def finalize_pr_body(body: str, *, template: str = "", summary: str, files: list
     (the self-review changed or added some after the body was written).
     ``issue_line`` ("Fixes #12") goes into the template's issue section.
     """
-    text = strip_meta_text(_HTML_COMMENT.sub("", str(body or ""))).strip()
+    text = strip_meta_text(_strip_html_comments(str(body or ""))).strip()
     text = re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", text)
     protected = set(template_headings(template)) if template else set()
     text = dedupe_sections(text, protected=protected) if text else ""
@@ -1100,7 +1133,7 @@ def ensure_issue_reference(body: str, link: str, *, closes: bool) -> str:
         return text
     if closes:
         text = re.sub(
-            rf"{_CLOSING_WORD}(\s*:?\s+)(?:(?:the|this)\s+)?(?:github\s+)?issue\s+(?:number\s+)?({re.escape(link)})(?!\d)",
+            rf"{_CLOSING_WORD}(\s*:\s+|\s+)(?:(?:the|this)\s+)?(?:github\s+)?issue\s+(?:number\s+)?({re.escape(link)})(?!\d)",
             lambda match: f"{match.group(1)} {match.group(3)}", text, flags=re.IGNORECASE,
         )
         if not closes_reference(text, link):
@@ -1109,6 +1142,253 @@ def ensure_issue_reference(body: str, link: str, *, closes: bool) -> str:
     if not re.search(rf"(?<![\w./-]){re.escape(link)}(?!\d)", text, re.IGNORECASE):
         text = f"Refs {link}\n\n{text}".strip()
     return text
+
+
+# --- references, mentions and images in model-written PR text --------------
+#
+# The model reads issues and repository files, so its title, body and commit
+# message may carry text somebody else wants published from the user's
+# account: "Closes #1" for an unrelated issue, "@org/team", a remote image.
+
+# What GitHub links to an issue: "#12", "GH-12", "owner/repo#12" or its URL.
+_ISSUE_REFERENCE = (r"(?:(?:[A-Za-z0-9][\w.-]*/[\w.-]+)?#\d+|GH-\d+"
+                    r"|https?://(?:www\.)?github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/\d+)(?!\w)")
+_CLOSING_REFERENCE = re.compile(
+    r"(?<![A-Za-z0-9-])(?P<word>close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
+    r"(?P<gap>[*_~]{0,3}(?:\s*:[*_~]{0,3}\s*|\s+)[*_~]{0,3}\\?\[?)"
+    rf"(?P<reference>{_ISSUE_REFERENCE})", re.IGNORECASE,
+)
+_REFERENCE_PARTS = re.compile(r"^(?:https?://(?:www\.)?github\.com/)?(?:([\w.-]+/[\w.-]+?))?(?:/(?:issues|pull)/|#|GH-)(\d+)$", re.IGNORECASE)
+# An underscore counts as part of a word only inside one: "_@name_" is a mention in italics.
+_MENTION = re.compile(r"(?<![A-Za-z0-9./])(?<![A-Za-z0-9]_)@([A-Za-z0-9](?:[\w-]*[A-Za-z0-9-])?(?:/[A-Za-z0-9](?:[\w.-]*[\w-])?)?)", re.ASCII)
+# "issue 12", "issues 12, 13 and #14".
+_ISSUE_NUMBERS = re.compile(r"\bissues?\s+#?\d{1,8}\b(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*)#?\d{1,8}\b){0,20}", re.IGNORECASE)
+_BACKTICKS = re.compile(r"`+")
+_FENCE_LINE = re.compile(r"^( {0,3})(`{3,}(?=[^`]*$)|~{3,})")
+_FENCE_ELSEWHERE = re.compile(r"[\s>*+\-\d.)]*(?:`{3}|~{3}|<)")
+# "&#64;name" and "&#35;12" are shown, and acted on, as "@name" and "#12".
+_ENCODED_SIGN = re.compile(r"&(?:(?:#0{0,5}64|#x0{0,5}40|commat);(?=[A-Za-z0-9])|(?:#0{0,5}35|#x0{0,5}23|num);(?=\d))", re.IGNORECASE)
+_MARKDOWN_IMAGE = re.compile(r"!\[([^\[\]\n]{0,1000})\]\([ \t]*<?([^\s()<>]{1,2000}+)>?[^()\n]{0,1000}\)")
+_MEDIA_TAG = re.compile(r"<(?:img|source|video|audio)\b", re.IGNORECASE)
+# A quoted attribute value (which may contain ">" and, unclosed, takes all the rest) or the end of a tag.
+_TAG_PIECE = re.compile(r"=\s{0,20}(?:\"[^\"]*(?:\"|\Z)|'[^']*(?:'|\Z))|>")
+_TAG_LIMIT = 2000
+_TAG_SOURCE = re.compile(r"\b(src|srcset|poster)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", re.IGNORECASE)
+_TAG_ALT = re.compile(r"\balt\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", re.IGNORECASE)
+
+
+def reference_key(reference: str, repository: str = "") -> str:
+    """One spelling per issue: "#12" for this ``repository``, else "owner/repo#12" (lower case)."""
+    match = _REFERENCE_PARTS.match(str(reference or "").strip())
+    if not match:
+        return str(reference or "").strip().lower()
+    owner_repo = (match.group(1) or "").lower()
+    return f"{'' if owner_repo == repository.lower() else owner_repo}#{int(match.group(2))}"
+
+
+def mentioned_references(text: str, repository: str = "") -> set[str]:
+    """Keys of every issue a text names: "#12", "owner/repo#12", an issue URL or "issue 12"."""
+    found = {reference_key(match.group(0), repository)
+             for match in re.finditer(rf"(?<![\w/.-]){_ISSUE_REFERENCE}", text or "", re.IGNORECASE)}
+    for match in _ISSUE_NUMBERS.finditer(text or ""):
+        found.update(f"#{int(number)}" for number in re.findall(r"\d+", match.group(0)))
+    return found
+
+
+def _code_ranges(text: str) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """(ranges GitHub surely renders as code, ranges whose Markdown is ambiguous).
+
+    Text is called code only when that is certain: a mention wrongly taken
+    for code would stay live. Lines whose backticks do not pair up on the
+    line, or that mix them with escapes, HTML or table cells, are ambiguous
+    up to the next blank line. So is an HTML block, which shows backticks as text.
+    """
+    code: list[tuple[int, int]] = []
+    unsure: list[tuple[int, int]] = []
+    fence, indent, fences_known, doubtful = "", 0, True, False
+    position = 0
+    for line in re.findall(r"[^\n]*\n|[^\n]+", text):
+        start, position = position, position + len(line)
+        bare = line.rstrip(" \t\n")
+        padding = len(bare) - len(bare.lstrip(" "))
+        if fence:
+            if bare and padding < indent:
+                # The end of a list item closes its fence, but outside a list
+                # this line is still code: trust no later fence.
+                fence, fences_known = "", False
+            else:
+                code.append((start, position))
+                marker = bare.strip(" \t")
+                if marker and not marker.strip(fence[0]) and len(marker) >= len(fence) and padding <= 3 + indent:
+                    fence, fences_known = "", padding <= 3
+                continue
+        opened = _FENCE_LINE.match(bare)
+        if opened and fences_known:
+            fence, indent, doubtful = opened.group(2), len(opened.group(1)), False
+            code.append((start, position))
+            continue
+        if not bare:
+            doubtful = False
+            continue
+        elsewhere = _FENCE_ELSEWHERE.match(bare)
+        if elsewhere:
+            # A fence inside a list item or quote, or an HTML block: which
+            # later fence line opens and which closes is no longer certain.
+            fences_known = False
+            doubtful = doubtful or elsewhere.group(0).endswith("<")
+        spans, outside, at = [], [], 0
+        paired = not doubtful and not opened
+        while paired and (tick := line.find("`", at)) >= 0:
+            runs = _BACKTICKS.finditer(line, tick)
+            run = len(next(runs).group(0))
+            end = next((match.end() for match in runs if len(match.group(0)) == run), -1)
+            if end < 0:
+                paired = False
+                break
+            outside.append(line[at:tick])
+            spans.append((start + tick, start + end))
+            paired = "|" not in line[tick:end]
+            at = end
+        outside.append(line[at:])
+        if spans and any("\\" in part or "<" in part for part in outside):
+            paired = False
+        if paired:
+            code.extend(spans)
+        else:
+            doubtful = True
+            unsure.append((start, position))
+    return code, unsure
+
+
+def _within(ranges: list[tuple[int, int]], index: int) -> bool:
+    at = bisect.bisect_right(ranges, (index, float("inf"))) - 1
+    return at >= 0 and index < ranges[at][1]
+
+
+def _image_allowed(url: str, keep: str) -> bool:
+    """An image GitHub hosts, one of this repository, or one ``keep`` already shows."""
+    if url and url in keep:
+        return True
+    clean = html.unescape(url).strip()
+    if not clean or re.search(r"[\s\\\"'<>]", clean):
+        return False
+    try:
+        parts = urlsplit(clean)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if not parts.scheme and not parts.netloc:
+        return True
+    return parts.scheme in {"http", "https"} and (host == "github.com" or host.endswith(".githubusercontent.com"))
+
+
+def _alt_text(value: str) -> str:
+    return re.sub(r"[<>\[\]!`]", "", value or "")
+
+
+def _drop_remote_images(text: str, keep: str) -> str:
+    """Images of other hosts become their alt text; code is left alone."""
+    code, _unsure = _code_ranges(text)
+    parts: list[str] = []
+    position = 0
+    while (start := text.find("![", position)) >= 0:
+        parts.append(text[position:start])
+        image = _MARKDOWN_IMAGE.match(text, start)
+        if _within(code, start) or (image and _image_allowed(image.group(2), keep)):
+            position = image.end() if image and not _within(code, start) else start + 2
+            parts.append(text[start:position])
+        elif image:
+            parts.append(_alt_text(image.group(1)))
+            position = image.end()
+        else:
+            # A form not resolved here (a reference, nested brackets): a link loads nothing.
+            parts.append("[")
+            position = start + 2
+    text = "".join([*parts, text[position:]])
+
+    code, _unsure = _code_ranges(text)
+    parts, position, checked = [], 0, 0
+    for tag in _MEDIA_TAG.finditer(text):
+        if tag.start() < checked or _within(code, tag.start()):
+            continue
+        end = next((piece.end() for piece in _TAG_PIECE.finditer(text, tag.end(), tag.end() + _TAG_LIMIT)
+                    if piece.group(0) == ">"), -1)
+        if end < 0:
+            # No end in reach: shown as text, so what follows is judged by itself.
+            parts.extend([text[position:tag.start()], "&lt;"])
+            position = checked = tag.start() + 1
+            continue
+        checked = end
+        markup = text[tag.start():end]
+        sources = [(name.lower(), first or second or third) for name, first, second, third in _TAG_SOURCE.findall(markup)]
+        if all((url in keep) if name == "srcset" else _image_allowed(url, keep) for name, url in sources):
+            continue
+        alt = _TAG_ALT.search(markup)
+        parts.extend([text[position:tag.start()], _alt_text((alt.group(1) or alt.group(2)) if alt else "")])
+        position = end
+    return "".join([*parts, text[position:]])
+
+
+def neutralise_references(text: str, allowed: set[str], *, subject: bool = False, repository: str = "", keep: str = "") -> str:
+    """Model-written PR text that acts on GitHub only as the user asked.
+
+    * A closing keyword before an issue not in ``allowed`` (``reference_key``
+      values) only links it: "Refs #1" in a body, "fixes issue #1" in a
+      ``subject`` (a title or commit message), which keeps a "fix:" prefix.
+    * A mention notifies nobody: in backticks in a body, without its "@" in
+      a subject (a scoped name such as "@types/node" stays).
+    * In a body, images of hosts other than GitHub become their alt text.
+
+    Code in a body is left alone. ``keep`` is text whose own mentions and
+    images are wanted: the user's request and the repository's PR template.
+    """
+    text = str(text or "")
+    if not text:
+        return text
+    if not subject:
+        text = _drop_remote_images(text.replace("\r\n", "\n").replace("\r", "\n"), keep)
+        code = _code_ranges(text)[0]
+        text = _ENCODED_SIGN.sub(
+            lambda match: match.group(0) if _within(code, match.start()) else html.unescape(match.group(0).lower()), text)
+    code = [] if subject else _code_ranges(text)[0]
+
+    def link_only(match: re.Match) -> str:
+        if reference_key(match.group("reference"), repository) in allowed or _within(code, match.start()):
+            return match.group(0)
+        if subject:
+            return f"{match.group('word')}{match.group('gap')}issue {match.group('reference')}"
+        word = "Refs" if match.group("word")[:1].isupper() else "refs"
+        return f"{word}{match.group('gap')}{match.group('reference')}"
+
+    text = _CLOSING_REFERENCE.sub(link_only, text)
+    wanted = {match.group(1).lower() for match in _MENTION.finditer(keep)}
+    code, unsure = ([], []) if subject else _code_ranges(text)
+
+    def silence(match: re.Match) -> str:
+        name = match.group(1)
+        if name.lower() in wanted or _within(code, match.start()):
+            return match.group(0)
+        if subject:
+            return match.group(0) if "/" in name else name
+        # Backticks added to unpaired ones could pair up differently, and a
+        # backslash in front would turn the added one into plain text.
+        escaped = text[max(match.start() - 1, 0):match.start()] == "\\"
+        return name if escaped or _within(unsure, match.start()) else f"`{match.group(0)}`"
+
+    return _MENTION.sub(silence, text)
+
+
+def neutralise_title(title: str, allowed: set[str], *, repository: str = "", keep: str = "") -> str:
+    """``neutralise_references`` for a PR title, within the title limit again."""
+    clean = neutralise_references(title, allowed, subject=True, repository=repository, keep=keep)
+    return title if clean == title else _shorten(clean)
+
+
+def clip_text(text: str, limit: int, separator: str) -> str:
+    """At most ``limit`` characters, cut at the last ``separator`` so no code span or reference is cut in two."""
+    if len(text) <= limit:
+        return text
+    return text[:limit].rpartition(separator)[0].rstrip() or text[:limit]
 
 
 _DOUBLE_TICKS = re.compile(r"`{2,}\s?(.*?)\s?`{2,}")

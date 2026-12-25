@@ -10,7 +10,12 @@ import httpx
 from config import settings
 from database import assert_turso_schema, get_turso_store
 from ingest.cloner import sweep_stale_repositories
-from ingest.pipeline import process_one_queued_ingestion, recover_orphaned_runs, recover_stuck_repos
+from ingest.pipeline import (
+    process_one_queued_ingestion,
+    recover_orphaned_runs,
+    recover_stuck_repos,
+    recover_unqueued_repos,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +76,9 @@ async def run_recovery_sweep(store) -> None:
     orphaned = await recover_orphaned_runs(store)
     if orphaned:
         logger.info("Recovery sweep finished %d orphaned indexing run(s)", orphaned)
+    unqueued = await recover_unqueued_repos(store)
+    if unqueued:
+        logger.info("Recovery sweep released %d repository(ies) queued without a job", unqueued)
 
 
 async def _recovery_loop() -> None:

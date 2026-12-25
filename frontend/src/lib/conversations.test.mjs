@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  appendConversations, cleanTitle, conversationDate, conversationFromLocation, conversationSummary, isConversationId,
+  appendConversations, cleanTitle, conversationDate, conversationFromLocation, conversationSummary, forgetConversations, isConversationId,
   recordExchange, rememberedConversationKey, sortConversations, titleProblem, upsertConversation,
 } from './conversations.js';
 
@@ -81,4 +81,16 @@ test('titles are saved on one line and must be 1 to 120 characters', () => {
   assert.equal(titleProblem('   '), 'Enter a title.');
   assert.equal(titleProblem('x'.repeat(121)), 'Titles can be at most 120 characters.');
   assert.equal(titleProblem(` ${'x'.repeat(120)} `), '');
+});
+
+test('forgetting conversations removes every remembered one and nothing else', () => {
+  const map = new Map([['ci-conversation:a', '1'], ['ci-theme', 'dark'], ['ci-conversation:b', '2'], ['ci-conversation:c', '3']]);
+  forgetConversations({
+    get length() { return map.size; },
+    key: (index) => [...map.keys()][index] ?? null,
+    removeItem: (key) => { map.delete(key); },
+  });
+  assert.deepEqual([...map.keys()], ['ci-theme']);
+  assert.doesNotThrow(() => forgetConversations(null));
+  assert.doesNotThrow(() => forgetConversations({ length: 1, key: () => { throw new Error('blocked'); } }));
 });

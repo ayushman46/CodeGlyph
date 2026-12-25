@@ -8,6 +8,8 @@ test.use({ baseURL: process.env.E2E_WORKSPACE_URL || 'http://127.0.0.1:4174' });
 
 const TOKEN = 'Jx4m8k2Q9vZpL0aT7wR3nY6uC1eB5dHfGgKiMoNsPqX';
 const OWNER_LABEL = 'ann@example.com';
+// Shared answers show the sharer's name, never an email.
+const SHARER_NAME = 'Ann Example';
 
 const repo = (overrides = {}) => ({
   id: 'r1', repo_name: 'cal.com', github_url: 'https://github.com/calcom/cal.com.git', owner: 'calcom', full_name: 'calcom/cal.com',
@@ -116,7 +118,7 @@ const SHARED_ANSWER = {
     file_path: 'packages/features/bookings/lib/handleConfirmation.ts', start_line: 42, end_line: 118, language: 'ts', cited_in_answer: true,
     github_url: `https://github.com/calcom/cal.com/blob/${SHA}/packages/features/bookings/lib/handleConfirmation.ts#L42-L118`,
   }],
-  repository: 'calcom/cal.com', commit_sha: SHA, answered_at: '2026-11-02T09:59:00Z', shared_by: OWNER_LABEL,
+  repository: 'calcom/cal.com', commit_sha: SHA, answered_at: '2026-11-02T09:59:00Z', shared_by: SHARER_NAME,
   shared_at: '2026-11-02T10:00:00Z', yours: false,
 };
 
@@ -363,7 +365,7 @@ test('a shared answer shows the question, the answer and commit-pinned sources; 
   await page.goto(`/shared/answer/${TOKEN}`);
   await expect(page.getByRole('heading', { name: 'Where is booking confirmation handled?' })).toBeVisible();
   await expect(page.getByRole('article', { name: 'Answer' }).getByText('Booking confirmation is handled in')).toBeVisible();
-  await expect(page.getByText(`Shared by ${OWNER_LABEL}`)).toBeVisible();
+  await expect(page.getByText(`Shared by ${SHARER_NAME}`)).toBeVisible();
   const source = page.getByRole('link', { name: 'packages/features/bookings/lib/handleConfirmation.ts:42–118' });
   await expect(source).toHaveAttribute('href', new RegExp(`/blob/${SHA}/.*#L42-L118$`));
   state.answerRevoked = true;

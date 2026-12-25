@@ -18,6 +18,9 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.testclient import TestClient
 
+import httpx
+from supabase_auth.errors import AuthRetryableError
+
 import api.auth as auth
 from database import DatabaseConfigurationError
 
@@ -390,11 +393,38 @@ class FailureTests(AuthCacheTestCase):
         with self.assertRaises(HTTPException) as raised:
             auth.get_current_user(bearer(token))
         self.assertEqual(raised.exception.status_code, 503)
-        self.assertEqual(raised.exception.detail, "Supabase is not configured")
+        self.assertEqual(raised.exception.detail, "Sign-in could not be checked right now. Try again in a few minutes.")
         self.assertEqual(len(auth._auth_cache), 0)
 
         self.assertEqual(auth.get_current_user(bearer(token)).id, "user-1")
         self.assertEqual(self.get_user.call_count, 2)
+
+    def test_unreachable_supabase_returns_a_retryable_503_and_is_not_cached(self):
+        for outage in (
+            httpx.ReadTimeout("upstream-secret-host timed out"),
+            httpx.ConnectError("upstream-secret-host refused"),
+            AuthRetryableError("upstream-secret-host is down", 503),
+        ):
+            with self.subTest(outage=type(outage).__name__):
+                auth.clear_auth_cache()
+                self.get_user.reset_mock()
+                token = self.jwt(3600)
+                self.get_user.side_effect = [outage, user_response("user-1")]
+
+                with self.assertLogs("api.auth", "WARNING") as logs, self.assertRaises(HTTPException) as raised:
+                    auth.get_current_user(bearer(token))
+                self.assertEqual(raised.exception.status_code, 503)
+                self.assertEqual(
+                    raised.exception.detail,
+                    "Sign-in could not be checked right now. Please try again in a moment.",
+                )
+                self.assertEqual(raised.exception.headers, {"Retry-After": "5"})
+                self.assertIn(type(outage).__name__, logs.output[0])
+                self.assertNotIn(token, "".join(logs.output))
+                self.assertEqual(len(auth._auth_cache), 0)
+
+                # The same token works again as soon as Supabase answers.
+                self.assertEqual(auth.get_current_user(bearer(token)).id, "user-1")
 
     def test_http_exception_from_supabase_is_propagated_and_not_cached(self):
         token = self.jwt(3600)
@@ -417,7 +447,7 @@ class FailureTests(AuthCacheTestCase):
         ]
         expected = [
             (401, "Invalid access token or expired session"),
-            (503, "not configured"),
+            (503, "Sign-in could not be checked right now. Try again in a few minutes."),
             (401, "Authentication failed. Sign in again and retry."),
         ]
         for status_code, detail in expected:
@@ -1143,6 +1173,7 @@ sys.path.insert(0, sys.argv[1])
 # Only the claim parser is under test, so Supabase and Turso stay out of it.
 config = types.ModuleType("config")
 config.settings = types.SimpleNamespace(auth_cache_seconds=120)
+config.UserRequestLimiter = object
 database = types.ModuleType("database")
 database.supabase = None
 database.DatabaseConfigurationError = type("DatabaseConfigurationError", (RuntimeError,), {})
@@ -1282,7 +1313,7 @@ class PublicInterfaceTests(AuthCacheTestCase):
 
         cases = [
             (None, 401, "Invalid access token or expired session"),
-            (DatabaseConfigurationError("Supabase is not configured"), 503, "Supabase is not configured"),
+            (DatabaseConfigurationError("Supabase is not configured"), 503, "Sign-in could not be checked right now. Try again in a few minutes."),
             (RuntimeError("boom"), 401, "Authentication failed. Sign in again and retry."),
         ]
         for index, (outcome, status_code, detail) in enumerate(cases):

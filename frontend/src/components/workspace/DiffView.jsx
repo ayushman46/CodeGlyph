@@ -2,6 +2,7 @@ import { ChevronsDownUp, ChevronsUpDown } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
 import { diffLines, toHunks, toRows, toSplitRows, wordDiff } from '../../lib/diff';
 import { describeEolChange, exactStats } from '../../lib/eol';
+import { codePointLabel, hiddenCharTitle, splitHidden } from '../../lib/hiddenChars';
 import { planDiffRender } from '../../lib/renderPlan';
 
 const ROW_RENDER_LIMIT = 4000;
@@ -60,14 +61,30 @@ const wordHighlights = (rows) => {
   return highlights;
 };
 
+// Hidden and bidirectional characters are spelled out, so the line reads in
+// the order it is committed. Only the rendering changes, never the content.
+const VisibleText = ({ text, ...context }) => splitHidden(text, context).map((piece, index) => (
+  piece.char
+    // eslint-disable-next-line react/no-array-index-key
+    ? <span key={index} className="hidden-char" title={hiddenCharTitle(piece.char)}>[{codePointLabel(piece.char)}]</span>
+    : piece.text
+));
+
 const LineText = ({ row, segments }) => {
-  if (!segments) return <>{row.text || ' '}</>;
+  // Line 1 of the side the row belongs to may open with a byte order mark.
+  const fileStart = (row.kind === 'del' ? row.oldNo : row.newNo) === 1;
+  if (!segments) return row.text ? <VisibleText text={row.text} fileStart={fileStart} /> : <> </>;
   return segments.map((segment, index) => (
     <span
       key={index}
       className={segment.changed ? (row.kind === 'add' ? 'rounded-[3px] bg-diff-add-strong' : 'rounded-[3px] bg-diff-del-strong') : undefined}
     >
-      {segment.text}
+      <VisibleText
+        text={segment.text}
+        fileStart={fileStart && index === 0}
+        before={segments[index - 1]?.text.slice(-1)}
+        after={segments[index + 1]?.text.slice(0, 1)}
+      />
     </span>
   ));
 };
@@ -91,7 +108,7 @@ const SplitCellView = ({ cell, segments }) => {
     <>
       <td className={`w-12 select-none border-r border-code-line px-2 text-right align-top ${style.gutter}`}>{cell.no ?? ''}</td>
       <td className={`whitespace-pre-wrap break-all px-3 align-top ${style.row} ${style.text}`}>
-        <LineText row={{ kind: cell.kind, text: cell.text }} segments={segments} />
+        <LineText row={{ kind: cell.kind, text: cell.text, oldNo: cell.no, newNo: cell.no }} segments={segments} />
       </td>
     </>
   );

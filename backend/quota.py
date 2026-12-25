@@ -7,10 +7,20 @@ that are currently indexed, not on temporary clone size or excluded files.
 
 from __future__ import annotations
 
+import logging
+import math
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
+
+from fastapi import HTTPException
 
 from config import settings
+
+logger = logging.getLogger(__name__)
+
+# Daily counters older than this are removed; only today's row is ever read.
+_USAGE_COUNTER_DAYS = 35
+_counters_pruned_on = ""
 
 
 class RepositoryQuotaExceededError(ValueError):
@@ -41,8 +51,8 @@ def format_bytes(value: int) -> str:
     return f"{rendered} {unit}"
 
 
-async def get_account_usage(store, user_id: str) -> dict[str, Any]:
-    """Return plan, quota, and current indexed bytes for one account."""
+async def get_account_plan(store, user_id: str) -> tuple[str, str, int]:
+    """The account's current plan, its status and its indexed-source quota in bytes."""
     entitlement = await store.fetch_one(
         "SELECT plan, quota_bytes, status, updated_at FROM account_entitlements WHERE user_id = ?",
         [user_id],
@@ -69,6 +79,96 @@ async def get_account_usage(store, user_id: str) -> dict[str, Any]:
             status = "expired"
         plan = "explorer"
         quota_bytes = settings.free_codebase_bytes
+    return plan, status, quota_bytes
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _daily_limit(kind: str, plan: str) -> int:
+    if kind == "index":
+        return settings.team_daily_index_runs if plan == "team" else settings.free_daily_index_runs
+    return settings.team_daily_questions if plan == "team" else settings.free_daily_questions
+
+
+def _daily_limit_error(kind: str, limit: int, now: datetime) -> HTTPException:
+    midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    seconds = max(1, math.ceil((midnight - now).total_seconds()))
+    if seconds >= 5_400:
+        wait = f"about {round(seconds / 3_600)} hours"
+    elif seconds >= 120:
+        wait = f"about {round(seconds / 60)} minutes"
+    else:
+        wait = "about a minute"
+    if kind == "index":
+        used = f"You've reached today's limit of {limit:,} indexing runs."
+    else:
+        used = (
+            f"This request would go over today's limit of {limit:,} questions "
+            f"(an Edit & PR request counts as {max(1, settings.edit_question_cost)})."
+        )
+    return HTTPException(
+        status_code=429,
+        detail=f"{used} The limit resets at 00:00 UTC, in {wait}. Try again then.",
+        headers={"Retry-After": str(seconds)},
+    )
+
+
+async def reserve_daily_usage(store, user_id: str, kind: Literal["question", "index"], units: int = 1) -> None:
+    """Count ``units`` against the account's allowance for this UTC day, or raise a 429.
+
+    One conditional upsert both checks and counts, so concurrent requests
+    cannot pass together, and a refused request is not counted. When the
+    counter cannot be used (``09_usage_limits.sql`` not applied, a database
+    hiccup) the request is allowed and the problem is logged: the per-minute
+    limits still apply, and an accounting fault must not stop answers.
+    """
+    units = max(1, units)
+    now = _utc_now()
+    day = now.date().isoformat()
+    try:
+        plan, _status, _quota = await get_account_plan(store, user_id)
+        limit = _daily_limit(kind, plan)
+        if limit <= 0:
+            return
+        # The upsert's WHERE does not guard the day's first insert.
+        allowed = units <= limit
+        if allowed:
+            result = await store.execute(
+                "INSERT INTO usage_counters (user_id, day, kind, count) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(user_id, day, kind) DO UPDATE SET count = count + excluded.count "
+                "WHERE count + excluded.count <= ?",
+                [user_id, day, kind, units, limit],
+            )
+            allowed = result.rows_affected > 0
+    except Exception as error:
+        logger.warning("Daily usage was not counted (%s); allowing the request", type(error).__name__, exc_info=True)
+        return
+    if not allowed:
+        raise _daily_limit_error(kind, limit, now)
+    await _prune_usage_counters(store, now)
+
+
+async def _prune_usage_counters(store, now: datetime) -> None:
+    """Remove counters of long-past days, once per day and process (best effort)."""
+    global _counters_pruned_on
+    today = now.date().isoformat()
+    if _counters_pruned_on == today:
+        return
+    _counters_pruned_on = today
+    try:
+        await store.execute(
+            "DELETE FROM usage_counters WHERE day < ?",
+            [(now.date() - timedelta(days=_USAGE_COUNTER_DAYS)).isoformat()],
+        )
+    except Exception:
+        logger.warning("Could not remove old usage counters", exc_info=True)
+
+
+async def get_account_usage(store, user_id: str) -> dict[str, Any]:
+    """Return plan, quota, and current indexed bytes for one account."""
+    plan, status, quota_bytes = await get_account_plan(store, user_id)
     usage = await store.fetch_one(
         "SELECT COALESCE(SUM(rf.byte_size), 0) AS used_bytes "
         "FROM repo_files rf JOIN repos r ON r.id = rf.repo_id WHERE r.user_id = ?",
@@ -82,13 +182,15 @@ async def get_account_usage(store, user_id: str) -> dict[str, Any]:
     # source payload already stored in chunks and is intentionally limited to
     # repositories that have no manifest, so current indexes are never counted
     # twice. New indexes always use the exact manifest byte size above.
+    # The repositories are chosen first, so an account without legacy ones
+    # never reads its sections here.
     legacy_usage = await store.fetch_one(
         "SELECT COALESCE(SUM(length(CAST(c.content AS BLOB))), 0) AS used_bytes, "
         "COUNT(DISTINCT c.repo_id) AS legacy_repositories "
-        "FROM chunks c JOIN repos r ON r.id = c.repo_id "
-        "WHERE r.user_id = ? AND NOT EXISTS ("
-        "SELECT 1 FROM repo_files rf WHERE rf.repo_id = c.repo_id"
-        ")",
+        "FROM chunks c WHERE c.repo_id IN ("
+        "SELECT r.id FROM repos r WHERE r.user_id = ? AND NOT EXISTS ("
+        "SELECT 1 FROM repo_files rf WHERE rf.repo_id = r.id"
+        "))",
         [user_id],
     )
     legacy_bytes = _as_int((legacy_usage or {}).get("used_bytes"))

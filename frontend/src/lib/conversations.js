@@ -11,8 +11,21 @@ export const CONVERSATION_PARAM = 'c';
 /** Conversation ids are 32 lowercase hex characters (as the server makes them). */
 export const isConversationId = (value) => /^[0-9a-f]{32}$/.test(String(value ?? ''));
 
+const REMEMBERED_PREFIX = 'ci-conversation:';
+
 /** localStorage key remembering a repository's last open conversation. */
-export const rememberedConversationKey = (repoName) => `ci-conversation:${repoName}`;
+export const rememberedConversationKey = (repoName) => `${REMEMBERED_PREFIX}${repoName}`;
+
+/** Forget every repository's last open conversation (sign-out, or another account). */
+export const forgetConversations = (storage) => {
+  try {
+    // Collected first: removing while iterating would shift the indexes.
+    const keys = Array.from({ length: storage?.length || 0 }, (_, index) => storage.key(index));
+    keys.filter((key) => key?.startsWith(REMEMBERED_PREFIX)).forEach((key) => storage.removeItem(key));
+  } catch {
+    // Unavailable storage remembers nothing.
+  }
+};
 
 /**
  * The `?c=<id>` of a location when it is that repository's page

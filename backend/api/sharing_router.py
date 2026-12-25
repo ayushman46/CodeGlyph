@@ -36,6 +36,7 @@ from api.repository_state import (
     taken_repository_names,
     unique_alias,
 )
+from config import share_request_limiter
 from database import assert_turso_schema, get_turso_store
 from ingest.cloner import RepositoryValidationError, parse_github_repository
 
@@ -47,6 +48,9 @@ _TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
 _LABEL_MAX = 120
 # Active (unexpired, unrevoked) links per repository.
 MAX_ACTIVE_INVITES = 20
+# How long a revoked or expired invite is kept, so its link can still say why
+# it stopped working.
+_ENDED_INVITE_KEPT = timedelta(days=30)
 _INVALID_LINK = "This invite link isn't valid. Check that you copied the whole link, or ask for a new one."
 
 
@@ -83,15 +87,20 @@ def hash_token(token: str) -> str:
 # and the web app's. Request logs show the start of the token's stored hash
 # instead (enough to find its row), so logs never hold a working link.
 _TOKEN_IN_PATH = re.compile(r"^(/api/invites/|/api/shared-answers/|/invite/|/shared/answer/)([^/?#]+)")
+# GitHub returns its authorization code and our state in the callback's query
+# string; both are credentials until used, so the whole query is dropped.
+_OAUTH_CALLBACK_QUERY = re.compile(r"^(/api/github/callback/?)\?.*$", re.DOTALL)
 
 
 def redact_link_tokens(path: str) -> str:
-    """``path`` with an invite or answer link's token replaced by a fingerprint."""
-    return _TOKEN_IN_PATH.sub(lambda match: f"{match[1]}[token:{hash_token(match[2])[:8]}]", str(path or ""), count=1)
+    """``path`` without the secrets a URL can carry: an invite or answer link's
+    token becomes a fingerprint, and the GitHub callback's query is removed."""
+    path = _OAUTH_CALLBACK_QUERY.sub(r"\1?[redacted]", str(path or ""))
+    return _TOKEN_IN_PATH.sub(lambda match: f"{match[1]}[token:{hash_token(match[2])[:8]}]", path, count=1)
 
 
 class RedactLinkTokens(logging.Filter):
-    """Redacts link tokens in uvicorn's access log ("%s - "%s %s HTTP/%s" %d")."""
+    """Redacts link tokens and OAuth codes in uvicorn's access log ("%s - "%s %s HTTP/%s" %d")."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
@@ -100,20 +109,47 @@ class RedactLinkTokens(logging.Filter):
         return True
 
 
-def account_label(user: Any) -> str:
-    """How other people see this account: email, else name, else its id."""
+def _account_profile(user: Any) -> tuple[Any, dict[str, Any]]:
+    """The account's email and profile metadata from the sign-in provider."""
     raw = getattr(user, "raw_user", None)
     if isinstance(raw, dict):
         email, metadata = raw.get("email"), raw.get("user_metadata")
     else:
         email, metadata = getattr(raw, "email", None), getattr(raw, "user_metadata", None)
-    metadata = metadata if isinstance(metadata, dict) else {}
+    return email, metadata if isinstance(metadata, dict) else {}
+
+
+def account_label(user: Any) -> str:
+    """How an owner and their invited members see each other: email, else name,
+    else the account id. Use ``public_label`` for anything a wider audience sees."""
+    email, metadata = _account_profile(user)
     name = metadata.get("full_name") or metadata.get("name")
     for candidate in (email, name, getattr(user, "id", "")):
         text = " ".join(str(candidate or "").split())
         if text:
             return text[:_LABEL_MAX]
     return "A teammate"
+
+
+PUBLIC_LABEL_FALLBACK = "A CodeGlyph user"
+
+
+def public_label(user: Any) -> str:
+    """How anyone with a shared-answer link sees this account: its name, never
+    its email or id."""
+    _email, metadata = _account_profile(user)
+    for candidate in (metadata.get("full_name"), metadata.get("name")):
+        text = " ".join(str(candidate or "").split())
+        if text and "@" not in text:
+            return text[:_LABEL_MAX]
+    return PUBLIC_LABEL_FALLBACK
+
+
+def _public_shared_by(stored: Any, user_id: Any) -> str:
+    """The sharer's name from a snapshot. Older snapshots hold the account's
+    email or id, which are not shown to link holders."""
+    text = str(stored or "").strip()
+    return PUBLIC_LABEL_FALLBACK if not text or "@" in text or text == str(user_id) else text
 
 
 def _full_name(github_url: Any) -> str:
@@ -167,6 +203,27 @@ async def _store():
     return get_turso_store()
 
 
+async def _take_link_allowance(user_id: str) -> None:
+    """Count one new invite or answer link against the person's per-minute allowance."""
+    try:
+        await share_request_limiter.acquire(user_id)
+    except RuntimeError as error:
+        raise HTTPException(
+            status_code=429,
+            detail="You've created a lot of links in a short time. Wait a minute, then try again.",
+            headers={"Retry-After": "60"},
+        ) from error
+    await share_request_limiter.release(user_id)
+
+
+async def _delete_ended_links(store, sql: str, args: list[Any]) -> None:
+    """Best-effort cleanup of links that ended a while ago; never fails the request."""
+    try:
+        await store.execute_idempotent(sql, args)
+    except Exception:
+        logger.warning("Could not delete ended share links", exc_info=True)
+
+
 # ------------------------------------------------------------------ owner
 
 
@@ -210,16 +267,16 @@ async def create_invite(repo_name: str, payload: InviteRequest, current_user=Dep
     try:
         store = await _store()
         access = await resolve_repository_access(store, current_user.id, repo_name, permission="manage")
+        await _take_link_allowance(current_user.id)
         now = _now()
-        active = await store.fetch_one(
-            "SELECT COUNT(*) AS count FROM repo_invites WHERE repo_id = ? AND revoked_at IS NULL AND expires_at > ?",
-            [access["id"], _iso(now)],
+        # Links that ended long ago are dropped, except those a member joined with.
+        ended = _iso(now - _ENDED_INVITE_KEPT)
+        await _delete_ended_links(
+            store,
+            "DELETE FROM repo_invites WHERE repo_id = ? AND (revoked_at < ? OR expires_at < ?) AND NOT EXISTS "
+            "(SELECT 1 FROM repo_members m WHERE m.repo_id = repo_invites.repo_id AND m.invite_id = repo_invites.id)",
+            [access["id"], ended, ended],
         )
-        if int((active or {}).get("count") or 0) >= MAX_ACTIVE_INVITES:
-            raise HTTPException(
-                status_code=409,
-                detail=f"This repository already has {MAX_ACTIVE_INVITES} active invite links. Revoke one you no longer need first.",
-            )
         token = secrets.token_urlsafe(32)
         invite = {
             "id": str(uuid4()),
@@ -229,12 +286,20 @@ async def create_invite(repo_name: str, payload: InviteRequest, current_user=Dep
             "token_hint": token[-4:],
             "accepted_count": 0,
         }
-        await store.execute(
+        # Counted in the insert itself, so parallel requests cannot pass the cap.
+        created = await store.execute(
             "INSERT INTO repo_invites (id, repo_id, created_by, token_hash, token_hint, role, owner_label, created_at, expires_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE "
+            "(SELECT COUNT(*) FROM repo_invites WHERE repo_id = ? AND revoked_at IS NULL AND expires_at > ?) < ?",
             [invite["id"], access["id"], current_user.id, hash_token(token), invite["token_hint"], payload.role,
-             account_label(current_user), invite["created_at"], invite["expires_at"]],
+             account_label(current_user), invite["created_at"], invite["expires_at"],
+             access["id"], _iso(now), MAX_ACTIVE_INVITES],
         )
+        if not created.rows_affected:
+            raise HTTPException(
+                status_code=409,
+                detail=f"This repository already has {MAX_ACTIVE_INVITES} active invite links. Revoke one you no longer need first.",
+            )
         return {"invite": _public_invite(invite, now), "token": token, "path": f"{INVITE_PATH}{token}"}
     except Exception as error:
         _storage_errors("create the invite link")(error)
@@ -400,6 +465,15 @@ def _removed_since_invite(membership: dict[str, Any] | None, invite: dict[str, A
     return _decided_since_invite(membership.get("owner_removed_at"), invite)
 
 
+def _refuse_if_removed(membership: dict[str, Any] | None, invite: dict[str, Any]) -> None:
+    if _removed_since_invite(membership, invite):
+        raise HTTPException(
+            status_code=403,
+            detail=f"{invite.get('owner_label') or 'the owner'} removed your access to this repository after this link was created. Ask them for a new link.",
+            headers={"X-Error-Code": "share_removed"},
+        )
+
+
 def _join_role(membership: dict[str, Any] | None, invite: dict[str, Any]) -> str:
     """The role joining with ``invite`` gives: the link's, unless the person
     was a member before and the owner set their role after the link was made.
@@ -451,20 +525,17 @@ async def accept_invite(token: str, current_user=Depends(get_current_user)):
     try:
         store = await _store()
         invite = await _load_invite(store, token)
-        owner = invite.get("owner_label") or "the owner"
         if invite["owner_id"] == current_user.id:
             raise HTTPException(status_code=409, detail="You own this repository already. Open it from your workspace.")
         membership = await _membership(store, invite["repo_id"], current_user.id)
         if membership and not membership.get("removed_at"):
             # Joining again never changes a role the owner has set.
             return {"repo_name": membership["alias"], "role": membership["role"], "joined": False}
-        if _removed_since_invite(membership, invite):
-            raise HTTPException(
-                status_code=403,
-                detail=f"{owner} removed your access to this repository after this link was created. Ask them for a new link.",
-                headers={"X-Error-Code": "share_removed"},
-            )
+        _refuse_if_removed(membership, invite)
         now = _iso(_now())
+        # The writes below re-check what was read above: the owner may revoke
+        # the link, remove the person or change their role in the meantime.
+        link_works = "EXISTS (SELECT 1 FROM repo_invites WHERE id = ? AND revoked_at IS NULL AND expires_at > ?)"
         values = [_join_role(membership, invite), account_label(current_user), invite.get("owner_label") or "", invite["id"], now, now]
         for _attempt in range(3):
             alias = unique_alias(str(invite["repo_name"]), await taken_repository_names(store, current_user.id))
@@ -475,14 +546,18 @@ async def accept_invite(token: str, current_user=Depends(get_current_user)):
                     await store.execute(
                         "UPDATE repo_members SET role = ?, member_label = ?, owner_label = ?, invite_id = ?, joined_at = ?, "
                         "updated_at = ?, alias = ?, removed_at = NULL, left_at = NULL "
-                        "WHERE repo_id = ? AND user_id = ? AND removed_at IS NOT NULL",
-                        [*values, alias, invite["repo_id"], current_user.id],
+                        "WHERE repo_id = ? AND user_id = ? AND removed_at IS NOT NULL "
+                        "AND COALESCE(owner_removed_at, '') = ? AND COALESCE(role_changed_at, '') = ? "
+                        f"AND {link_works}",
+                        [*values, alias, invite["repo_id"], current_user.id,
+                         membership.get("owner_removed_at") or "", membership.get("role_changed_at") or "",
+                         invite["id"], now],
                     )
                 else:
                     await store.execute(
                         "INSERT INTO repo_members (role, member_label, owner_label, invite_id, joined_at, updated_at, alias, repo_id, user_id) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(repo_id, user_id) DO NOTHING",
-                        [*values, alias, invite["repo_id"], current_user.id],
+                        f"SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE {link_works} ON CONFLICT(repo_id, user_id) DO NOTHING",
+                        [*values, alias, invite["repo_id"], current_user.id, invite["id"], now],
                     )
             except Exception as error:
                 # Another request took the alias in the meantime: pick again.
@@ -492,8 +567,12 @@ async def accept_invite(token: str, current_user=Depends(get_current_user)):
             break
         else:
             raise HTTPException(status_code=409, detail="Joining collided with another request. Open the link again.")
+        # The stored row decides, not this request's own write: a parallel
+        # request by the same person may have joined first.
         joined = await _membership(store, invite["repo_id"], current_user.id)
         if not joined or joined.get("removed_at"):
+            await _load_invite(store, token)  # says so when the link was revoked or expired
+            _refuse_if_removed(joined, invite)
             raise HTTPException(status_code=409, detail="Joining collided with another request. Open the link again.")
         await store.execute("UPDATE repo_invites SET accepted_count = accepted_count + 1 WHERE id = ?", [invite["id"]])
         return {"repo_name": joined["alias"], "role": joined["role"], "joined": True}
@@ -507,6 +586,8 @@ async def accept_invite(token: str, current_user=Depends(get_current_user)):
 ANSWER_PATH = "/shared/answer/"
 # Active answer links per person.
 MAX_ACTIVE_ANSWER_SHARES = 200
+# How long a revoked link's (emptied) row is kept, so stopping twice still succeeds.
+_REVOKED_SHARE_KEPT = timedelta(days=1)
 _ANSWER_UNAVAILABLE = (
     "This shared answer isn't available. The link may be incomplete, or the answer is no longer shared."
 )
@@ -516,9 +597,9 @@ _CITATION_FIELDS = ("file_path", "start_line", "end_line", "github_url", "langua
 
 class AnswerShareRequest(BaseModel):
     repo_name: str = Field(min_length=1, max_length=200)
-    # The stored message id (an answer loaded from history) and/or the answer
-    # text (an answer streamed in this session, whose stored id the page does
-    # not know). Either way the snapshot is copied from the stored message.
+    # The stored message id, and/or the answer text for a page that does not
+    # know the id (the text must then match one saved answer only). Either way
+    # the snapshot is copied from the stored message.
     message_id: str = Field(default="", max_length=100)
     answer: str = Field(default="", max_length=200_000)
 
@@ -555,22 +636,28 @@ async def share_answer(payload: AnswerShareRequest, current_user=Depends(get_cur
         if payload.message_id:
             message = await store.fetch_one(select + "AND id = ?", [access["id"], current_user.id, payload.message_id])
         if not message and payload.answer.strip():
-            message = await store.fetch_one(
-                select + "AND content = ? ORDER BY created_at DESC LIMIT 1", [access["id"], current_user.id, payload.answer],
+            matches = await store.fetch_all(
+                select + "AND content = ? ORDER BY created_at DESC LIMIT 2", [access["id"], current_user.id, payload.answer],
             )
+            # The same text can answer questions in different conversations
+            # (the "no evidence" reply does). Guessing could publish the
+            # question of another, private one.
+            if len(matches) > 1:
+                raise HTTPException(
+                    status_code=409,
+                    detail="You have more than one saved answer with this text. Reload the conversation, then share the answer again.",
+                )
+            message = matches[0] if matches else None
         if not message:
             raise HTTPException(
                 status_code=404,
                 detail="That answer isn't saved in your conversation, so it can't be shared. Ask again, then share the new answer.",
             )
-        active = await store.fetch_one(
-            "SELECT COUNT(*) AS count FROM answer_shares WHERE user_id = ? AND revoked_at IS NULL", [current_user.id],
+        await _take_link_allowance(current_user.id)
+        await _delete_ended_links(
+            store, "DELETE FROM answer_shares WHERE user_id = ? AND revoked_at < ?",
+            [current_user.id, _iso(_now() - _REVOKED_SHARE_KEPT)],
         )
-        if int((active or {}).get("count") or 0) >= MAX_ACTIVE_ANSWER_SHARES:
-            raise HTTPException(
-                status_code=409,
-                detail=f"You have {MAX_ACTIVE_ANSWER_SHARES} shared answers. Stop sharing some on your account page first.",
-            )
         # The question comes from the answer's own conversation only. A user
         # can have several conversations in one repository, and the nearest
         # earlier question by time may belong to a different, private one.
@@ -581,16 +668,24 @@ async def share_answer(payload: AnswerShareRequest, current_user=Depends(get_cur
             [access["id"], current_user.id, message.get("conversation_id"), message["created_at"]],
         )
         snapshot = _answer_snapshot(
-            str((question or {}).get("content") or ""), message, access["github_url"], account_label(current_user),
+            str((question or {}).get("content") or ""), message, access["github_url"], public_label(current_user),
         )
         token = secrets.token_urlsafe(32)
         share_id, created_at = str(uuid4()), _iso(_now())
-        await store.execute(
+        # Counted in the insert itself, so parallel requests cannot pass the cap.
+        created = await store.execute(
             "INSERT INTO answer_shares (id, user_id, repo_id, message_id, token_hash, snapshot_json, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "SELECT ?, ?, ?, ?, ?, ?, ? WHERE "
+            "(SELECT COUNT(*) FROM answer_shares WHERE user_id = ? AND revoked_at IS NULL) < ?",
             [share_id, current_user.id, access["id"], message["id"], hash_token(token),
-             json.dumps(snapshot, separators=(",", ":"), ensure_ascii=False), created_at],
+             json.dumps(snapshot, separators=(",", ":"), ensure_ascii=False), created_at,
+             current_user.id, MAX_ACTIVE_ANSWER_SHARES],
         )
+        if not created.rows_affected:
+            raise HTTPException(
+                status_code=409,
+                detail=f"You have {MAX_ACTIVE_ANSWER_SHARES} shared answers. Stop sharing some on your account page first.",
+            )
         return {"id": share_id, "token": token, "path": f"{ANSWER_PATH}{token}", "created_at": created_at}
     except Exception as error:
         _storage_errors("share the answer")(error)
@@ -613,7 +708,10 @@ async def open_shared_answer(token: str, current_user=Depends(get_current_user))
         if not row or not await repository_access_by_id(store, str(row["user_id"]), str(row["repo_id"])):
             raise unavailable
         snapshot = json.loads(row["snapshot_json"])
-        return {**snapshot, "id": row["id"], "shared_at": row["created_at"], "yours": row["user_id"] == current_user.id}
+        return {
+            **snapshot, "shared_by": _public_shared_by(snapshot.get("shared_by"), row["user_id"]),
+            "id": row["id"], "shared_at": row["created_at"], "yours": row["user_id"] == current_user.id,
+        }
     except Exception as error:
         _storage_errors("open the shared answer")(error)
 
@@ -625,8 +723,9 @@ async def list_answer_shares(current_user=Depends(get_current_user)):
         store = await _store()
         rows = await store.fetch_all(
             "SELECT id, snapshot_json, created_at FROM answer_shares WHERE user_id = ? AND revoked_at IS NULL "
-            "ORDER BY created_at DESC LIMIT 100",
-            [current_user.id],
+            # Every active link must be listed: this is the only place to stop one.
+            "ORDER BY created_at DESC, id DESC LIMIT ?",
+            [current_user.id, MAX_ACTIVE_ANSWER_SHARES],
         )
         shares = []
         for row in rows:
@@ -642,11 +741,12 @@ async def list_answer_shares(current_user=Depends(get_current_user)):
 
 @router.delete("/answers/shares/{share_id}")
 async def revoke_answer_share(share_id: str, current_user=Depends(get_current_user)):
-    """Stop sharing an answer: its link returns 404 from now on."""
+    """Stop sharing an answer: its link returns 404 from now on, and the copy
+    made for it is erased."""
     try:
         store = await _store()
         result = await store.execute(
-            "UPDATE answer_shares SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
+            "UPDATE answer_shares SET revoked_at = ?, snapshot_json = '{}' WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
             [_iso(_now()), share_id, current_user.id],
         )
         if not result.rows_affected:

@@ -1208,23 +1208,26 @@ class CloneRepoShallowTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_clones_the_canonical_url_into_a_unique_directory(self):
-        with patch("ingest.cloner.Repo.clone_from") as clone_from:
+        with patch("ingest.cloner.subprocess.Popen") as popen:
+            popen.return_value.wait.return_value = 0
             path = cloner.clone_repo_shallow("https://github.com/octocat/Hello-World/tree/main")
         self.assertTrue(Path(path).is_relative_to(self.repos_dir))
-        self.assertEqual(clone_from.call_args.args[:2], (CANONICAL, path))
-        self.assertEqual(clone_from.call_args.kwargs["depth"], 1)
+        command = popen.call_args.args[0]
+        self.assertEqual(command[:2], ["git", "clone"])
+        self.assertEqual(command[-3:], ["--", CANONICAL, path])
+        self.assertIn("--depth=1", command)
 
     def test_git_failure_raises_clone_error_and_removes_the_directory(self):
-        from git import GitCommandError
-        with patch("ingest.cloner.Repo.clone_from", side_effect=GitCommandError("clone", 128)):
+        with patch("ingest.cloner.subprocess.Popen") as popen, \
+                self.assertLogs("ingest.cloner", level="WARNING"):
+            popen.return_value.wait.return_value = 128
             with self.assertRaises(RepositoryCloneError) as raised:
                 cloner.clone_repo_shallow("octocat/Hello-World")
         self.assertFalse(raised.exception.not_found)
         self.assertEqual(os.listdir(self.repos_dir), [])
 
     def test_missing_git_executable_is_a_clone_error(self):
-        from git import GitCommandNotFound
-        with patch("ingest.cloner.Repo.clone_from", side_effect=GitCommandNotFound("git", "not found")):
+        with patch("ingest.cloner.subprocess.Popen", side_effect=FileNotFoundError("git")):
             with self.assertRaises(RepositoryCloneError) as raised:
                 cloner.clone_repo_shallow("octocat/Hello-World")
         self.assertIn("Git is not available", str(raised.exception))

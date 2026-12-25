@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  canEdit, canManage, canShareAnswer, citationLabel, detailUnder, editBlockedReason, expiryLabel, inviteProblem, inviteSentence, linkUrl,
+  answerShareTarget, canEdit, canManage, canShareAnswer, citationLabel, detailUnder, editBlockedReason, expiryLabel, inviteProblem, inviteSentence, linkUrl,
   isShared, isTransientFailure, membersLine, roleOf, sharedLine, splitRepos,
   demotedDescription, inviteJoinedWith, linkOutlivesDemotion, removeConfirmText, removedDescription,
 } from './sharing.js';
@@ -18,6 +18,17 @@ test('only a finished, written answer offers a share link', () => {
   for (const mode of ['error', 'greeting', 'editing_guidance', 'editing']) assert.equal(canShareAnswer({ ...answer, mode }), false);
   assert.equal(canShareAnswer({ ...answer, role: 'user' }), false);
   assert.equal(canShareAnswer(null), false);
+});
+
+test('an answer is shared by its stored id, and by its text only when the server gave no id', () => {
+  const content = 'No evidence was found.';
+  // Streamed and saved: the stored id, never the page's own id or the text.
+  assert.deepEqual(answerShareTarget({ id: 'page-1', message_id: 'stored-1', content }), { messageId: 'stored-1', answer: '' });
+  // Not saved: the same text in another conversation must not be shared instead.
+  assert.deepEqual(answerShareTarget({ id: 'page-1', message_id: null, content }), { messageId: '', answer: '' });
+  // Loaded from history, or a server that does not report the id.
+  assert.deepEqual(answerShareTarget({ id: 'stored-1', message_id: 'stored-1', content }), { messageId: 'stored-1', answer: content });
+  assert.deepEqual(answerShareTarget({ id: 'page-1', content }), { messageId: 'page-1', answer: content });
 });
 
 test('citation labels name the file and the line range', () => {

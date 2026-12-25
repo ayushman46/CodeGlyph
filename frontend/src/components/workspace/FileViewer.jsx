@@ -2,6 +2,7 @@ import {
   AlertCircle, AlertTriangle, Check, ChevronDown, ChevronUp, Code, Copy, ExternalLink, Eye, Link2, ListTree, RotateCcw, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { revealHidden } from '../../lib/hiddenChars';
 import { isBeyondEnd } from '../../lib/lines';
 import { highlightLines } from '../../lib/prism';
 import { basename, dirname, githubBlobUrl } from '../../lib/citations';
@@ -158,7 +159,7 @@ const FileViewer = ({
   useEffect(() => () => { if (frameRef.current) window.cancelAnimationFrame(frameRef.current); }, []);
   // The longest line fixes the table width, so windowing never makes the
   // horizontal scroll range jump.
-  const widestLine = useMemo(() => (virtual ? String(data?.content || '').split('\n').reduce((max, line) => Math.max(max, line.length), 0) : 0), [virtual, data]);
+  const widestLine = useMemo(() => (virtual ? String(data?.content || '').split('\n').reduce((max, line) => Math.max(max, revealHidden(line).length), 0) : 0), [virtual, data]);
 
   const totalLines = Number(data?.total_lines) || Number(data?.line_count) || lines.length;
   const truncated = Boolean(data?.truncated);

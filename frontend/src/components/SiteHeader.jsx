@@ -38,8 +38,10 @@ const skipToContent = (event) => {
 const Avatar = ({ user, size = 'h-8 w-8' }) => {
   const name = user?.user_metadata?.full_name || user?.email || 'Account';
   const avatar = user?.user_metadata?.avatar_url;
-  return avatar ? (
-    <img src={avatar} alt="" className={`${size} rounded-full border border-line object-cover`} referrerPolicy="no-referrer" />
+  // The URL that failed, not a flag, so a new avatar is still tried.
+  const [failedAvatar, setFailedAvatar] = useState(null);
+  return avatar && avatar !== failedAvatar ? (
+    <img src={avatar} alt="" onError={() => setFailedAvatar(avatar)} className={`${size} rounded-full border border-line object-cover`} referrerPolicy="no-referrer" />
   ) : (
     <span className={`${size} flex items-center justify-center rounded-full bg-accent text-[14px] font-medium uppercase text-accent-ink`}>
       {name.slice(0, 1)}

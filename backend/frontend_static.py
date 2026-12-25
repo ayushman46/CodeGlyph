@@ -19,8 +19,11 @@ from __future__ import annotations
 
 import mimetypes
 import os
+import stat
+from pathlib import Path
 
 from starlette.datastructures import Headers
+from starlette.exceptions import HTTPException
 from starlette.responses import FileResponse, Response
 from starlette.staticfiles import NotModifiedResponse, StaticFiles
 from starlette.types import Scope
@@ -85,6 +88,27 @@ class HashedAssets(StaticFiles):
         if self.is_not_modified(response.headers, request_headers):
             return NotModifiedResponse(response.headers)
         return response
+
+
+def site_file(dist: Path, path: str) -> Path:
+    """The file in ``dist`` that answers ``path``: itself when it exists there,
+    else ``index.html`` for the client-side router.
+
+    A path the filesystem cannot look up (a null byte, an over-long segment) is
+    a 404. Left alone, the error would become a 500 without security headers.
+    """
+    index = dist / "index.html"
+    if not path:
+        return index
+    try:
+        requested = (dist / path).resolve()
+        if requested.is_relative_to(dist.resolve()) and stat.S_ISREG(os.stat(requested).st_mode):
+            return requested
+    except (FileNotFoundError, NotADirectoryError):
+        return index
+    except (OSError, ValueError):
+        raise HTTPException(status_code=404, detail="Not Found") from None
+    return index
 
 
 def revalidated_file(path: str | os.PathLike[str]) -> FileResponse:

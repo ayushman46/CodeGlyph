@@ -23,9 +23,10 @@ api.interceptors.request.use(async (config) => {
 });
 
 /**
- * Tell the API to forget the cached sessions of a user who just signed out.
- * The token is passed in because the stored session is already gone by then;
- * plain fetch keeps the request away from the interceptor above.
+ * Ask the API to revoke a user's sessions and forget the ones it has cached.
+ * Sent while the token is still valid, because the API has to verify it
+ * first. The token is passed in because the stored session is already gone
+ * by then; plain fetch keeps the request away from the interceptor above.
  */
 export const notifySignedOut = async (accessToken) => {
   if (!accessToken) return;

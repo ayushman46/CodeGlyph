@@ -8,7 +8,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { errorMessage, searchRepository } from '../../api/client';
 import { citationsToSources, shouldPaceReply } from '../../lib/ai/streamingText';
-import { absenceTerms, markdownSection, pathsStatedAbsent, searchName, splitSearchMatches, termsNotInEvidence, unbackedPaths, withoutInterruptionNote } from '../../lib/answerText';
+import { absenceTerms, markdownSection, pathsStatedAbsent, searchName, splitSearchMatches, termsNotInEvidence, unbackedPaths, withoutInterruptionNote, withoutRemoteImages } from '../../lib/answerText';
 import {
   answerLinkTarget, basename, citationExcerpt, citationTarget, compactPath, formatLines, groupByDirectory, markdownWithPermalinks,
   SUGGESTED_ONLY_NOTE, identifierIssueLabel, importClaimSpans, manifestReference, matchCitation, normaliseCitationMarkdown, referenceReasonLabel, resolveReference, summariseReferences, withinClaimSpans,
@@ -371,7 +371,7 @@ const ERROR_TITLES = {
   0: 'Could not reach the server',
   409: 'This repository is still indexing',
   422: 'This question could not be sent',
-  429: 'Too many questions at once',
+  429: 'Question limit reached',
   503: 'The answer service is unavailable',
   504: 'The connection stalled',
 };
@@ -675,20 +675,21 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
   const settled = !message.streaming && isSettled;
   const canCopySections = settled && !isUser && message.mode !== 'error';
 
-  // Copying links every reference to its lines on GitHub at the answer's commit.
+  // Copying links every reference to its lines on GitHub at the answer's commit,
+  // and turns images into links: the text must not load them elsewhere either.
   const linkTarget = useMemo(
     () => ({ ...(answerLinkTarget(message, repo) || {}), citations, answerReferences: message.answer_references }),
     [message, repo, citations],
   );
-  const replyCopyText = useMemo(
-    () => (settled ? markdownWithPermalinks(message.content || '', linkTarget) : message.content || ''),
-    [settled, message.content, linkTarget],
+  // Built when copied: it parses the whole answer, too slow to repeat per token.
+  const copyReply = () => navigator.clipboard.writeText(
+    withoutRemoteImages(settled ? markdownWithPermalinks(message.content || '', linkTarget) : message.content),
   );
   // Read when a section is copied, so headings need not re-render per token.
   const sectionSource = useRef({ markdown, linkTarget });
   sectionSource.current = { markdown, linkTarget };
   const getSection = useCallback(
-    (line) => markdownWithPermalinks(markdownSection(sectionSource.current.markdown, line), sectionSource.current.linkTarget),
+    (line) => withoutRemoteImages(markdownWithPermalinks(markdownSection(sectionSource.current.markdown, line), sectionSource.current.linkTarget)),
     [],
   );
   const missingNames = useMemo(() => new Map(
@@ -993,7 +994,7 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
           // The model-unavailable and stopped-partway notices offer their own Try again.
           <StreamingText
             status={replyStatus}
-            copyText={replyCopyText}
+            onCopy={copyReply}
             onRetry={canRetry && message.mode !== 'retrieval_fallback' && !stoppedEarly ? onRegenerate : undefined}
             sources={sources}
             sourcesIcon={FileCode2}

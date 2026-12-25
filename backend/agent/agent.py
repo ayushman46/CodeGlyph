@@ -3,7 +3,7 @@
 import logging
 from typing import AsyncIterator
 
-from agent.nemotron import AnswerRestart, LLMProviderError, complete, stream_complete
+from agent.nemotron import AnswerRestart, LLMProviderError, LocalRateLimitError, complete, stream_complete
 from config import get_alternate_chat_model, get_answer_model_options
 
 logger = logging.getLogger(__name__)
@@ -448,9 +448,10 @@ def _alternate_model(model_profile: str, workflow: str, error: Exception) -> str
     """The other configured chat model to try once after ``error``, or "".
 
     Questions only (edits have their own fallback model). Authentication
-    failures are not retried: every model shares the key.
+    failures are not retried: every model shares the key. The same goes for
+    this server's own request limit, where a second try would only wait again.
     """
-    if workflow == "editing" or model_profile == "code":
+    if workflow == "editing" or model_profile == "code" or isinstance(error, LocalRateLimitError):
         return ""
     status = getattr(error.__cause__, "status_code", None)
     if status == 401:

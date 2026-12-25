@@ -17,9 +17,15 @@ services:
     buildCommand: npm --prefix frontend ci && npm --prefix frontend run build && pip install -r backend/requirements.txt
     startCommand: uvicorn main:app --app-dir backend --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
+    # Deploy a commit only after its CI checks pass: startup also applies
+    # database migrations, so a failing commit must not get that far.
+    autoDeployTrigger: checksPass
     envVars:
+      # The version the backend is tested on. Releases before 3.12.6 have a slow
+      # tar header parser that an indexed repository can reach. Keep the value
+      # in render.env.example the same.
       - key: PYTHON_VERSION
-        value: 3.12.0
+        value: 3.12.11
       - key: VITE_API_BASE_URL
         value: /api
       - key: LOCAL_INGESTION_WORKER
@@ -67,6 +73,10 @@ services:
         sync: false
       - key: GITHUB_TOKEN_ENCRYPTION_KEY
         sync: false
+      # Optional: old key value(s), comma-separated, only while rotating the key.
+      - key: GITHUB_TOKEN_ENCRYPTION_KEY_PREVIOUS
+        sync: false
+      # Recommended: a random value separate from the encryption key.
       - key: EDITING_TICKET_SECRET
         sync: false
       - key: EDITING_TICKET_TTL_SECONDS

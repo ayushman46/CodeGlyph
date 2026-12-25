@@ -684,6 +684,8 @@ MIGRATIONS: tuple[tuple[str, frozenset[str]], ...] = (
     ("06_scale_and_editing.sql", frozenset({"repo_snapshots", "file_vectors", "repo_index_runs", "edit_proposals"})),
     ("07_conversations.sql", frozenset({"conversations"})),
     ("08_sharing.sql", frozenset({"repo_members", "repo_invites", "answer_shares"})),
+    # Optional like the sharing tables: not in REQUIRED_TABLES, see quota.py.
+    ("09_usage_limits.sql", frozenset({"retention_start", "usage_counters"})),
 )
 
 
@@ -790,7 +792,7 @@ async def assert_turso_schema() -> None:
             if missing:
                 raise DatabaseConfigurationError(
                     "Turso schema is missing required tables: " + ", ".join(missing)
-                    + ". Run the SQL files in turso/ (00 through 08) or enable AUTO_MIGRATE."
+                    + ". Run the SQL files in turso/ (00 through 09) or enable AUTO_MIGRATE."
                 )
         except DatabaseConfigurationError:
             raise
@@ -799,7 +801,7 @@ async def assert_turso_schema() -> None:
                 raise
             raise DatabaseConfigurationError(
                 "Turso schema is not initialized or is unavailable. Run the SQL files in turso/ "
-                "(00 through 08) in the Turso SQL shell, then restart the backend."
+                "(00 through 09) in the Turso SQL shell, then restart the backend."
             ) from error
         _turso_schema_verified = True
 

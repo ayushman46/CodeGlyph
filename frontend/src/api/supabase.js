@@ -2,6 +2,7 @@
 // rather than @supabase/supabase-js, which also bundles the database,
 // storage, realtime and functions clients on every page.
 import { AuthClient } from '@supabase/auth-js';
+import { authClientOptions, authStorageKey, clearStoredSession } from '../lib/authSession.js';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
@@ -58,28 +59,26 @@ const sessionClient = (session) => ({
 
 export const isSupabaseConfigured = Boolean(E2E_SESSION) || Boolean(supabaseUrl && supabaseAnonKey && isValidUrl(supabaseUrl));
 
-/*
- * Configured exactly as createClient() configures its auth client (same URL,
- * headers, defaults and storage key), so sessions saved by earlier builds
- * keep working and the OAuth redirect flow is unchanged.
- */
-const authOnlyClient = (url, key) => {
-  const base = new URL(url.endsWith('/') ? url : `${url}/`);
-  return {
-    auth: new AuthClient({
-      url: new URL('auth/v1', base).href,
-      headers: { Authorization: `Bearer ${key}`, apikey: key },
-      storageKey: `sb-${base.hostname.split('.')[0]}-auth-token`,
-      autoRefreshToken: true,
-      persistSession: true,
-      detectSessionInUrl: true,
-      flowType: 'implicit',
-    }),
-  };
-};
+// The client reads the page's URL once, while it is constructed here.
+const authOnlyClient = (url, key) => ({
+  auth: new AuthClient(authClientOptions(url, key, { pathname: window.location.pathname })),
+});
 
 export const supabase = E2E_SESSION
   ? sessionClient(E2E_SESSION)
   : isSupabaseConfigured
     ? authOnlyClient(supabaseUrl, supabaseAnonKey)
     : sessionClient(null);
+
+/**
+ * Remove the stored session from this browser, whatever the network does.
+ * The test and unconfigured clients store none.
+ */
+export const forgetStoredSession = () => {
+  if (E2E_SESSION || !isSupabaseConfigured) return;
+  try {
+    clearStoredSession(window.localStorage, authStorageKey(supabaseUrl));
+  } catch {
+    // Blocked storage holds no session.
+  }
+};

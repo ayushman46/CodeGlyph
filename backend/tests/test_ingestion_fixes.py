@@ -488,6 +488,71 @@ class LifecycleTests(DatabaseCase):
         self.assertEqual(await pipeline.get_repo_chunk_count(self.store, "repo-1"), 0)
 
 
+class UnqueuedRepositoryTests(DatabaseCase):
+    """A repository whose job was never written must not stay queued forever."""
+
+    async def age_repo(self, seconds, repo_id="repo-1"):
+        await self.store.execute("UPDATE repos SET updated_at = ? WHERE id = ?", [iso(seconds), repo_id])
+
+    async def status(self, repo_id="repo-1"):
+        return (await self.store.fetch_one("SELECT status FROM repos WHERE id = ?", [repo_id]))["status"]
+
+    async def test_old_queued_repo_without_a_job_fails_and_can_be_added_again(self):
+        from ingest.local_worker import run_recovery_sweep
+        repo_id, _ = await pipeline.ensure_repo_record(self.store, URL, USER)
+        await self.age_repo(3600, repo_id)
+        with self.assertRaises(pipeline.IngestionConflictError):
+            await pipeline.ensure_repo_record(self.store, URL, USER)
+
+        await run_recovery_sweep(self.store)
+
+        self.assertEqual(await self.status(repo_id), "failed")
+        self.assertFalse((await self.repo_view())["is_indexing"])
+        self.assertEqual(await pipeline.recover_unqueued_repos(self.store), 0)
+        again, _ = await pipeline.ensure_repo_record(self.store, URL, USER)
+        self.assertEqual(again, repo_id)
+        await pipeline.enqueue_ingestion_job(self.store, URL, USER, repo_id)
+        self.assertTrue((await self.repo_view())["is_indexing"])
+
+    async def test_recent_queued_repo_without_a_job_is_untouched(self):
+        await self.add_repo()
+        self.assertEqual(await pipeline.recover_unqueued_repos(self.store), 0)
+        self.assertEqual(await self.status(), "queued")
+
+    async def test_queued_repo_with_a_job_and_running_repo_without_one_are_untouched(self):
+        await self.add_repo()
+        await self.add_job(status="queued")
+        await self.age_repo(3600)
+        self.assertEqual(await pipeline.recover_unqueued_repos(self.store), 0)
+        self.assertEqual(await self.status(), "queued")
+        await self.store.execute("DELETE FROM ingestion_jobs", [])
+        await self.store.execute("UPDATE repos SET status = 'embedding'", [])
+        self.assertEqual(await pipeline.recover_unqueued_repos(self.store), 0)
+        self.assertEqual(await self.status(), "embedding")
+
+    async def test_previous_index_is_republished(self):
+        await self.add_repo(chunk_count=2)
+        await self.add_chunks("repo-1", "old:", "a.py", 2)
+        await self.age_repo(3600)
+        self.assertEqual(await pipeline.recover_unqueued_repos(self.store), 1)
+        self.assertEqual(await self.status(), "ready")
+        self.assertEqual(await self.count("SELECT COUNT(*) AS count FROM chunks", []), 2)
+
+    async def test_job_written_after_the_sweep_read_wins(self):
+        await self.add_repo()
+        await self.age_repo(3600)
+        real_fetch_all = self.store.fetch_all
+
+        async def fetch_then_enqueue(*args, **kwargs):
+            rows = await real_fetch_all(*args, **kwargs)
+            await self.add_job(status="queued")
+            return rows
+
+        with patch.object(self.store, "fetch_all", fetch_then_enqueue):
+            self.assertEqual(await pipeline.recover_unqueued_repos(self.store), 0)
+        self.assertEqual(await self.status(), "queued")
+
+
 class PresentationTests(unittest.TestCase):
     def present(self, **row):
         from api.repository_state import present_repository

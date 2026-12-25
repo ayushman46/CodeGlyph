@@ -1,4 +1,6 @@
 import Prism from 'prismjs';
+import { markHiddenHtml } from './hiddenChars.js';
+import { shouldHighlight } from './highlightLimits.js';
 import { splitHighlightedLines } from './lines.js';
 import 'prismjs/components/prism-clike';
 import 'prismjs/components/prism-markup';
@@ -45,11 +47,11 @@ export const prismLanguage = (language) => {
 
 const escapeHtml = (value) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-/** Highlight one string; very large inputs are escaped instead (fast path). */
+/** Highlight one string; text that is too costly to colour is only escaped. */
 export const highlight = (code, language) => {
   const text = String(code ?? '');
   const resolved = prismLanguage(language);
-  if (resolved === 'plain' || text.length > 200_000) return escapeHtml(text);
+  if (resolved === 'plain' || !shouldHighlight(text, resolved)) return escapeHtml(text);
   try {
     return Prism.highlight(text, Prism.languages[resolved], resolved);
   } catch {
@@ -59,6 +61,8 @@ export const highlight = (code, language) => {
 
 /**
  * Highlight a whole file and split it back into per-line HTML so line
- * numbers and range highlighting work (see splitHighlightedLines).
+ * numbers and range highlighting work (see splitHighlightedLines). Hidden
+ * characters are shown as markers; `code` itself is never changed.
  */
-export const highlightLines = (code, language) => splitHighlightedLines(highlight(code, language), code);
+export const highlightLines = (code, language) => splitHighlightedLines(highlight(code, language), code)
+  .map((html, index) => markHiddenHtml(html, { fileStart: index === 0 }));
