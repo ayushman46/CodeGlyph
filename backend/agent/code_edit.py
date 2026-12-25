@@ -497,8 +497,14 @@ def verify_edit_ticket(secret: str, ticket: str, *, user_id: str, repo_name: str
         raise EditingAuthorizationError("Open this change from Code editing mode before continuing.")
     version, body, signature = parts
     signed = body if version == "v1" else f"v2.{body}"
-    expected = hmac.new(key, signed.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(signature, expected):
+    # Compare bytes and fail closed: compare_digest raises TypeError on a
+    # non-ASCII str, and the signature segment is caller-supplied.
+    try:
+        expected = hmac.new(key, signed.encode("utf-8"), hashlib.sha256).hexdigest()
+        signature_ok = hmac.compare_digest(signature.encode("utf-8"), expected.encode("ascii"))
+    except (TypeError, ValueError):
+        signature_ok = False
+    if not signature_ok:
         raise EditingAuthorizationError("The editing session is invalid. Start the review again.")
     try:
         payload = _ticket_payload(version, body)

@@ -548,7 +548,7 @@ async def share_answer(payload: AnswerShareRequest, current_user=Depends(get_cur
         store = await _store()
         access = await resolve_repository_access(store, current_user.id, payload.repo_name)
         select = (
-            "SELECT id, content, citations, created_at FROM chat_messages "
+            "SELECT id, content, citations, created_at, conversation_id FROM chat_messages "
             "WHERE repo_id = ? AND user_id = ? AND role = 'assistant' "
         )
         message = None
@@ -571,10 +571,14 @@ async def share_answer(payload: AnswerShareRequest, current_user=Depends(get_cur
                 status_code=409,
                 detail=f"You have {MAX_ACTIVE_ANSWER_SHARES} shared answers. Stop sharing some on your account page first.",
             )
+        # The question comes from the answer's own conversation only. A user
+        # can have several conversations in one repository, and the nearest
+        # earlier question by time may belong to a different, private one.
+        # `IS` also matches rows saved before conversations existed (NULL).
         question = await store.fetch_one(
-            "SELECT content FROM chat_messages WHERE repo_id = ? AND user_id = ? AND role = 'user' AND created_at <= ? "
-            "ORDER BY created_at DESC, id DESC LIMIT 1",
-            [access["id"], current_user.id, message["created_at"]],
+            "SELECT content FROM chat_messages WHERE repo_id = ? AND user_id = ? AND conversation_id IS ? "
+            "AND role = 'user' AND created_at <= ? ORDER BY created_at DESC, id DESC LIMIT 1",
+            [access["id"], current_user.id, message.get("conversation_id"), message["created_at"]],
         )
         snapshot = _answer_snapshot(
             str((question or {}).get("content") or ""), message, access["github_url"], account_label(current_user),

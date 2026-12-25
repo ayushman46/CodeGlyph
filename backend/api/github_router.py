@@ -45,6 +45,7 @@ from github.github_client import (
     is_object_sha,
     max_pr_files,
     open_pull_request,
+    revoke_token,
     validate_branch_name,
     validate_file_path,
 )
@@ -410,6 +411,39 @@ async def _load_token(store, user_id: str) -> tuple[str, str]:
     return token, str(row.get("github_username") or "github_user")
 
 
+async def _stored_token_for_revocation(store, user_id: str) -> str:
+    """The user's stored GitHub token in plaintext, or '' when unavailable.
+
+    Read-only and never raising: unlike ``_load_token`` it neither rewrites the
+    row nor answers with an HTTP error, so it is safe on the disconnect path.
+    """
+    try:
+        row = await store.fetch_one("SELECT access_token FROM user_github_tokens WHERE user_id = ?", [user_id])
+        value = str((row or {}).get("access_token") or "")
+        if not value:
+            return ""
+        try:
+            return decrypt_token(value, _token_key())
+        except Exception:
+            # Rows from before encryption hold the token itself; a "v1:" row
+            # that does not decrypt is unusable ciphertext.
+            return "" if value.startswith("v1:") else value
+    except Exception as error:
+        logger.warning("Could not read the stored GitHub token for revocation: %s", type(error).__name__)
+        return ""
+
+
+async def _revoke_at_github(access_token: str) -> bool:
+    """Ask GitHub to revoke a token. Best-effort: never raises, never blocks a caller's own work."""
+    if not access_token or not settings.github_client_id.strip() or not settings.github_client_secret.strip():
+        return False
+    try:
+        return bool(await revoke_token(settings.github_client_id, settings.github_client_secret, access_token))
+    except Exception as error:
+        logger.warning("GitHub token revocation failed: %s", type(error).__name__)
+        return False
+
+
 async def _consume_state(store, state: str) -> dict[str, Any] | None:
     """Consume an unexpired state regardless of user (legacy helper)."""
     state_hash = hashlib.sha256(state.encode("utf-8")).hexdigest()
@@ -541,12 +575,17 @@ async def github_complete(payload: CompleteGithubRequest, request: Request = Non
         profile = await get_authenticated_user(access_token)
         username = str(profile.get("login") or "github_user")[:100]
         encrypted = encrypt_token(access_token, _token_key())
+        previous_token = await _stored_token_for_revocation(store, current_user.id)
         await store.execute(
             "INSERT INTO user_github_tokens (user_id, github_user_id, github_username, access_token, scope, updated_at) VALUES (?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(user_id) DO UPDATE SET github_user_id = excluded.github_user_id, github_username = excluded.github_username, "
             "access_token = excluded.access_token, scope = excluded.scope, updated_at = excluded.updated_at",
             [current_user.id, str(profile.get("id") or ""), username, encrypted, str(token_data.get("scope") or "public_repo"), _timestamp()],
         )
+        # The replaced token must stop working at GitHub too. GitHub may hand
+        # back the same token on a re-authorization: never revoke that one.
+        if previous_token and previous_token != access_token:
+            await _revoke_at_github(previous_token)
         return {"connected": True, "github_username": username, "redirect_to": state_row.get("redirect_to") or "/app"}
     except TokenCryptoError as error:
         logger.error("GitHub OAuth token encryption is not configured correctly")
@@ -567,6 +606,9 @@ async def github_disconnect(current_user=Depends(get_current_user)):
     try:
         store = get_turso_store()
         await _ensure_github_table(store)
+        # Revoke at GitHub first (the token is gone after the delete), but
+        # best-effort: no GitHub or decryption failure may keep the row.
+        await _revoke_at_github(await _stored_token_for_revocation(store, current_user.id))
         await store.execute("DELETE FROM user_github_tokens WHERE user_id = ?", [current_user.id])
         return {"disconnected": True}
     except Exception as error:
@@ -653,7 +695,7 @@ async def push_pr(payload: PushPRRequest, current_user=Depends(get_current_user)
         # Validate before any GitHub call: an invalid name used to be rejected
         # only after the user's account had already been given a new fork.
         target_branch = validate_branch_name(
-            payload.branch_name.strip() or f"codebase-intel/patch-{uuid4().hex[:10]}", require_prefix=True,
+            payload.branch_name.strip() or f"codeglyph/patch-{uuid4().hex[:10]}", require_prefix=True,
         )
         repo_row = await resolve_repository_access(store, current_user.id, payload.repo_name, permission="edit")
         try:

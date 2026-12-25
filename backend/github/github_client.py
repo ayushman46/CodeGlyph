@@ -123,10 +123,16 @@ def validate_file_path(file_path: str) -> str:
     return value
 
 
+# New branches use the first prefix. The earlier product name stays accepted
+# so proposals opened before the rename can still be pushed and retried.
+BRANCH_PREFIX = "codeglyph/"
+ACCEPTED_BRANCH_PREFIXES = (BRANCH_PREFIX, "codebase-intel/")
+
+
 def validate_branch_name(branch_name: str, *, require_prefix: bool = False) -> str:
     value = branch_name.strip()
-    if not value or len(value) > 100 or (require_prefix and not value.startswith("codebase-intel/")):
-        raise GitHubAPIError("Branch names must start with codebase-intel/.")
+    if not value or len(value) > 100 or (require_prefix and not value.startswith(ACCEPTED_BRANCH_PREFIXES)):
+        raise GitHubAPIError(f"Branch names must start with {BRANCH_PREFIX}.")
     if _REF_INVALID.search(value) or value.endswith((".", "/")) or value.startswith((".", "/")):
         raise GitHubAPIError("Branch name contains invalid Git characters.")
     return value
@@ -144,6 +150,39 @@ async def exchange_code_for_token(client_id: str, client_secret: str, code: str,
     if data.get("error") or not str(data.get("access_token") or "").strip():
         raise GitHubAPIError("GitHub OAuth authorization was not completed.")
     return data
+
+
+async def revoke_token(client_id: str, client_secret: str, access_token: str) -> bool:
+    """Best-effort revocation of one OAuth token at GitHub.
+
+    Returns True when GitHub no longer accepts the token (revoked now, or
+    already unknown) and False otherwise. It never raises and never logs the
+    token. Only the single-token endpoint is used: deleting the whole grant
+    would also end the user's other sessions of this OAuth app.
+    """
+    app_id = str(client_id or "").strip()
+    app_secret = str(client_secret or "").strip()
+    token = str(access_token or "").strip()
+    if not app_id or not app_secret or not token:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            # httpx's delete() helper takes no body, so use request().
+            response = await client.request(
+                "DELETE",
+                f"{GITHUB_API_BASE}/applications/{quote(app_id, safe='')}/token",
+                auth=(app_id, app_secret),
+                json={"access_token": token},
+                headers=_github_public_headers(),
+            )
+    except httpx.HTTPError as error:
+        logger.warning("GitHub token revocation failed: %s", type(error).__name__)
+        return False
+    # 204: revoked. 404/422: GitHub does not know the token (already revoked).
+    if response.status_code in {204, 404, 422}:
+        return True
+    logger.warning("GitHub token revocation returned HTTP %s", response.status_code)
+    return False
 
 
 def _response_message(response: httpx.Response) -> str:

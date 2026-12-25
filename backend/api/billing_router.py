@@ -15,13 +15,22 @@ from pydantic import BaseModel, Field
 
 from api.auth import get_current_user
 from config import settings
-from database import DatabaseConfigurationError, assert_turso_schema, explain_database_error, get_turso_store
+from database import (
+    DatabaseConfigurationError,
+    Statement,
+    assert_turso_schema,
+    explain_database_error,
+    get_turso_store,
+)
 from quota import get_account_usage
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 _order_lock = asyncio.Lock()
 _PENDING_ORDER_WINDOW = timedelta(minutes=15)
+# With automatic capture a payment can still read 'authorized' for a moment
+# after Checkout returns. Re-check briefly before asking the browser to retry.
+_CAPTURE_RECHECK_DELAYS: tuple[float, ...] = (1.0, 2.0)
 
 
 class BillingConfigurationError(RuntimeError):
@@ -73,6 +82,71 @@ def _is_razorpay_auth_error(error: Exception) -> bool:
     """Recognize SDK auth failures without returning provider internals."""
     message = str(error).lower()
     return any(marker in message for marker in ("authentication", "unauthorized", "invalid api key", "invalid key", "401"))
+
+
+class PaymentConfirmationUnavailable(RuntimeError):
+    """Raised when Razorpay could not be asked about a payment right now."""
+
+
+def _as_paise(value) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return -1
+
+
+async def _fetch_payment(payment_id: str) -> dict:
+    """Read the payment from Razorpay; the browser's word is never enough."""
+    client = get_razorpay_client()
+    try:
+        payment = await asyncio.to_thread(client.payment.fetch, payment_id)
+    except Exception as error:
+        if _is_razorpay_auth_error(error):
+            logger.warning("Razorpay rejected the configured server credentials")
+        else:
+            logger.warning("Could not fetch the Razorpay payment: %s", type(error).__name__)
+        raise PaymentConfirmationUnavailable() from error
+    if not isinstance(payment, dict):
+        raise PaymentConfirmationUnavailable()
+    return payment
+
+
+async def _confirm_captured_payment(payment_id: str, order_id: str) -> None:
+    """Allow the grant only for a captured, unrefunded Team payment on this order.
+
+    Raises HTTPException(400) for a payment that can never qualify,
+    HTTPException(409) while Razorpay has authorised but not yet captured it,
+    and PaymentConfirmationUnavailable when Razorpay cannot be reached.
+    """
+    delays = iter(_CAPTURE_RECHECK_DELAYS)
+    while True:
+        payment = await _fetch_payment(payment_id)
+        if str(payment.get("id") or "") != payment_id or str(payment.get("order_id") or "") != order_id:
+            raise HTTPException(status_code=400, detail="This payment does not belong to this order.")
+        if (
+            _as_paise(payment.get("amount")) != int(settings.team_plan_amount_paise)
+            or str(payment.get("currency") or "") != "INR"
+        ):
+            raise HTTPException(status_code=400, detail="This payment does not match the Team plan.")
+        status = str(payment.get("status") or "").lower()
+        if status == "captured":
+            if _as_paise(payment.get("amount_refunded") or 0) != 0:
+                raise HTTPException(status_code=400, detail="This payment was refunded, so Team was not activated.")
+            return
+        if status == "refunded":
+            raise HTTPException(status_code=400, detail="This payment was refunded, so Team was not activated.")
+        if status == "failed":
+            raise HTTPException(status_code=400, detail="This payment failed, so Team was not activated.")
+        if status in {"authorized", "created"}:
+            delay = next(delays, None)
+            if delay is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Razorpay is still confirming this payment. Try again in a few seconds.",
+                )
+            await asyncio.sleep(delay)
+            continue
+        raise HTTPException(status_code=400, detail="This payment is not complete, so Team was not activated.")
 
 
 def _is_recent(created_at: str | None) -> bool:
@@ -165,7 +239,7 @@ async def create_order(payload: CreateOrderRequest, current_user=Depends(get_cur
 
 @router.post("/verify-payment")
 async def verify_payment(payload: VerifyPaymentRequest, current_user=Depends(get_current_user)):
-    """Verify the server-created order and activate Team only after a valid signature."""
+    """Activate Team only for a signed payment that Razorpay reports as captured."""
     values = (
         payload.razorpay_payment_id.strip(),
         payload.razorpay_order_id.strip(),
@@ -195,24 +269,52 @@ async def verify_payment(payload: VerifyPaymentRequest, current_user=Depends(get
                 raise HTTPException(status_code=400, detail="This order has already been verified with another payment.")
             return {"verified": True, "plan": "team"}
 
+        # The checkout signature is issued when a payment is authorised, not
+        # when the money is captured, so ask Razorpay before granting anything.
+        await _confirm_captured_payment(values[0], order["razorpay_order_id"])
+
         now = _timestamp()
-        await store.execute(
-            "INSERT INTO account_entitlements "
-            "(user_id, plan, quota_bytes, status, razorpay_order_id, razorpay_payment_id, updated_at) "
-            "VALUES (?, 'team', ?, 'active', ?, ?, ?) "
-            "ON CONFLICT(user_id) DO UPDATE SET plan = 'team', quota_bytes = excluded.quota_bytes, "
-            "status = 'active', razorpay_order_id = excluded.razorpay_order_id, "
-            "razorpay_payment_id = excluded.razorpay_payment_id, updated_at = excluded.updated_at",
-            [current_user.id, settings.team_codebase_bytes, order["razorpay_order_id"], values[0], now],
+        # One atomic transaction: the grant happens only while the order is
+        # still 'created', and the same transaction marks it 'paid'. A failure
+        # can therefore never leave a granted plan next to a replayable order.
+        await store.batch([
+            Statement(
+                "INSERT INTO account_entitlements "
+                "(user_id, plan, quota_bytes, status, razorpay_order_id, razorpay_payment_id, updated_at) "
+                "SELECT ?, 'team', ?, 'active', ?, ?, ? "
+                "WHERE EXISTS (SELECT 1 FROM billing_orders WHERE id = ? AND user_id = ? AND status = 'created') "
+                "ON CONFLICT(user_id) DO UPDATE SET plan = 'team', quota_bytes = excluded.quota_bytes, "
+                "status = 'active', razorpay_order_id = excluded.razorpay_order_id, "
+                "razorpay_payment_id = excluded.razorpay_payment_id, updated_at = excluded.updated_at",
+                [
+                    current_user.id, settings.team_codebase_bytes, order["razorpay_order_id"], values[0], now,
+                    order["id"], current_user.id,
+                ],
+            ),
+            Statement(
+                "UPDATE billing_orders SET status = 'paid', razorpay_payment_id = ?, updated_at = ? "
+                "WHERE id = ? AND user_id = ? AND status = 'created'",
+                [values[0], now, order["id"], current_user.id],
+            ),
+        ])
+        # A concurrent request may have settled the order first; trust only
+        # what is stored now.
+        settled = await store.fetch_one(
+            "SELECT status, razorpay_payment_id FROM billing_orders WHERE id = ? AND user_id = ?",
+            [order["id"], current_user.id],
         )
-        await store.execute(
-            "UPDATE billing_orders SET status = 'paid', razorpay_payment_id = ?, updated_at = ? "
-            "WHERE id = ? AND user_id = ? AND status = 'created'",
-            [values[0], now, order["id"], current_user.id],
-        )
+        if not settled or settled.get("status") != "paid":
+            raise HTTPException(status_code=409, detail="This payment could not be recorded yet. Try again in a few seconds.")
+        if settled.get("razorpay_payment_id") != values[0]:
+            raise HTTPException(status_code=400, detail="This order has already been verified with another payment.")
         return {"verified": True, "plan": "team"}
     except HTTPException:
         raise
+    except PaymentConfirmationUnavailable as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not reach Razorpay to confirm this payment. Team is not active yet; try again in a few seconds.",
+        ) from error
     except (BillingConfigurationError, DatabaseConfigurationError) as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except Exception as error:

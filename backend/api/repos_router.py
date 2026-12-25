@@ -19,6 +19,7 @@ from api.repository_state import (
     raise_storage_error,
     remove_repository_access,
 )
+from config import ingest_request_limiter
 from database import assert_turso_schema, get_turso_store
 from ingest.pipeline import (
     IngestionConflictError,
@@ -318,8 +319,25 @@ async def reindex_repository(repo_name: str, current_user=Depends(get_current_us
             raise IngestionConflictError(
                 "This repository is already being indexed. Wait for it to finish, or stop it first."
             )
-        await enforce_ingestion_capacity(store, current_user.id, existing["github_url"])
-        _repo_id, normalized_name = await queue_existing_repo(store, existing, current_user.id)
+        # A re-index queues the same download-and-index job as POST /ingest,
+        # so it shares that endpoint's per-user limiter. It is taken only
+        # after the access and already-indexing checks, so refused requests
+        # never use up the allowance; holding it across the capacity check
+        # and the insert also stops concurrent requests from one user all
+        # passing the active-job count before any job row exists.
+        await ingest_request_limiter.acquire(current_user.id)
+        try:
+            await enforce_ingestion_capacity(store, current_user.id, existing["github_url"])
+            _repo_id, normalized_name = await queue_existing_repo(store, existing, current_user.id)
+        finally:
+            await ingest_request_limiter.release(current_user.id)
+    except RuntimeError as error:
+        if str(error) in {"rate_limit", "concurrency_limit"}:
+            raise HTTPException(
+                status_code=429,
+                detail="You've started several indexing jobs in a short time. Wait a minute, then try again.",
+            ) from error
+        _database_errors("queue a re-index")(error)
     except Exception as error:
         _database_errors("queue a re-index")(error)
     return {

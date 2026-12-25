@@ -630,6 +630,10 @@ class ExploreTests(DatabaseCase):
             self.assertEqual(fetch.await_args.kwargs["ref"], sha)
             self.assertTrue(all(view["content"] == "X = 1\n" and view["source"] == "github" for view in views))
             self.assertTrue(all(r.headers["cache-control"] == "private, max-age=3600" for r in responses))
+            # Browser caches key on the URL alone, so the cached copy must
+            # not be reused for a different bearer token.
+            self.assertTrue(all(r.headers["vary"] == "Authorization" for r in responses))
+            self.assertNotIn("vary", first.headers)
             # The cache is bounded by size, oldest first.
             with patch.object(explore, "_RAW_FILE_CACHE_MAX_BYTES", 40):
                 for index in range(5):

@@ -612,9 +612,18 @@ class TursoStore(_StoreHelpers):
                 await asyncio.sleep(self._retry_delay(attempt))
 
     def _batch_sync(self, grouped: dict[str, list[list[Any]]]) -> None:
-        for sql, argument_sets in grouped.items():
-            self._client.executemany(sql, argument_sets)
-        self._client.commit()
+        try:
+            for sql, argument_sets in grouped.items():
+                self._client.executemany(sql, argument_sets)
+            self._client.commit()
+        except Exception:
+            # Keep the batch atomic: without this, statements that ran before
+            # the failure stay pending and the next commit would persist them.
+            try:
+                self._client.rollback()
+            except Exception:
+                logger.debug("Ignoring failure while rolling back a failed batch", exc_info=True)
+            raise
 
     async def close(self) -> None:
         async with self._lock:

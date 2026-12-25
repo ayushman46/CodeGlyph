@@ -1088,6 +1088,9 @@ async def repository_file(
         if pinned and source == "github" and response is not None:
             # Same commit, same bytes: the browser may reuse it for this user.
             response.headers["Cache-Control"] = "private, max-age=3600"
+            # The browser cache keys on the URL alone; without this a later
+            # session in the same profile could be served this user's copy.
+            response.headers["Vary"] = "Authorization"
         return {
             "path": clean_path,
             "content": content,

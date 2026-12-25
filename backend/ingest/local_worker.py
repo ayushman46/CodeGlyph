@@ -9,6 +9,7 @@ import httpx
 
 from config import settings
 from database import assert_turso_schema, get_turso_store
+from ingest.cloner import sweep_stale_repositories
 from ingest.pipeline import process_one_queued_ingestion, recover_orphaned_runs, recover_stuck_repos
 
 logger = logging.getLogger(__name__)
@@ -22,6 +23,8 @@ _RECOVERY_LOOP_SECONDS = 30.0
 # Prune the shared embedding cache roughly hourly at the default poll rate.
 _CACHE_PRUNE_INTERVAL = 1200
 _EMBEDDING_CACHE_RETENTION_DAYS = 45
+# Floor for treating a repos_temp working copy as leaked by a dead worker.
+_MIN_STALE_WORKING_COPY_SECONDS = 3600
 
 
 def keepalive_url() -> str | None:
@@ -82,9 +85,42 @@ async def _recovery_loop() -> None:
             logger.debug("Background recovery sweep failed; retrying later", exc_info=True)
 
 
+def stale_working_copy_age_seconds() -> float:
+    """How old a ``repos_temp`` working copy must be before it counts as leaked.
+
+    Longer than one whole job can run (download, git fallback, indexing), and
+    never under an hour, so a second process sharing the directory is safe.
+    """
+    longest_job = (
+        settings.source_fetch_timeout_seconds
+        + settings.clone_timeout_seconds
+        + settings.ingestion_job_timeout_seconds
+    )
+    return float(max(_MIN_STALE_WORKING_COPY_SECONDS, longest_job))
+
+
+async def sweep_leaked_working_copies() -> None:
+    """Delete working copies left behind by a worker that crashed or was killed.
+
+    Runs once at start-up only: this process has no job in flight yet, and a
+    directory's modification time does not advance while a long job reads it,
+    so a periodic sweep could delete a live job's files.
+    """
+    try:
+        removed = await asyncio.to_thread(sweep_stale_repositories, stale_working_copy_age_seconds())
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.warning("Could not sweep leftover repository working copies; continuing", exc_info=True)
+        return
+    if removed:
+        logger.info("Removed %d leftover repository working copy(ies)", removed)
+
+
 async def process_queue_forever():
     """Claim one queued job at a time without blocking FastAPI request handling."""
     logger.info("Local ingestion worker started; polling every %s seconds", settings.local_ingestion_poll_seconds)
+    await sweep_leaked_working_copies()
     recovery = asyncio.create_task(_recovery_loop())
     try:
         await _process_queue_forever()

@@ -1845,7 +1845,7 @@ class PushPullRequestRouterTests(DatabaseTestCase):
             with self.assertRaises(HTTPException) as context:
                 run(push_pr(request, SimpleNamespace(id=USER)))
         self.assertEqual(context.exception.status_code, 400)
-        self.assertIn("codebase-intel/", context.exception.detail)
+        self.assertIn("codeglyph/", context.exception.detail)
         fork.assert_not_awaited()
         details.assert_not_awaited()
         commit.assert_not_awaited()

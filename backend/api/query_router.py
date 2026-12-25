@@ -1456,7 +1456,10 @@ async def _resolve_own_modules(store, repo_id: str, items: list[tuple[dict, str]
             items[position][0].update({"file_path": found, "valid": True, "reason": None})
 
 
-_STRING_LITERAL = re.compile(r"""(['"`])(?:\\.|(?!\1).)*\1""")
+# The two alternatives are disjoint (an escape pair, or one character that is
+# neither the quote nor a backslash), so an unterminated literal full of
+# backslashes cannot backtrack exponentially over indexed repository code.
+_STRING_LITERAL = re.compile(r"""(['"`])(?:\\.|(?!\1)[^\\\n])*\1""")
 _COMMENT_LINE = re.compile(r"^\s*(?:#|//|/?\*)")
 _COMMENT_TAIL = re.compile(r"\s(?:#|//).*$")
 

@@ -321,12 +321,17 @@ class RepositoryCloneError(RuntimeError):
 
     ``not_found`` separates a definitive "this repository does not exist or is
     private" answer from transient failures, so callers only retry (or fall
-    back to git) when another attempt could succeed.
+    back to git) when another attempt could succeed. ``retry_with_git`` marks
+    the failures where GitHub's archive service could not be reached or
+    dropped the connection. Only those may fall back to a git clone: the
+    clone applies none of the archive path's size limits, so an archive that
+    was rejected, unreadable or too slow must never be retried through it.
     """
 
-    def __init__(self, message: str, *, not_found: bool = False):
+    def __init__(self, message: str, *, not_found: bool = False, retry_with_git: bool = False):
         super().__init__(message)
         self.not_found = not_found
+        self.retry_with_git = retry_with_git
 
 
 class SourceFetchCancelled(RuntimeError):
@@ -445,9 +450,12 @@ def _split_repository_path(path: str) -> tuple[str, str]:
     return owner, repository
 
 
-# Characters git refuses in ref names (git check-ref-format), plus "%" so a
-# ref can never smuggle an encoded path segment into the archive URL.
-_UNSAFE_REF_CHARACTERS = set("~^:?*[\\%") | {chr(code) for code in range(0x20)} | {" ", "\x7f"}
+# Characters git refuses in ref names (git check-ref-format), plus "%" and
+# "/". Segments are checked after percent-decoding, so a "/" here can only
+# come from an encoded "%2F"; refusing it (and a doubly encoded "%") means a
+# ref can never smuggle "../" path segments into the archive URL. A real
+# slash in a branch name arrives as separate segments and is unaffected.
+_UNSAFE_REF_CHARACTERS = set("~^:?*[\\%/") | {chr(code) for code in range(0x20)} | {" ", "\x7f"}
 _COMMIT_SHA_PATTERN = re.compile(r"[0-9A-Fa-f]{7,40}")
 _REF_ROUTE_KINDS = {"tree": "tree", "blob": "blob", "commit": "commit", "commits": "tree"}
 MAX_REF_SEGMENTS = 12
@@ -1073,7 +1081,7 @@ class _ArchiveStreamReader:
             # (IncompleteRead) are translated here, at the network boundary,
             # so a local disk error during extraction (such as ENOSPC) is
             # never mistaken for a transient download failure.
-            raise RepositoryCloneError(_DOWNLOAD_INTERRUPTED_MESSAGE) from error
+            raise RepositoryCloneError(_DOWNLOAD_INTERRUPTED_MESSAGE, retry_with_git=True) from error
         self.bytes_read += len(data)
         if self.bytes_read > self._max_bytes:
             raise RepositoryValidationError(_DOWNLOAD_LIMIT_MESSAGE)
@@ -1346,7 +1354,7 @@ def _require_complete_stream(archive: tarfile.TarFile) -> None:
         pass
     decompressor = getattr(stream, "cmp", None)
     if decompressor is not None and not getattr(decompressor, "eof", True):
-        raise RepositoryCloneError(_DOWNLOAD_INTERRUPTED_MESSAGE)
+        raise RepositoryCloneError(_DOWNLOAD_INTERRUPTED_MESSAGE, retry_with_git=True)
 
 
 def _download_and_extract(request: urllib.request.Request, destination: str, deadline: float, should_stop=None) -> RepositorySnapshot:
@@ -1357,9 +1365,13 @@ def _download_and_extract(request: urllib.request.Request, destination: str, dea
         error.close()
         if error.code == 404:
             raise RepositoryCloneError(NOT_FOUND_MESSAGE, not_found=True) from None
-        raise RepositoryCloneError(f"GitHub archive download failed with HTTP {error.code}.") from None
+        # Only a server-side failure is worth retrying through git; any other
+        # status (forbidden, rate limited, too large) is GitHub's answer.
+        raise RepositoryCloneError(
+            f"GitHub archive download failed with HTTP {error.code}.", retry_with_git=error.code >= 500,
+        ) from None
     except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as error:
-        raise RepositoryCloneError(_DOWNLOAD_UNREACHABLE_MESSAGE) from error
+        raise RepositoryCloneError(_DOWNLOAD_UNREACHABLE_MESSAGE, retry_with_git=True) from error
     try:
         with response:
             reader = _ArchiveStreamReader(response, settings.archive_max_download_bytes, deadline, should_stop)
@@ -1423,12 +1435,16 @@ def fetch_repository_archive(github_url: str, ref: RepositoryRef | None = None, 
 
 
 def acquire_repository_source(github_url: str, should_stop=None) -> RepositorySnapshot:
-    """Download a repository, falling back to git only for transient failures.
+    """Download a repository, falling back to git only for network failures.
 
     A 404 is definitive (missing or private) and validation errors (such as
     the download limit) would fail the same way through git, so neither
-    falls back. Without GitPython (no git executable) there is nothing to
-    fall back to, and the archive error is the clearest explanation.
+    falls back. Nor does an archive that could not be read or outlasted the
+    download deadline: the clone enforces none of the archive size limits,
+    so only errors marked ``retry_with_git`` (GitHub unreachable, connection
+    dropped, HTTP 5xx) reach it. Without GitPython (no git executable) there
+    is nothing to fall back to, and the archive error is the clearest
+    explanation.
     ``github_url`` may name a branch or commit (``/tree/<ref>``,
     ``/commit/<sha>``); that ref is fetched instead of the default branch.
     ``should_stop`` is polled while downloading so a stopped job ends fast.
@@ -1438,11 +1454,33 @@ def acquire_repository_source(github_url: str, should_stop=None) -> RepositorySn
     try:
         return fetch_repository_archive(canonical_url, ref, should_stop)
     except RepositoryCloneError as error:
-        if error.not_found or Repo is None or (ref is not None and ref.kind == "commit"):
+        if (
+            error.not_found or not error.retry_with_git or Repo is None
+            or (ref is not None and ref.kind == "commit")
+        ):
             raise
         logger.warning("Archive download failed (%s); falling back to git clone.", error)
-    branch = ref.candidates()[-1] if ref is not None else None
-    local_path = clone_repo_shallow(canonical_url, **({"branch": branch} if branch else {}))
+    # A branch name may contain slashes, so try each possible split longest
+    # first, exactly as the archive path does, instead of guessing one.
+    branches: list[str | None] = ref.candidates() if ref is not None else [None]
+    local_path = branch = None
+    last_error: RepositoryCloneError | None = None
+    # A missing branch fails within seconds, so one clone's time allowance
+    # covers every split; a clone that timed out is never repeated per split.
+    retry_deadline = time.monotonic() + settings.clone_timeout_seconds
+    for branch in branches:
+        if last_error is not None and time.monotonic() >= retry_deadline:
+            break
+        # The clone itself cannot be interrupted, so honour a stop before it.
+        if should_stop is not None and should_stop():
+            raise SourceFetchCancelled("Indexing was stopped while the repository was downloading.")
+        try:
+            local_path = clone_repo_shallow(canonical_url, **({"branch": branch} if branch else {}))
+            break
+        except RepositoryCloneError as error:
+            last_error = error
+    if local_path is None:
+        raise last_error
     try:
         commit_sha = Repo(local_path).head.commit.hexsha
     except Exception:
@@ -1492,6 +1530,34 @@ def cleanup_repo(repo_path: str):
     if resolved_root not in resolved_path.parents:
         raise ValueError("Refusing to clean up a path outside repos_temp.")
     shutil.rmtree(resolved_path, ignore_errors=True)
+
+
+def sweep_stale_repositories(max_age_seconds: float) -> int:
+    """Remove working copies a crashed or killed worker left in ``REPOS_DIR``.
+
+    Only real ``repo-*`` directories (never symlinks) whose modification time
+    is older than ``max_age_seconds`` are deleted, so a copy another process
+    is still using is left alone. Returns how many were removed.
+    """
+    try:
+        entries = list(os.scandir(REPOS_DIR))
+    except OSError:
+        return 0
+    cutoff = time.time() - max(0.0, float(max_age_seconds))
+    removed = 0
+    for entry in entries:
+        try:
+            if not entry.name.startswith("repo-") or entry.is_symlink():
+                continue
+            status = os.lstat(entry.path)
+            if not stat.S_ISDIR(status.st_mode) or status.st_mtime > cutoff:
+                continue
+            shutil.rmtree(entry.path, ignore_errors=True)
+            if not os.path.lexists(entry.path):
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def should_process_file(filepath: str) -> bool:

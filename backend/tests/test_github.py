@@ -44,7 +44,12 @@ class GitHubIntegrationTests(unittest.TestCase):
     def test_branch_and_file_validation_blocks_traversal_and_overwrite_names(self):
         from github.github_client import GitHubAPIError, validate_branch_name, validate_file_path
 
+        self.assertEqual(validate_branch_name("codeglyph/fix-auth", require_prefix=True), "codeglyph/fix-auth")
+        # Branches named before the rename stay valid so open proposals still push.
         self.assertEqual(validate_branch_name("codebase-intel/fix-auth", require_prefix=True), "codebase-intel/fix-auth")
+        with self.assertRaises(GitHubAPIError) as refused:
+            validate_branch_name("codeglyphx/fix-auth", require_prefix=True)
+        self.assertIn("codeglyph/", str(refused.exception))
         with self.assertRaises(GitHubAPIError):
             validate_branch_name("main", require_prefix=True)
         with self.assertRaises(GitHubAPIError):

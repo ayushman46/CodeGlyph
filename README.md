@@ -85,7 +85,7 @@ Workflows: general, new-engineer onboarding, architecture, security review, open
    - A follow-up Edit & PR request in the same chat that starts with "Also" or names the earlier proposal ("also handle the case where the key is an int", "drop the test change from your patch") revises that proposal if it is at most 6 hours old: its changes are re-applied to the current files and kept unless you ask to drop them, and the card says which proposal it revises. Any other request is a new proposal. Say "start over" for a separate change.
    - The prefilled PR description fills the repository's PR template (never only its comments) and closes the issue with GitHub's syntax, `Fixes #N`.
 5. **Review & create PR** opens the review screen: file list with stats, unified or split diff with word-level highlights, edit mode with a live diff, title/description/branch/commit fields, GitHub connection, `.patch` download and copy.
-6. On push, the server verifies the short-lived, file-scoped editing ticket and the reviewed blob SHA of every modified file (and that new files do not already exist), creates one atomic commit on a new `codebase-intel/` branch, and opens the pull request. A stale file returns a conflict and the review screen can re-apply the change to the latest revision.
+6. On push, the server verifies the short-lived, file-scoped editing ticket and the reviewed blob SHA of every modified file (and that new files do not already exist), creates one atomic commit on a new `codeglyph/` branch, and opens the pull request. A stale file returns a conflict and the review screen can re-apply the change to the latest revision.
 
 ## Deployment
 
@@ -116,6 +116,8 @@ Import the repository in Vercel with **Root Directory = `frontend`** (framework 
 - `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, optional `VITE_RAZORPAY_KEY_ID`
 
 Then add the Vercel origin to `CORS_ORIGINS` and set `GITHUB_FRONTEND_ORIGIN` on Render to the Vercel origin (the GitHub OAuth callback URL stays `https://your-service.onrender.com/api/github/callback`). See `frontend/.env.example`.
+
+The Content-Security-Policy in `frontend/vercel.json` expects the API on `*.onrender.com` and Supabase on `*.supabase.co`. If the API or Supabase is on another host (for example a custom domain), add that origin to `connect-src` there, or the browser will block those calls.
 
 ## Local development
 

@@ -149,6 +149,9 @@ class Settings(BaseSettings):
     # Verified Supabase sessions are cached briefly so status polling does not
     # pay a Supabase round trip on every request.
     auth_cache_seconds: int = 120
+    # /api/docs and /api/openapi.json are served only when this is true.
+    # scripts/dev_server.py turns it on for local development.
+    expose_api_docs: bool = False
     # Supabase remains the authentication provider. All application data is
     # stored through this server-only Turso connection.
     turso_database_url: str = ""

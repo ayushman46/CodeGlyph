@@ -1753,7 +1753,10 @@ _DIFF_LINE = re.compile(r"^(?:diff --git |@@ -\d+(?:,\d+)? \+\d+|--- a/|\+\+\+ b
 _CODE_CHARACTER = re.compile(r"[()=\[\]{}.;:$<>/'\"`]")
 _COMMENT_LINE = re.compile(r"^\s*(?:#(?!!)|//|/\*|\*/|--\s|;;)")
 _ASSIGNED_NAME = re.compile(r"^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=(?!=)")
-_INLINE_CALL = re.compile(r"^[A-Za-z_$][\w$.]*\(.*\)(?:\.[A-Za-z_$][\w$]*\(.*\))*;?$")
+# One greedy ``\(.*\)`` already spans any chained calls (``a().b().c()``). A
+# repeated ``(?:\.name\(.*\))*`` group matches nothing more and backtracks
+# exponentially on issue text, so it is deliberately absent.
+_INLINE_CALL = re.compile(r"^[A-Za-z_$][\w$.]*\(.*\);?$")
 _OUTCOME_WORDS = re.compile(
     r"\b(?:fails?|failed|failing|raises?|raised|errors?|crash(?:es|ed)?|throws?|thrown|exception|hangs?|breaks?|"
     r"returns?|returned|works?|worked|succeeds?|wrong|incorrect(?:ly)?|unexpected(?:ly)?|instead of|expected)\b",

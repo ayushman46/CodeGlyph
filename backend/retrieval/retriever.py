@@ -172,8 +172,11 @@ QUERY_STOPWORDS = {
 # stopwords. They are dropped only where they are clearly instructions: an
 # imperative that opens a sentence ("Trace the call path...", "List each
 # function..."), "can I find", "Bug report:", "every place", "the point where".
+# The leading run is ``[ \t]*`` rather than ``\s*``: ``(?<=\n)`` holds after every
+# newline, so letting the run cross newlines made a long run of blank lines in
+# the question cost quadratic time.
 _NARRATIVE_WORDING_PATTERN = re.compile(
-    r"(?:^|(?<=[.?!:;]\s)|(?<=\n))\s*(?:(?:please|now|also|then|and|first)\s*,?\s+)?(?:(?:can|could|would)\s+you\s+)?"
+    r"(?:^|(?<=[.?!:;]\s)|(?<=\n))[ \t]*(?:(?:please|now|also|then|and|first)\s*,?\s+)?(?:(?:can|could|would)\s+you\s+)?"
     r"(?:trace|list|find|report|point\s+(?:me\s+)?(?:to|at))\b(?![(.])|"
     r"\b(?:can|do|could|should|would|will)\s+(?:i|we|you|one)\s+(?:find|list|trace)\b|"
     r"\bbug\s+report\b|\b(?:every|each|any|all|one)\s+places?\b|\b(?:to|at)\s+the\s+point\s+(?:where|at\s+which)\b",

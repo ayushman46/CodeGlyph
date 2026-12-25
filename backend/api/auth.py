@@ -72,6 +72,22 @@ def clear_auth_cache() -> None:
         _auth_cache_keys_by_user.clear()
 
 
+def forget_user_sessions(user_id: str) -> int:
+    """Forget every cached session of ``user_id`` and return how many went.
+
+    Called on sign-out. Supabase revokes all of a user's sessions by default,
+    so every token cached for that user goes, not only the one presented.
+    """
+    with _auth_cache_lock:
+        keys = list(_auth_cache_keys_by_user.get(user_id, ()))
+        for key in keys:
+            # Not _forget_locked: that unindexes under the id stored in the
+            # entry, and this must clear this user's index whatever it holds.
+            _auth_cache.pop(key, None)
+            _unindex_locked(user_id, key)
+        return len(keys)
+
+
 def _token_cache_key(token: str) -> str:
     # Keys are hashes so the key space never holds a replayable bearer token.
     # surrogatepass makes encoding total, so an odd token can never turn an
