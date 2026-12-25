@@ -62,7 +62,7 @@ const RenameRow = ({ item, onDone }) => {
         maxLength={200}
         aria-invalid={error ? 'true' : undefined}
         aria-describedby={error ? errorId : undefined}
-        className="h-8 w-full rounded-md border border-line bg-surface px-2 text-[13px] text-ink outline-none focus:border-accent"
+        className="h-8 w-full rounded-md border border-line bg-surface px-2 text-[13px] text-ink outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
       />
       {error && <p id={errorId} className="m-0 text-[12px] text-danger" role="alert">{error}</p>}
       <div className="flex justify-end gap-1.5">

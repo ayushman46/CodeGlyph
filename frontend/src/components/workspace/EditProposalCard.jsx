@@ -156,6 +156,9 @@ const EditProposalCard = ({ message }) => {
   const note = status === 'error' ? errorNote(message) : undefined;
   const proposalId = proposal?.id || message.proposal_id || '';
   const pullRequest = useSyncExternalStore(subscribePullRequests, () => pullRequestFor(proposalId));
+  // Once a pull request exists, viewing it is the next step; reviewing again
+  // (which would push a new branch) steps back to a secondary action.
+  const prUrl = pullRequest ? safeGithubUrl(pullRequest.pr_url) : '';
 
   // A reply from history carries only its proposal's id. Load the proposal
   // once the reply comes into view, so its file chips and the card's note
@@ -219,8 +222,27 @@ const EditProposalCard = ({ message }) => {
         </div>
         {reviewable && (
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="primary" icon={GitPullRequest} onClick={() => openReview(message.id)}>
-              {REVIEW_LABEL}
+            {prUrl && (
+              <Button
+                size="sm"
+                variant="primary"
+                icon={GitPullRequest}
+                iconRight={ExternalLink}
+                href={prUrl}
+                target="_blank"
+                rel="noreferrer noopener"
+                data-slot="proposal-view-pr"
+              >
+                {pullRequest.pr_number ? `View PR #${pullRequest.pr_number}` : 'View pull request'}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant={prUrl ? 'secondary' : 'primary'}
+              icon={prUrl ? undefined : GitPullRequest}
+              onClick={() => openReview(message.id)}
+            >
+              {prUrl ? 'Review again' : REVIEW_LABEL}
             </Button>
             {canDownload && (
               <Button

@@ -62,7 +62,7 @@ export const OutlineList = ({ outline, line, onJump, id }) => {
             placeholder="Filter symbols"
             autoComplete="off"
             spellCheck={false}
-            className="h-8 w-full rounded-lg border border-line bg-surface-2 pl-7 pr-2 text-[12px] text-ink outline-none placeholder:text-ink-3 focus-visible:border-accent"
+            className="h-8 w-full rounded-lg border border-line bg-surface-2 pl-7 pr-2 text-[12px] text-ink outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent placeholder:text-ink-3"
           />
         </label>
       )}

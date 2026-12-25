@@ -110,6 +110,38 @@ export const inviteSentence = (role, expiresAt, locale = undefined) => {
 };
 
 /**
+ * The still-active invite link a member joined with, or null. Removing or
+ * demoting a member does not switch that link off: it keeps working for
+ * anyone who has it (another account included) until it expires or is revoked,
+ * so the owner has to be told and offered the revoke.
+ */
+export const inviteJoinedWith = (invites, userId) => {
+  if (!userId) return null;
+  return (invites || []).find((invite) => (invite?.joined_by || []).some((person) => person?.user_id === userId)) || null;
+};
+
+/** The question in the confirm row before a member is removed. */
+export const removeConfirmText = (label, invite = null) => (invite
+  ? `Remove ${label}? They lose access right away, but the invite link ending …${invite.token_hint} they joined with still works for anyone who has it.`
+  : `Remove ${label}? They lose access right away.`);
+
+/** What the owner is told after removing a member. */
+export const removedDescription = (repoName, invite = null) => (invite
+  ? `They can no longer open ${repoName} with that account. The invite link ending …${invite.token_hint} they joined with still works for anyone who has it.`
+  : `They can no longer open ${repoName}.`);
+
+/**
+ * Whether an editor link outlives a demotion: an editor made a viewer joined
+ * with an editor link that is still active, so the link still lets in editors.
+ */
+export const linkOutlivesDemotion = (member, nextRole, invite) => Boolean(
+  invite && invite.role === 'editor' && member?.role === 'editor' && nextRole === 'viewer',
+);
+
+/** What the owner is told after such a demotion. */
+export const demotedDescription = (invite) => `The editor invite link ending …${invite.token_hint} they joined with still works: anyone who has it can join as an editor.`;
+
+/**
  * The title and next step for an invite link the server refused, from the
  * response status and its X-Error-Code header.
  */
@@ -125,6 +157,20 @@ export const detailUnder = (title, detail, fallback = '') => {
   const first = text.match(/^[^.]*\.\s*/)?.[0] || '';
   const rest = first && plain(first).startsWith(plain(title)) ? text.slice(first.length) : text;
   return rest || fallback;
+};
+
+/**
+ * Whether a failed request is worth trying again as it is: the server never
+ * answered (offline, timeout, waking up), or it answered 5xx, 408 or 429.
+ * A refusal the server explained with an X-Error-Code, and any other 4xx,
+ * is final: asking again gives the same answer.
+ */
+export const isTransientFailure = (error) => {
+  const response = error?.response;
+  if (!response) return true;
+  if (response.headers?.['x-error-code']) return false;
+  const status = Number(response.status) || 0;
+  return status >= 500 || status === 408 || status === 429;
 };
 
 export const inviteProblem = (status, code, detail = '') => {

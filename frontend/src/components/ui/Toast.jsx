@@ -1,6 +1,7 @@
 import { CircleAlert, CircleCheck, Info, TriangleAlert, WifiOff, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { dismissToast, toast, useAnnouncement, useToasts } from '../../hooks/useToasts';
+import Button from './Button';
 import Spinner from './Spinner';
 
 export { toast, announce, dismissToast } from '../../hooks/useToasts';
@@ -51,13 +52,9 @@ const ToastItem = ({ item }) => {
         <p className="text-[13.5px] font-medium leading-snug text-ink">{item.title}</p>
         {item.description && <p className="mt-0.5 text-[12.5px] leading-relaxed text-ink-3">{item.description}</p>}
         {item.action && (
-          <button
-            type="button"
-            onClick={() => { item.action.onClick?.(); dismissToast(item.id); }}
-            className="mt-2 inline-flex h-7 items-center rounded-lg border border-line bg-surface px-2.5 text-xs font-medium text-ink transition-colors duration-(--duration-fast) hover:border-line-strong hover:bg-surface-2 pointer-coarse:h-9"
-          >
+          <Button size="xs" variant="secondary" className="mt-2 pointer-coarse:min-h-9" onClick={() => { item.action.onClick?.(); dismissToast(item.id); }}>
             {item.action.label}
-          </button>
+          </Button>
         )}
       </div>
       {item.dismissible !== false && (

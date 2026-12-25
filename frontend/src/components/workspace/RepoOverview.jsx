@@ -12,7 +12,8 @@ import CodeSearch from './CodeSearch';
 import FileTree from './FileTree';
 import StartHere from './StartHere';
 
-const LANGUAGE_COLORS = ['#e4561b', '#3178c6', '#f1c40f', '#2ea44f', '#8957e5', '#db61a2', '#0ea5e9', '#a3a3a3'];
+// Theme-aware categorical colours, defined as --viz-* in index.css.
+const LANGUAGE_COLORS = Array.from({ length: 8 }, (_, index) => `var(--viz-${index + 1})`);
 
 const CoverageCard = ({ repo, onOpenCoverage }) => {
   const selection = repo.selection || {};
@@ -101,7 +102,7 @@ const RepoOverview = ({ repo, onAsk, compact = false, onOpenCoverage, onShowOver
       )}
 
       {!compact && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 @xl:grid-cols-4">
           {[
             ['Indexed files', formatCount(indexedFiles), fileBudget > 0 && <FileBudgetMeter indexed={indexedFiles} budget={fileBudget} selection={selection} />],
             ['Code sections', formatCount(repo.chunk_count)],
@@ -142,7 +143,7 @@ const RepoOverview = ({ repo, onAsk, compact = false, onOpenCoverage, onShowOver
       {onAsk && (questions.length > 0 || (overview?.loading && !data)) && (
         <section aria-labelledby={`suggested-${compact ? 'compact' : 'full'}`}>
           <h2 id={`suggested-${compact ? 'compact' : 'full'}`} className="mb-2 flex items-center gap-1.5 text-[12px] font-medium text-ink-3"><Sparkles className="h-3.5 w-3.5 text-accent" aria-hidden="true" /> Suggested questions</h2>
-          <div className="grid gap-2 sm:grid-cols-2">
+          <div className="grid gap-2 @lg:grid-cols-2">
             {questions.length ? questions.map((question) => (
               <button
                 key={question}

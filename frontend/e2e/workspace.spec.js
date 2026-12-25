@@ -74,7 +74,7 @@ test('an edit proposal shows green and red diffs and opens a pull request', asyn
   expect(pushed.files.map((file) => file.action)).toEqual(['modify', 'create']);
   expect(pushed.files[0].file_sha).toBe('abc123');
   expect(pushed.files[1].file_sha).toBe('');
-  expect(pushed.branch_name).toMatch(/^codebase-intel\//);
+  expect(pushed.branch_name).toMatch(/^codeglyph\//);
 });
 
 test('the PR action requires a GitHub connection', async ({ page }) => {

@@ -22,21 +22,26 @@ test('incompleteness and approximate files come from the proposal fields', () =>
 test('branchNameFor cuts the title at a word boundary and keeps the prefix', async () => {
   const { branchNameFor, branchProblem } = await import('./proposal.js');
   const branch = branchNameFor('Rename extractBaseEmail to getBaseEmail in packages/lib/extract-base-email.ts', 'ab12c');
-  assert.equal(branch, 'codebase-intel/rename-extractbaseemail-to-getbaseemail-ab12c');
+  assert.equal(branch, 'codeglyph/rename-extractbaseemail-to-getbaseemail-ab12c');
   assert.equal(branchProblem(branch), '');
-  assert.equal(branchNameFor('', 'x1'), 'codebase-intel/change-x1');
-  assert.equal(branchNameFor('Fix it'), 'codebase-intel/fix-it');
+  assert.equal(branchNameFor('', 'x1'), 'codeglyph/change-x1');
+  assert.equal(branchNameFor('Fix it'), 'codeglyph/fix-it');
 });
 
 test('branchProblem explains each invalid branch name', async () => {
   const { branchProblem } = await import('./proposal.js');
-  assert.match(branchProblem('feature/x'), /must start with codebase-intel\//);
-  assert.match(branchProblem('codebase-intel/'), /Add a name/);
-  assert.match(branchProblem('codebase-intel/has space'), /no spaces/);
-  for (const bad of ['codebase-intel/a..b', 'codebase-intel/a//b', 'codebase-intel/a/', 'codebase-intel/a.', 'codebase-intel/x.lock', 'codebase-intel/.hidden']) {
+  assert.match(branchProblem('feature/x'), /must start with codeglyph\//);
+  assert.match(branchProblem('codeglyphx/y'), /must start with codeglyph\//);
+  assert.match(branchProblem('codeglyph/'), /Add a name/);
+  assert.match(branchProblem('codeglyph/has space'), /no spaces/);
+  for (const bad of ['codeglyph/a..b', 'codeglyph/a//b', 'codeglyph/a/', 'codeglyph/a.', 'codeglyph/x.lock', 'codeglyph/.hidden']) {
     assert.notEqual(branchProblem(bad), '', bad);
   }
-  assert.equal(branchProblem('  codebase-intel/ok-1.2/x  '), '');
+  assert.equal(branchProblem('  codeglyph/ok-1.2/x  '), '');
+  // Branches named before the rename stay valid, with the same rules after the prefix.
+  assert.equal(branchProblem('codebase-intel/ok-1.2/x'), '');
+  assert.match(branchProblem('codebase-intel/'), /Add a name/);
+  assert.notEqual(branchProblem('codebase-intel/a..b'), '');
 });
 
 test('buildPrBody adds a testing checklist once and a footer', async () => {
@@ -507,4 +512,20 @@ test('remembered pull requests keep the repository for their CI status; check li
   assert.equal(safeHttpsUrl('https://circleci.com/gh/x/1'), 'https://circleci.com/gh/x/1');
   assert.equal(safeHttpsUrl('javascript:alert(1)'), '');
   assert.equal(safeHttpsUrl('http://ci.example/1'), '');
+});
+
+test('link sinks only accept https GitHub URLs and keep line anchors', async () => {
+  const { safeGithubUrl } = await import('./proposal.js');
+  assert.equal(safeGithubUrl('https://github.com/calcom/cal.com/pull/123'), 'https://github.com/calcom/cal.com/pull/123');
+  assert.equal(
+    safeGithubUrl('https://github.com/o/r/blob/abc123/src/a.ts#L10-L20'),
+    'https://github.com/o/r/blob/abc123/src/a.ts#L10-L20',
+  );
+  for (const bad of [
+    'javascript:alert(1)', ' JaVaScRiPt:alert(1)', 'data:text/html,<script>alert(1)</script>', 'vbscript:x',
+    'http://github.com/o/r', '//github.com/o/r', '/o/r/pull/1', 'https://github.com.evil.example/o/r',
+    'https://evilgithub.com/o/r', 'https://evil.example/?https://github.com/o/r', '', null, undefined, 42, {},
+  ]) {
+    assert.equal(safeGithubUrl(bad), '', String(bad));
+  }
 });

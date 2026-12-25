@@ -17,9 +17,10 @@ import Segmented from '../ui/Segmented';
 import Spinner from '../ui/Spinner';
 import DiffView, { UI_DIFF_OPTIONS } from './DiffView';
 import {
-  PR_BODY_LIMIT, approximatePaths, buildPrBody, commitMessageFor, fileQuality, findingText, issueLabel, proposalIdFor,
-  qualityFailure, qualitySummary, rememberPullRequest, titleConventionHint,
+  BRANCH_PREFIX, PR_BODY_LIMIT, approximatePaths, buildPrBody, commitMessageFor, fileQuality, findingText, issueLabel, proposalIdFor,
+  branchProblem, qualityFailure, qualitySummary, rememberPullRequest, safeGithubUrl, titleConventionHint,
 } from '../../lib/proposal';
+import { isOwnPopupMessage } from '../../lib/githubErrors';
 import ProposalNotices, { PullRequestChecks, QualitySummary, RevisionNote } from './ProposalNotices';
 
 const randomSuffix = () => Math.random().toString(36).slice(2, 7);
@@ -209,7 +210,7 @@ const PullRequestReview = ({ review }) => {
   const [ticket, setTicket] = useState(() => review?.ticket || '');
   const [title, setTitle] = useState(() => (proposal?.title || 'CodeGlyph change').slice(0, 300));
   const [body, setBody] = useState(() => (proposal ? buildPrBody(proposal) : ''));
-  const [branch, setBranch] = useState(() => `codebase-intel/${slugify(proposal?.title, 'change').slice(0, 40)}-${randomSuffix()}`);
+  const [branch, setBranch] = useState(() => `${BRANCH_PREFIX}${slugify(proposal?.title, 'change').slice(0, 40)}-${randomSuffix()}`);
   const [commitMessage, setCommitMessage] = useState(() => commitMessageFor(proposal));
   // Failed quality checks need an explicit "push anyway". `serverQuality`
   // is the push-time check's refusal (422 quality_failed) for the content
@@ -365,10 +366,11 @@ const PullRequestReview = ({ review }) => {
   // OAuth popup result: postMessage when the opener survives, polling always.
   useEffect(() => {
     const onMessage = (event) => {
-      if (event.source !== popupRef.current) return;
+      // Only the popup this window opened, and only once it is back on our own origin.
+      if (!isOwnPopupMessage(event, popupRef.current, window.location.origin)) return;
       if (event.data?.type === 'GITHUB_AUTH_ERROR') {
         setConnecting(false);
-        setError(event.data.error || 'GitHub authorization failed.');
+        setError(typeof event.data.error === 'string' && event.data.error ? event.data.error : 'GitHub authorization failed.');
       } else if (event.data?.type === 'GITHUB_AUTH_SUCCESS') {
         void checkGithub().then(() => setConnecting(false));
       }
@@ -443,7 +445,7 @@ const PullRequestReview = ({ review }) => {
   };
 
   const useNewBranch = () => {
-    setBranch(`codebase-intel/${slugify(title || proposal?.title, 'change').slice(0, 40)}-${randomSuffix()}`);
+    setBranch(`${BRANCH_PREFIX}${slugify(title || proposal?.title, 'change').slice(0, 40)}-${randomSuffix()}`);
     idempotencyKey.current = uid();
     setError('');
     setErrorAction(null);
@@ -453,8 +455,8 @@ const PullRequestReview = ({ review }) => {
     setError('');
     setErrorAction(null);
     const problems = [];
-    if (!/^codebase-intel\/[A-Za-z0-9._\-/]+$/.test(branch) || branch.includes('..') || branch.endsWith('/') || branch.endsWith('.')) {
-      problems.push('Branch names must start with codebase-intel/ and use letters, numbers, dots, dashes or slashes.');
+    if (branch !== branch.trim() || branchProblem(branch)) {
+      problems.push(`Branch names must start with ${BRANCH_PREFIX} and use letters, numbers, dots, dashes or slashes.`);
     }
     if (!title.trim()) problems.push('Add a pull request title.');
     if (needsAcknowledgement && !acknowledged) problems.push('Confirm that you want to push although the checks failed.');
@@ -546,7 +548,7 @@ const PullRequestReview = ({ review }) => {
             </p>
           </div>
         </div>
-        <button ref={closeRef} type="button" onClick={closeReview} disabled={busy} className="rounded-lg p-2 text-ink-3 hover:bg-surface-2 hover:text-ink disabled:opacity-40" aria-label="Close review">
+        <button ref={closeRef} type="button" onClick={closeReview} disabled={busy} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-ink-3 hover:bg-surface-2 hover:text-ink disabled:opacity-40 pointer-coarse:h-10 pointer-coarse:w-10" aria-label="Close review">
           <X className="h-4 w-4" />
         </button>
       </div>
@@ -570,7 +572,9 @@ const PullRequestReview = ({ review }) => {
                 {result.is_fork ? <> in your fork <span className="font-mono text-ink-2">{result.target_repo}</span></> : null}.
               </p>
               <div className="mt-7 flex flex-wrap justify-center gap-2.5">
-                <Button variant="primary" size="lg" href={result.pr_url} target="_blank" rel="noreferrer" iconRight={ExternalLink}>View on GitHub</Button>
+                {safeGithubUrl(result.pr_url) && (
+                  <Button variant="primary" size="lg" href={safeGithubUrl(result.pr_url)} target="_blank" rel="noreferrer noopener" iconRight={ExternalLink}>View on GitHub</Button>
+                )}
                 <Button variant="secondary" size="lg" onClick={closeReview}>Done</Button>
               </div>
             </div>
@@ -667,7 +671,7 @@ const PullRequestReview = ({ review }) => {
                   }}
                   spellCheck={false}
                   aria-label={`Edit ${selected.file_path}`}
-                  className="code-scroll h-[min(70vh,44rem)] w-full resize-none rounded-xl border border-code-line bg-code p-4 font-mono text-[12.5px] leading-relaxed text-code-ink outline-none focus:border-accent"
+                  className="code-scroll h-[min(70vh,44rem)] w-full resize-none rounded-xl border border-code-line bg-code p-4 font-mono text-[12.5px] leading-relaxed text-code-ink outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-code-ink"
                 />
               ) : (
                 <DiffView key={`${selected.file_path}-${view}`} before={selected.action === 'create' ? '' : selected.before} after={selectedContent} view={view} />
@@ -709,7 +713,7 @@ const PullRequestReview = ({ review }) => {
 
               <label className="block">
                 <span className="mb-1 block text-[12px] font-medium text-ink-2">Title</span>
-                <input value={title} maxLength={300} onChange={(event) => setTitle(event.target.value)} aria-describedby={titleHint ? 'pr-title-hint' : undefined} className="h-9 w-full rounded-lg border border-line bg-surface px-3 text-[13px] text-ink outline-none focus:border-accent" />
+                <input value={title} maxLength={300} onChange={(event) => setTitle(event.target.value)} aria-describedby={titleHint ? 'pr-title-hint' : undefined} className="h-9 w-full rounded-lg border border-line bg-surface px-3 text-[13px] text-ink" />
                 {titleHint && (
                   <span id="pr-title-hint" data-slot="title-hint" data-ok={titleHint.ok ? 'true' : 'false'} className={`mt-1 flex items-start gap-1.5 text-[11.5px] leading-snug ${titleHint.ok ? 'text-success' : 'text-warning'}`}>
                     {titleHint.ok ? <CircleCheck className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
@@ -719,16 +723,16 @@ const PullRequestReview = ({ review }) => {
               </label>
               <label className="block">
                 <span className="mb-1 block text-[12px] font-medium text-ink-2">Description</span>
-                <textarea value={body} maxLength={PR_BODY_LIMIT} onChange={(event) => setBody(event.target.value)} rows={9} className="scroll-thin w-full resize-y rounded-lg border border-line bg-surface px-3 py-2 font-mono text-[12px] leading-relaxed text-ink outline-none focus:border-accent" />
+                <textarea value={body} maxLength={PR_BODY_LIMIT} onChange={(event) => setBody(event.target.value)} rows={9} className="scroll-thin w-full resize-y rounded-lg border border-line bg-surface px-3 py-2 font-mono text-[12px] leading-relaxed text-ink" />
               </label>
               <label className="block">
                 <span className="mb-1 flex items-center gap-1.5 text-[12px] font-medium text-ink-2"><GitBranch className="h-3.5 w-3.5" /> Branch</span>
-                <input value={branch} maxLength={100} onChange={(event) => setBranch(event.target.value)} className="h-9 w-full rounded-lg border border-line bg-surface px-3 font-mono text-[12px] text-ink outline-none focus:border-accent" />
+                <input value={branch} maxLength={100} onChange={(event) => setBranch(event.target.value)} className="h-9 w-full rounded-lg border border-line bg-surface px-3 font-mono text-[12px] text-ink" />
               </label>
               <label className="block">
                 <span className="mb-1 block text-[12px] font-medium text-ink-2">Commit message</span>
                 {/* A textarea keeps the body of a multi-line message (an input drops newlines). */}
-                <textarea value={commitMessage} maxLength={500} onChange={(event) => setCommitMessage(event.target.value)} rows={commitMessage.includes('\n') ? 4 : 2} className="scroll-thin w-full resize-y rounded-lg border border-line bg-surface px-3 py-2 text-[13px] leading-relaxed text-ink outline-none focus:border-accent" />
+                <textarea value={commitMessage} maxLength={500} onChange={(event) => setCommitMessage(event.target.value)} rows={commitMessage.includes('\n') ? 4 : 2} className="scroll-thin w-full resize-y rounded-lg border border-line bg-surface px-3 py-2 text-[13px] leading-relaxed text-ink" />
               </label>
               {error && (
                 <div ref={alertRef} role="alert" className="flex items-start gap-2 rounded-xl border border-danger/30 bg-danger-soft p-3 text-[12.5px] leading-relaxed text-danger">
@@ -774,6 +778,7 @@ const PullRequestReview = ({ review }) => {
               <div className="flex gap-2 lg:hidden">
                 <Button size="sm" variant="secondary" icon={Download} className="flex-1" onClick={() => downloadText(`${slugify(repoName)}-${slugify(title)}.patch`, patchText())}>.patch</Button>
                 <Button size="sm" variant="secondary" icon={RefreshCw} className="flex-1" loading={loadingFiles} onClick={() => refreshFromGithub()}>Refresh</Button>
+                <Button size="sm" variant="secondary" icon={copied ? Check : ClipboardCopy} className="flex-1" onClick={copyPatch}>{copied ? 'Copied' : 'Copy'}</Button>
               </div>
               {github.checked && !github.connected && (
                 <p className="text-center text-[11.5px] text-ink-2">Connect GitHub above to create the pull request.</p>

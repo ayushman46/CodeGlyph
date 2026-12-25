@@ -26,8 +26,8 @@
   --color-line-strong: #cbc6bd;
   --color-ink: #1a1a1a;
   --color-ink-2: #44423e;
-  /* Light-mode values meet WCAG AA: muted text 5.3:1 on the canvas, white
-     on accent 5.0:1, accent text 4.7:1. */
+  /* Light-mode values meet WCAG AA: muted text 5.1:1 on the canvas,
+     accent-ink on accent 12.6:1, accent as text 11.7:1 on the canvas. */
   --color-ink-3: #66625b;
   /* The accent is charcoal: primary actions are dark pills; colour is kept
      for meaning (green = checked, red = flagged). */
@@ -35,14 +35,16 @@
   --color-accent-strong: #121212;
   --color-accent-soft: #e4e1db;
   --color-accent-ink: #f6f5f2;
-  /* Success and info are tuned to reach 4.5:1 on their own -soft tints too. */
+  /* Status colours are tuned to reach 4.5:1 on the canvas, the surfaces and
+     their own -soft tints. Warning is 5.0:1 on canvas, 4.6:1 on surface-3
+     and 4.5:1 on accent-soft. */
   --color-success: #2a7148;
   --color-success-soft: #e5efe8;
   --color-danger: #a8462f;
   --color-danger-strong: #8c3824;
   --color-danger-ink: #ffffff;
   --color-danger-soft: #f6e9e4;
-  --color-warning: #b35309;
+  --color-warning: #a24b08;
   --color-warning-soft: #fdf3e1;
   --color-info: #1d4ed8;
   --color-info-soft: #e8efff;
@@ -53,6 +55,8 @@
   --color-code-line: #2b2621;
   --color-code-ink: #ece5dc;
   --color-code-muted: #8b8177;
+  /* Notices on the code surface (10.7:1 on code-2). Same in both themes. */
+  --color-code-warn: #f6c177;
   --color-diff-add: rgba(46, 160, 67, 0.16);
   --color-diff-add-strong: rgba(46, 160, 67, 0.42);
   --color-diff-add-ink: #aff5b4;
@@ -145,6 +149,11 @@
   --color-code: #0b0a09;
   --color-code-2: #131210;
   --gradient-mid: #c9c5bd;
+  /* Chart colours: each is at least 5.0:1 on dark surface-3 and surface. */
+  --viz-2: #7fa7d6;
+  --viz-4: #5fbfc0;
+  --viz-5: #e0b04a;
+  --viz-6: #b99ad6;
   --color-code-line: #24201c;
   --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.25);
   --shadow-lift: 0 2px 6px rgba(0, 0, 0, 0.35), 0 18px 48px rgba(0, 0, 0, 0.45);
@@ -156,6 +165,12 @@
 :root:not(.dark) {
   color-scheme: light;
   --gradient-mid: #44423e;
+  /* Categorical chart colours (see --viz-* below). Each is at least 4.1:1
+     on surface-3 (the bar track) and 5.0:1 on surface. */
+  --viz-2: #3f6791;
+  --viz-4: #2f7577;
+  --viz-5: #8a6410;
+  --viz-6: #7a5c9e;
 }
 
 /* Theme-independent tokens (plain custom properties, always emitted). */
@@ -164,10 +179,19 @@
   --duration-fast: 140ms;
   --duration-base: 220ms;
   --duration-slow: 320ms;
-  /* Focus ring: accent reaches 4.7:1 on the light canvas, 7.5:1 on dark. */
+  /* Focus ring: accent reaches 11.7:1 on the light canvas, 15.0:1 on dark. */
   --focus-ring-color: var(--color-accent);
   --focus-ring-width: 2px;
   --focus-ring-offset: 2px;
+  /* Categorical chart colours, in the order they are assigned. Plain custom
+     properties so they are emitted even though only inline styles use them.
+     The token-backed ones follow the theme through the tokens; the other
+     four are set per theme above. No brand hue: colour only tells the
+     segments apart. */
+  --viz-1: var(--color-ink);
+  --viz-3: var(--color-danger);
+  --viz-7: var(--color-success);
+  --viz-8: var(--color-ink-3);
 }
 
 /*
@@ -511,15 +535,18 @@ body {
 
 /* Prism tokens tuned for the dark code surface */
 .code-tokens { color: var(--color-code-ink); }
-.code-tokens .token.comment, .code-tokens .token.prolog, .code-tokens .token.doctype, .code-tokens .token.cdata { color: #7f776d; font-style: italic; }
+.code-tokens .token.comment, .code-tokens .token.prolog, .code-tokens .token.doctype, .code-tokens .token.cdata { color: #9d938a; font-style: italic; }
 .code-tokens .token.punctuation { color: #b9b0a5; }
-.code-tokens .token.property, .code-tokens .token.tag, .code-tokens .token.constant, .code-tokens .token.symbol, .code-tokens .token.deleted { color: #ff9e7a; }
+.code-tokens .token.property, .code-tokens .token.tag, .code-tokens .token.constant, .code-tokens .token.symbol { color: #8ccfd0; }
 .code-tokens .token.boolean, .code-tokens .token.number { color: #f6c177; }
-.code-tokens .token.selector, .code-tokens .token.attr-name, .code-tokens .token.string, .code-tokens .token.char, .code-tokens .token.builtin, .code-tokens .token.inserted { color: #a6e3a1; }
+.code-tokens .token.selector, .code-tokens .token.attr-name, .code-tokens .token.string, .code-tokens .token.char, .code-tokens .token.builtin { color: #a6e3a1; }
 .code-tokens .token.operator, .code-tokens .token.entity, .code-tokens .token.url { color: #d4c8bb; }
-.code-tokens .token.atrule, .code-tokens .token.attr-value, .code-tokens .token.keyword { color: #ffab70; }
+.code-tokens .token.atrule, .code-tokens .token.attr-value, .code-tokens .token.keyword { color: #cdb4f0; }
 .code-tokens .token.function, .code-tokens .token.class-name { color: #89c2ff; }
-.code-tokens .token.regex, .code-tokens .token.important, .code-tokens .token.variable { color: #f5a97f; }
+.code-tokens .token.regex, .code-tokens .token.important, .code-tokens .token.variable { color: #e8a9bd; }
+/* Prism's diff grammar: the same inks the diff view uses. */
+.code-tokens .token.inserted { color: var(--color-diff-add-ink); }
+.code-tokens .token.deleted { color: var(--color-diff-del-ink); }
 
 /* ------------------------------------------------------------------ */
 /* AI components (Honest UI ports). Additive only; the token map is in */

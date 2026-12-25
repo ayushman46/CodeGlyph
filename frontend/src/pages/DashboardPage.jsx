@@ -24,7 +24,7 @@ const repoPath = (name) => `/app/r/${encodeURIComponent(name)}`;
 const STEPS = [
   { title: 'Paste a public repository', text: 'A GitHub URL, owner/repo, or a link to a branch or commit. The most important files are indexed first.' },
   { title: 'Ask once keyword search is ready', text: 'Questions unlock as soon as keyword search is built; the semantic index keeps improving answers in the background.' },
-  { title: 'Get cited answers and pull requests', text: 'Every answer cites file:line you can open. Ask for a change to get a reviewable diff, then open a PR.' },
+  { title: 'Get cited answers and pull requests', text: 'Answers cite the files and line ranges they come from, and each citation opens the file. Ask for a change to get a diff to review, then open a pull request on GitHub.' },
 ];
 
 const FirstRun = ({ prefill, autoFocus }) => (
@@ -154,8 +154,8 @@ const LoadingWorkspace = ({ withRepo }) => (
 );
 
 const DashboardPage = () => {
-  const { repoName: encodedName } = useParams();
-  const repoName = encodedName ? decodeURIComponent(encodedName) : null;
+  // React Router already decodes route params; decoding again throws on names containing '%'.
+  const { repoName = null } = useParams();
   const navigate = useNavigate();
   const repos = useStore((state) => state.repos);
   const reposLoaded = useStore((state) => state.reposLoaded);
@@ -234,7 +234,7 @@ const DashboardPage = () => {
   const requestDialog = useCallback((type, target) => setDialog({ type, repo: target }), []);
   const addRepository = useCallback(() => {
     navigate('/app');
-    window.setTimeout(() => document.getElementById('repo-input-lg')?.focus(), 80);
+    window.setTimeout(() => document.querySelector('[data-repo-input="lg"]')?.focus(), 80);
   }, [navigate]);
   const showTab = useCallback((tab) => {
     if (!repo) return;
@@ -261,7 +261,7 @@ const DashboardPage = () => {
             <div ref={drawerRef} tabIndex={-1} className="relative flex h-full w-[min(20rem,88vw)] flex-col border-r border-line bg-canvas shadow-[var(--shadow-lift)] outline-none animate-rise">
               <div className="flex h-14 shrink-0 items-center justify-between border-b border-line px-4">
                 <p className="text-sm font-semibold text-ink">Switch repository</p>
-                <button type="button" onClick={() => setDrawerOpen(false)} className="-mr-1.5 flex h-9 w-9 items-center justify-center rounded-lg text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label="Close"><X className="h-4 w-4" /></button>
+                <button type="button" onClick={() => setDrawerOpen(false)} className="-mr-1.5 flex h-9 w-9 items-center justify-center rounded-lg text-ink-3 hover:bg-surface-2 hover:text-ink pointer-coarse:h-10 pointer-coarse:w-10" aria-label="Close"><X className="h-4 w-4" /></button>
               </div>
               <div className="min-h-0 flex-1"><Sidebar onNavigate={() => setDrawerOpen(false)} /></div>
             </div>

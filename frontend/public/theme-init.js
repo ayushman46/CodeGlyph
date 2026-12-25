@@ -12,5 +12,5 @@
   }
   if (dark) document.documentElement.classList.add('dark');
   var metas = document.querySelectorAll('meta[name="theme-color"]');
-  for (var i = 0; i < metas.length; i += 1) metas[i].setAttribute('content', dark ? '#0e0d0b' : '#faf7f2');
+  for (var i = 0; i < metas.length; i += 1) metas[i].setAttribute('content', dark ? '#121211' : '#eeece8');
 })();

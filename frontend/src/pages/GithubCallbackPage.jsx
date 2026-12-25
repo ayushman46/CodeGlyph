@@ -4,12 +4,12 @@ import { completeGithubConnection, errorMessage } from '../api/client';
 import Button from '../components/ui/Button';
 import { LogoMark } from '../components/ui/Logo';
 import Spinner from '../components/ui/Spinner';
+import { callbackFailure } from '../lib/githubErrors';
 import useStore from '../store/useStore';
 
 // One completion per authorization: the server rejects a second use of the
 // same state. Module scope survives React StrictMode's double effects.
 const handledStates = new Set();
-const CANCELLED_MESSAGE = 'GitHub authorization was cancelled.';
 // Routes the server may send the user back to (see _safe_redirect).
 const DESTINATIONS = {
   '/account': 'Back to your account',
@@ -82,8 +82,9 @@ const GithubCallbackPage = () => {
     if (!present || ranRef.current) return;
     ranRef.current = true;
     if (error || !code || !state) {
-      const cancelled = error === CANCELLED_MESSAGE;
-      const message = error || 'The GitHub authorization response was incomplete.';
+      // The fragment is attacker-controllable (anyone can craft the link), so
+      // its text is never shown or forwarded: only our own fixed wording is.
+      const { cancelled, message } = callbackFailure(error);
       setStatus({ phase: cancelled ? 'cancelled' : 'error', message, username: '' });
       notifyOpener({ type: 'GITHUB_AUTH_ERROR', error: message });
       return;

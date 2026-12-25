@@ -145,7 +145,13 @@ export const RevisionNote = ({ proposal, className = '' }) => {
             : 'This request’s changes replace its changes.'}
         </p>
         {revision.dropped.length > 0 && <p className="m-0">Dropped, as asked: {list(revision.dropped)}.</p>}
-        {revision.notReapplied.map((item) => <p key={item.file_path} className="m-0 text-warning">{item.reason || item.file_path}</p>)}
+        {/* Ink text with a warning icon: text-warning is below 4.5:1 on accent-soft in the light theme. */}
+        {revision.notReapplied.map((item) => (
+          <p key={item.file_path} className="m-0 flex items-start gap-1.5 text-ink">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
+            <span className="min-w-0 break-words">{item.reason || item.file_path}</span>
+          </p>
+        ))}
       </div>
     </div>
   );

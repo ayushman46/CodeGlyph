@@ -101,8 +101,8 @@ const Menu = ({ trigger, items, align = 'right', label = 'Actions', className = 
                 item.onSelect?.();
               }}
               className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] outline-none transition-colors duration-(--duration-fast) pointer-coarse:py-2.5 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-inset ${item.danger
-                ? 'text-danger enabled:hover:bg-danger-soft focus:bg-danger-soft focus-visible:ring-danger/40'
-                : 'text-ink-2 enabled:hover:bg-surface-2 enabled:hover:text-ink focus:bg-surface-2 focus:text-ink focus-visible:ring-accent/45'}`}
+                ? 'text-danger enabled:hover:bg-danger-soft focus:bg-danger-soft focus-visible:ring-danger'
+                : 'text-ink-2 enabled:hover:bg-surface-2 enabled:hover:text-ink focus:bg-surface-2 focus:text-ink focus-visible:ring-accent'}`}
             >
               {item.icon && <item.icon className="h-4 w-4 shrink-0" aria-hidden="true" />}
               <span className="flex-1">{item.label}</span>

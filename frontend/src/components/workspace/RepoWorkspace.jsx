@@ -96,7 +96,7 @@ const Notice = ({ tone = 'info', icon: Icon = Info, children, action, onDismiss,
       <div className="min-w-0 flex-1">{children}</div>
       {action}
       {onDismiss && (
-        <button type="button" onClick={onDismiss} className="-mr-1 rounded-md p-1 text-ink-3 transition-colors hover:bg-surface-3 hover:text-ink" aria-label="Dismiss">
+        <button type="button" onClick={onDismiss} className="-mr-1 rounded-md p-1 text-ink-3 transition-colors hover:bg-surface-3 hover:text-ink pointer-coarse:-my-1.5 pointer-coarse:p-2.5" aria-label="Dismiss">
           <X className="h-3.5 w-3.5" />
         </button>
       )}
@@ -704,8 +704,8 @@ const RepoWorkspace = ({ repo, onRequestDialog }) => {
               <div className="mt-0.5 flex min-w-0 items-center gap-x-3 text-[12px] text-ink-3">
                 <Badge tone={statusTone(repo)} dot className="shrink-0 @lg:hidden">{phaseLabel(repo)}</Badge>
                 {repository && (
-                  <a href={`https://github.com/${repository.fullName}`} target="_blank" rel="noreferrer" className="inline-flex min-w-0 items-center gap-1 hover:text-ink" title={`Open ${repository.fullName} on GitHub`}>
-                    <span className="truncate">{repository.fullName}</span> <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" /><span className="sr-only">(opens GitHub)</span>
+                  <a href={`https://github.com/${repository.fullName}`} target="_blank" rel="noreferrer" className="inline-flex min-w-0 items-center gap-1 hover:text-ink @max-md:-m-1.5 @max-md:shrink-0 @max-md:p-1.5" title={`Open ${repository.fullName} on GitHub`}>
+                    <span className="truncate @max-md:sr-only">{repository.fullName}</span> <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" /><span className="sr-only">(opens GitHub)</span>
                   </a>
                 )}
                 {repo.ref && (
@@ -734,19 +734,23 @@ const RepoWorkspace = ({ repo, onRequestDialog }) => {
                     aria-controls="workspace-panel"
                     tabIndex={tab === value ? 0 : -1}
                     onClick={() => setTab(value)}
-                    className={`inline-flex h-7 items-center gap-1.5 rounded-[10px] px-2.5 text-[12px] font-medium transition-colors ${tab === value ? 'bg-surface text-ink shadow-sm' : 'text-ink-3 hover:text-ink'}`}
+                    title={label}
+                    className={`inline-flex h-7 items-center gap-1.5 rounded-[10px] px-2.5 text-[12px] font-medium transition-colors pointer-coarse:h-9 pointer-coarse:px-3 ${tab === value ? 'bg-surface text-ink shadow-sm' : 'text-ink-3 hover:text-ink'}`}
                   >
-                    <Icon className="hidden h-3.5 w-3.5 @2xl:block" aria-hidden="true" /> {label}
+                    <Icon className="h-3.5 w-3.5 @md:hidden @2xl:block" aria-hidden="true" /> <span className="@max-md:sr-only">{label}</span>
                   </button>
                 ))}
               </div>
               <RepoAccessButton repo={repo} />
               {repo.queryable && <ConversationList repoName={repo.repo_name} onNewChat={newChat} onOpen={() => setTab('chat')} />}
-              <Button size="icon" variant="ghost" icon={SquarePen} aria-label="New chat" title="New chat (the current conversation stays in History)" disabled={!messages.length || isQuerying} onClick={newChat} />
+              {/* Narrow headers: History carries its own New chat, so this one yields its room to the repository name. */}
+              <span className={repo.queryable ? 'hidden @md:inline-flex' : 'inline-flex'}>
+                <Button size="icon" variant="ghost" icon={SquarePen} aria-label="New chat" title="New chat (the current conversation stays in History)" disabled={!messages.length || isQuerying} onClick={newChat} />
+              </span>
               <Menu
                 label="Repository actions"
                 trigger={({ toggle, props }) => (
-                  <button type="button" onClick={toggle} {...props} className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-3 hover:bg-surface-2 hover:text-ink">
+                  <button type="button" onClick={toggle} {...props} className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-3 hover:bg-surface-2 hover:text-ink pointer-coarse:h-10 pointer-coarse:w-10">
                     <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
                   </button>
                 )}
@@ -770,7 +774,7 @@ const RepoWorkspace = ({ repo, onRequestDialog }) => {
           <div className="flex shrink-0 items-start gap-3 border-b border-line bg-surface-2/70 px-4 py-2 text-ink-2 sm:px-6">
             {/* Indexing continues after keyword search is ready: the same Loading State as the indexing card, one detail line. */}
             <IndexingLoadingState repo={repo} eta={eta} brief className="min-w-0 flex-1" />
-            {canManage(repo) && <button type="button" onClick={() => onRequestDialog('stop', repo)} disabled={stopping} className="-my-0.5 shrink-0 rounded-md px-2 py-1 text-[12.5px] font-medium text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink disabled:opacity-50" aria-label={`Stop indexing ${repo.repo_name}`}>
+            {canManage(repo) && <button type="button" onClick={() => onRequestDialog('stop', repo)} disabled={stopping} className="-my-0.5 shrink-0 rounded-md px-2 py-1 text-[12.5px] font-medium text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink disabled:opacity-50 pointer-coarse:-my-1.5 pointer-coarse:min-h-9 pointer-coarse:px-3" aria-label={`Stop indexing ${repo.repo_name}`}>
               {stopping ? 'Stopping…' : 'Stop'}
             </button>}
           </div>

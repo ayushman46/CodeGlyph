@@ -125,7 +125,7 @@ const IngestionProgress = ({ repo, onStop, stopping = false }) => {
                 {stepIndex < STEPS.length - 1 && (
                   <span className={`absolute left-[19px] top-7 h-[calc(100%-1.25rem)] w-px ${state === 'done' ? 'bg-success/50' : 'bg-line'}`} aria-hidden="true" />
                 )}
-                <span className="relative mt-px shrink-0 bg-inherit"><StepIcon state={state} /></span>
+                <span className="relative mt-px shrink-0"><StepIcon state={state} /></span>
                 <span className="min-w-0 flex-1">
                   <span className={`flex flex-wrap items-center gap-x-2 text-[13px] ${state === 'active' ? 'font-semibold text-ink' : state === 'done' ? 'text-ink-2' : 'text-ink-3'}`}>
                     {step.label}

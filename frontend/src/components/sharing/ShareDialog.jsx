@@ -5,7 +5,8 @@ import {
 } from '../../api/client';
 import { toast } from '../../hooks/useToasts';
 import {
-  EXPIRY_OPTIONS, MEMBER_ROLES, ROLE_DESCRIPTIONS, ROLE_LABELS, expiryLabel, formatDate, inviteSentence, linkUrl,
+  EXPIRY_OPTIONS, MEMBER_ROLES, ROLE_DESCRIPTIONS, ROLE_LABELS, demotedDescription, expiryLabel, formatDate,
+  inviteJoinedWith, inviteSentence, linkOutlivesDemotion, linkUrl, removeConfirmText, removedDescription,
 } from '../../lib/sharing';
 import useStore from '../../store/useStore';
 import Badge from '../ui/Badge';
@@ -14,7 +15,7 @@ import Modal from '../ui/Modal';
 import Segmented from '../ui/Segmented';
 import Spinner from '../ui/Spinner';
 
-const selectClass = 'h-8 rounded-lg border border-line bg-surface px-2 text-[13px] text-ink outline-none focus:border-accent disabled:opacity-50';
+const selectClass = 'h-8 rounded-lg border border-line bg-surface px-2 text-[13px] text-ink disabled:opacity-50';
 
 const SectionTitle = ({ id, children, aside }) => (
   <div className="flex items-center justify-between gap-2">
@@ -45,7 +46,7 @@ const CreatedLink = ({ created }) => {
           readOnly
           value={created.url}
           onFocus={(event) => event.target.select()}
-          className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 font-mono text-[12px] text-ink outline-none focus:border-accent"
+          className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 font-mono text-[12px] text-ink"
         />
         <Button size="sm" variant="primary" icon={copied ? Check : Copy} onClick={copy}>{copied ? 'Copied' : 'Copy link'}</Button>
       </div>
@@ -92,6 +93,7 @@ const ShareDialog = ({ repo, open, onClose }) => {
     if (!open) return;
     setCreated(null);
     setConfirmRemove('');
+    setConfirmRevoke('');
     void load();
   }, [open, load]);
 
@@ -127,25 +129,51 @@ const ShareDialog = ({ repo, open, onClose }) => {
   const revoke = (invite) => run(`invite:${invite.id}`, async () => {
     await revokeInvite(repoName, invite.id);
     setData((current) => ({ ...current, invites: current.invites.filter((item) => item.id !== invite.id) }));
-    if (created?.invite.id === invite.id) setCreated(null);
+    setCreated((current) => (current?.invite.id === invite.id ? null : current));
     setConfirmRevoke('');
     toast('Invite link revoked', { description: 'It no longer works. People who already joined keep their access.' });
   }, 'The link could not be revoked.');
 
+  // Removing or demoting someone leaves the link they joined with working, so
+  // the notice says so and offers to revoke it (also after the dialog closed).
+  const revokeAction = (invite) => ({
+    label: 'Revoke link',
+    onClick: async () => {
+      if (!(await revoke(invite))) toast.error('The link could not be revoked', { description: 'Open sharing for this repository and try again.' });
+    },
+  });
+
   const changeRole = (member, nextRole) => run(`member:${member.user_id}`, async () => {
+    const invite = inviteJoinedWith(data?.invites, member.user_id);
     await changeMemberRole(repoName, member.user_id, nextRole);
     setData((current) => ({
       ...current,
       members: current.members.map((item) => (item.user_id === member.user_id ? { ...item, role: nextRole } : item)),
     }));
-    toast.success(`${member.label} is now ${nextRole === 'editor' ? 'an editor' : 'a viewer'}`);
+    const title = `${member.label} is now ${nextRole === 'editor' ? 'an editor' : 'a viewer'}`;
+    if (linkOutlivesDemotion(member, nextRole, invite)) {
+      toast.warning(title, { description: demotedDescription(invite), action: revokeAction(invite), duration: 20000 });
+    } else {
+      toast.success(title);
+    }
   }, 'The role could not be changed.');
 
   const remove = (member) => run(`member:${member.user_id}`, async () => {
+    const invite = inviteJoinedWith(data?.invites, member.user_id);
     await removeMember(repoName, member.user_id);
     setConfirmRemove('');
-    setData((current) => ({ ...current, members: current.members.filter((item) => item.user_id !== member.user_id) }));
-    toast(`${member.label} was removed`, { description: `They can no longer open ${repoName}.` });
+    setData((current) => ({
+      ...current,
+      members: current.members.filter((item) => item.user_id !== member.user_id),
+      invites: current.invites.map((item) => (item.joined_by?.some((person) => person.user_id === member.user_id)
+        ? { ...item, joined_by: item.joined_by.filter((person) => person.user_id !== member.user_id) }
+        : item)),
+    }));
+    if (invite) {
+      toast.warning(`${member.label} was removed`, { description: removedDescription(repoName, invite), action: revokeAction(invite), duration: 20000 });
+    } else {
+      toast(`${member.label} was removed`, { description: removedDescription(repoName) });
+    }
     void fetchRepos();
   }, 'The member could not be removed.');
 
@@ -249,7 +277,7 @@ const ShareDialog = ({ repo, open, onClose }) => {
           <ul className="mt-2 divide-y divide-line rounded-xl border border-line" aria-label="People with access">
             <li className="flex items-center gap-3 px-3 py-2.5 text-[13px]">
               <span className="min-w-0 flex-1 truncate font-medium text-ink">You</span>
-              <Badge tone="success">Owner</Badge>
+              <Badge tone="accent">Owner</Badge>
             </li>
             {members.map((member) => (
               <li key={member.user_id} className="px-3 py-2.5 text-[13px]" data-testid="member-row">
@@ -279,7 +307,7 @@ const ShareDialog = ({ repo, open, onClose }) => {
                 </div>
                 {confirmRemove === member.user_id && (
                   <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg bg-danger-soft px-3 py-2 text-[12.5px] text-danger" role="group" aria-label={`Confirm removing ${member.label}`}>
-                    <span className="mr-auto">Remove {member.label}? They lose access right away.</span>
+                    <span className="mr-auto min-w-0">{removeConfirmText(member.label, inviteJoinedWith(invites, member.user_id))}</span>
                     <Button size="xs" variant="ghost" onClick={() => setConfirmRemove('')}>Cancel</Button>
                     <Button size="xs" variant="danger" loading={pending === `member:${member.user_id}`} onClick={() => remove(member)}>Remove</Button>
                   </div>

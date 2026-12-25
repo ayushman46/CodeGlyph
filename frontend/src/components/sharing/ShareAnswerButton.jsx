@@ -8,23 +8,40 @@ import Modal from '../ui/Modal';
 
 /**
  * "Share answer" under a finished reply: makes a read-only link to a copy of
- * the question, the answer and its citations. The link is shown once; it can
- * be revoked here or later from the account page.
+ * the question, the answer and its citations. One link is made per answer:
+ * while this reply stays on screen the button reopens that link instead of
+ * making another. It can be revoked here or later from the account page.
  */
 const ShareAnswerButton = ({ message, repo }) => {
   const [busy, setBusy] = useState(false);
   const [share, setShare] = useState(null);
+  const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const [revoking, setRevoking] = useState(false);
   if (!repo || !canShareAnswer(message)) return null;
 
-  const create = async () => {
-    setBusy(true);
+  // The link made for this exact answer, if there is one. The server keeps
+  // only a hash of the link, so it cannot be fetched again: it is kept here.
+  const current = share && share.messageId === message.id && share.content === message.content ? share : null;
+
+  const show = async () => {
     setError('');
+    setCopied(false);
+    if (current) {
+      setOpen(true);
+      return;
+    }
+    setBusy(true);
     try {
       const response = await shareAnswer(repo.repo_name, message.id, message.content);
-      setShare({ ...response.data, url: linkUrl(response.data.path, window.location.origin) });
+      setShare({
+        ...response.data,
+        url: linkUrl(response.data.path, window.location.origin),
+        messageId: message.id,
+        content: message.content,
+      });
+      setOpen(true);
     } catch (shareError) {
       toast.error('The answer could not be shared', { description: errorMessage(shareError, 'Try again in a moment.') });
     } finally {
@@ -48,6 +65,7 @@ const ShareAnswerButton = ({ message, repo }) => {
     try {
       await revokeAnswerShare(share.id);
       setShare(null);
+      setOpen(false);
       toast('Stopped sharing the answer', { description: 'Its link no longer opens.' });
     } catch (revokeError) {
       setError(errorMessage(revokeError, 'Sharing could not be stopped. Try again.'));
@@ -58,12 +76,12 @@ const ShareAnswerButton = ({ message, repo }) => {
 
   return (
     <>
-      <Button size="xs" variant="ghost" icon={Link2} loading={busy} onClick={create} className="mt-2 text-ink-3" data-slot="share-answer">
+      <Button size="xs" variant="ghost" icon={Link2} loading={busy} onClick={show} className="mt-2 text-ink-3" data-slot="share-answer">
         Share answer
       </Button>
       <Modal
-        open={Boolean(share)}
-        onClose={() => setShare(null)}
+        open={open && Boolean(share)}
+        onClose={() => setOpen(false)}
         busy={revoking}
         size="sm"
         title="Share this answer"
@@ -71,7 +89,7 @@ const ShareAnswerButton = ({ message, repo }) => {
         footer={(
           <>
             <Button key="stop" variant="danger-ghost" size="sm" className="mr-auto" loading={revoking} onClick={revoke}>Stop sharing</Button>
-            <Button key="done" variant="secondary" size="sm" onClick={() => setShare(null)}>Done</Button>
+            <Button key="done" variant="secondary" size="sm" onClick={() => setOpen(false)}>Done</Button>
           </>
         )}
       >
@@ -84,11 +102,11 @@ const ShareAnswerButton = ({ message, repo }) => {
                 readOnly
                 value={share.url}
                 onFocus={(event) => event.target.select()}
-                className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 font-mono text-[12px] text-ink outline-none focus:border-accent"
+                className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 font-mono text-[12px] text-ink"
               />
               <Button size="sm" variant="primary" icon={copied ? Check : Copy} onClick={copy}>{copied ? 'Copied' : 'Copy link'}</Button>
             </div>
-            <p className="text-[12.5px] leading-relaxed text-ink-3">The link is shown only now. You can stop sharing later from your account page.</p>
+            <p className="text-[12.5px] leading-relaxed text-ink-3">Copy the link now: once you leave this conversation it cannot be shown again. You can stop sharing later from your account page.</p>
             {error && <p className="text-[12.5px] text-danger" role="alert">{error}</p>}
           </div>
         )}

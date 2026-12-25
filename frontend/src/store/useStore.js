@@ -4,7 +4,7 @@ import {
   errorMessage, getAccountUsage, getConversation, getEditProposal, getGithubStatus, getRepos, getRepositoryFile,
   getRepositoryImpact, getRepositoryOverview, getStatuses, ingestRepo, listConversations, queryRepo, reindexRepository,
   renameConversation as renameConversationRequest, renameRepository, restoreConversation as restoreConversationRequest,
-  streamQuery,
+  notifySignedOut, streamQuery,
 } from '../api/client';
 import { isSupabaseConfigured, supabase } from '../api/supabase';
 import {
@@ -243,8 +243,19 @@ const useStore = create((set, get) => ({
   signOut: async () => {
     historyController?.abort();
     queryController?.abort();
+    // Read the token first: after sign-out the stored session is gone.
+    let accessToken = null;
+    try {
+      accessToken = (await supabase.auth.getSession()).data?.session?.access_token || null;
+    } catch {
+      // Without a readable session there is nothing to tell the API.
+    }
     try {
       await supabase.auth.signOut();
+      // After the upstream revocation, so a request still in flight cannot
+      // put the token back in the API's session cache. Not awaited and never
+      // allowed to fail sign-out: the cache entry expires on its own anyway.
+      void notifySignedOut(accessToken).catch(() => {});
     } finally {
       usageRevision += 1;
       set((state) => ({

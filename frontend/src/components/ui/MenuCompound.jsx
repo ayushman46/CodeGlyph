@@ -39,7 +39,7 @@ const menuItems = (popup) => [...(popup?.querySelectorAll(MENU_ITEM_SELECTOR) ||
 const ITEM_CLASS = [
   'relative w-full cursor-pointer gap-2 rounded-lg px-2 py-2 text-left text-[13px] leading-4 text-ink',
   'outline-none select-none transition-colors duration-(--duration-fast) pointer-coarse:py-2.5',
-  'focus:bg-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/45',
+  'focus:bg-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
   'disabled:cursor-not-allowed disabled:text-ink-3',
   "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg]:text-ink-2 [&_svg:not([class*='size-'])]:size-4",
 ].join(' ');

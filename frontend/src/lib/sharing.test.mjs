@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   canEdit, canManage, canShareAnswer, citationLabel, detailUnder, editBlockedReason, expiryLabel, inviteProblem, inviteSentence, linkUrl,
-  isShared, membersLine, roleOf, sharedLine, splitRepos,
+  isShared, isTransientFailure, membersLine, roleOf, sharedLine, splitRepos,
+  demotedDescription, inviteJoinedWith, linkOutlivesDemotion, removeConfirmText, removedDescription,
 } from './sharing.js';
 
 test('only a finished, written answer offers a share link', () => {
@@ -109,4 +110,65 @@ test('refused invite links get a clear title and the server\'s next step', () =>
   assert.equal(inviteProblem(404, undefined).title, 'This invite link isn’t valid');
   assert.equal(inviteProblem(403, 'share_removed', 'ann removed your access.').detail, 'ann removed your access.');
   assert.equal(inviteProblem(0, undefined).title, 'This invite couldn’t be opened');
+});
+
+// sec-sharing-1: removing or demoting a member leaves the invite link they
+// joined with working for any other account, so the owner must be told.
+const editorLink = { id: 'inv-1', role: 'editor', token_hint: 'Zq9x', joined_by: [{ user_id: 'u-bo', label: 'bo@example.com' }] };
+const viewerLink = { id: 'inv-2', role: 'viewer', token_hint: 'Ab12', joined_by: [{ user_id: 'u-cy', label: 'cy@example.com' }] };
+
+test('the still-active link a member joined with is found by their user id', () => {
+  const invites = [viewerLink, editorLink, { id: 'inv-3', role: 'viewer', token_hint: 'none' }];
+  assert.equal(inviteJoinedWith(invites, 'u-bo'), editorLink);
+  assert.equal(inviteJoinedWith(invites, 'u-cy'), viewerLink);
+  // Their link expired or was revoked (it is no longer listed), or they are unknown.
+  assert.equal(inviteJoinedWith(invites, 'u-dee'), null);
+  assert.equal(inviteJoinedWith([], 'u-bo'), null);
+  assert.equal(inviteJoinedWith(undefined, 'u-bo'), null);
+  assert.equal(inviteJoinedWith(invites, ''), null);
+  assert.equal(inviteJoinedWith(invites, undefined), null);
+});
+
+test('removing a member whose link is still active says the link still works', () => {
+  const confirm = removeConfirmText('bo@example.com', editorLink);
+  assert.match(confirm, /^Remove bo@example\.com\? They lose access right away, but /);
+  assert.match(confirm, /link ending …Zq9x they joined with still works for anyone who has it\./);
+  const after = removedDescription('cal.com', editorLink);
+  assert.match(after, /^They can no longer open cal\.com with that account\./);
+  assert.match(after, /link ending …Zq9x they joined with still works for anyone who has it\./);
+});
+
+test('removing a member whose link is gone keeps the plain wording', () => {
+  assert.equal(removeConfirmText('bo@example.com', null), 'Remove bo@example.com? They lose access right away.');
+  assert.equal(removeConfirmText('bo@example.com'), 'Remove bo@example.com? They lose access right away.');
+  assert.equal(removedDescription('cal.com'), 'They can no longer open cal.com.');
+});
+
+test('only demoting an editor who joined with a live editor link warns about the link', () => {
+  const bo = { user_id: 'u-bo', role: 'editor' };
+  assert.equal(linkOutlivesDemotion(bo, 'viewer', editorLink), true);
+  assert.match(demotedDescription(editorLink), /editor invite link ending …Zq9x .* still works: anyone who has it can join as an editor\./);
+  // A viewer link gives nobody more than the demoted member now has.
+  assert.equal(linkOutlivesDemotion(bo, 'viewer', viewerLink), false);
+  // A promotion, an unchanged role, or no active link.
+  assert.equal(linkOutlivesDemotion({ user_id: 'u-bo', role: 'viewer' }, 'editor', editorLink), false);
+  assert.equal(linkOutlivesDemotion({ user_id: 'u-bo', role: 'viewer' }, 'viewer', editorLink), false);
+  assert.equal(linkOutlivesDemotion(bo, 'viewer', null), false);
+});
+
+test('only a failure the server did not explain can be tried again', () => {
+  // No answer at all: offline, a timeout, or a server that is still waking up.
+  assert.equal(isTransientFailure(new Error('Network Error')), true);
+  assert.equal(isTransientFailure({ code: 'ECONNABORTED' }), true);
+  assert.equal(isTransientFailure({ response: { status: 500, headers: {} } }), true);
+  assert.equal(isTransientFailure({ response: { status: 503 } }), true);
+  assert.equal(isTransientFailure({ response: { status: 408, headers: {} } }), true);
+  assert.equal(isTransientFailure({ response: { status: 429, headers: {} } }), true);
+  // The link is the problem, so asking again gives the same answer.
+  assert.equal(isTransientFailure({ response: { status: 404, headers: {} } }), false);
+  assert.equal(isTransientFailure({ response: { status: 401, headers: {} } }), false);
+  assert.equal(isTransientFailure({ response: { status: 403, headers: {} } }), false);
+  assert.equal(isTransientFailure({ response: { status: 410, headers: { 'x-error-code': 'invite_expired' } } }), false);
+  // A coded refusal is final whatever its status.
+  assert.equal(isTransientFailure({ response: { status: 503, headers: { 'x-error-code': 'invite_revoked' } } }), false);
 });

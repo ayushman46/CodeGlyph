@@ -16,6 +16,7 @@ import {
 import { highlightLines } from '../../lib/prism';
 import useStore from '../../store/useStore';
 import CodeBlock from '../CodeBlock';
+import Button from '../ui/Button';
 import { LoadingState } from '../ai/LoadingState';
 import { StreamingFollowUps, StreamingText, useSmoothStream } from '../ai/StreamingText';
 import EditProposalCard, { ProposalToolChips, isEditRun } from './EditProposalCard';
@@ -37,7 +38,7 @@ const EDIT_STEPS = ['Find the code', 'Plan', 'Write the patch', 'Validate'];
 const EDIT_STAGE_STEP = { retrieving: 0, planning: 1, tracing: 1, reading: 2, editing: 2, validating: 3, repairing: 3 };
 
 const STATUS_COPY = {
-  verified: { tone: 'text-success', label: 'Verified against the indexed code' },
+  verified: { tone: 'text-success', label: 'Exists in the indexed code' },
   cited: { tone: 'text-success', label: 'In this answer’s sources' },
   path: { tone: 'text-ink-3', label: 'Mentioned in the answer · not among its sources' },
   outside_evidence: { tone: 'text-warning', label: 'Exists in the index but was not part of this answer’s evidence' },
@@ -167,7 +168,8 @@ const ChipPreview = ({ id, anchor, reference, status, excerpt, loading, language
         </div>
       ) : loading ? (
         <div className="space-y-1.5 bg-code p-3" aria-hidden="true">
-          {[70, 45, 60].map((width) => <div key={width} className="h-2.5 rounded bg-code-line" style={{ width: `${width}%` }} />)}
+          {/* The bars pulse, not the panel: fading the wrapper would let the light popover show through the code surface. */}
+          {[70, 45, 60].map((width) => <div key={width} className="h-2.5 animate-pulse rounded bg-code-line" style={{ width: `${width}%` }} />)}
         </div>
       ) : null}
       <p className="border-t border-line bg-surface-2 px-3 py-1.5 text-[11px] text-ink-3">Click to open the file{range ? ' at these lines' : ''}</p>
@@ -342,7 +344,7 @@ const StreamProgress = ({ message, onOpenFile }) => {
 
 // ----------------------------------------------------------------- notices
 
-const Notice = ({ tone = 'warning', icon: Icon = AlertTriangle, title, children, action }) => {
+const Notice = ({ tone = 'warning', icon: Icon = AlertTriangle, title, children, action, className = 'mt-3' }) => {
   const tones = {
     warning: 'border-warning/30 bg-warning-soft',
     danger: 'border-danger/30 bg-danger-soft',
@@ -350,7 +352,7 @@ const Notice = ({ tone = 'warning', icon: Icon = AlertTriangle, title, children,
   };
   const iconTone = { warning: 'text-warning', danger: 'text-danger', neutral: 'text-ink-3' }[tone];
   return (
-    <div className={`mt-3 flex flex-wrap items-start gap-x-3 gap-y-2 rounded-xl border px-3.5 py-2.5 text-[13px] ${tones[tone]}`}>
+    <div className={`${className} flex flex-wrap items-start gap-x-3 gap-y-2 rounded-xl border px-3.5 py-2.5 text-[13px] ${tones[tone]}`}>
       <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${iconTone}`} aria-hidden="true" />
       <div className="min-w-0 flex-1 basis-48 leading-snug text-ink-2">
         {title && <p className="font-semibold text-ink">{title}</p>}
@@ -362,13 +364,7 @@ const Notice = ({ tone = 'warning', icon: Icon = AlertTriangle, title, children,
 };
 
 const RetryButton = ({ onClick, label = 'Try again' }) => (
-  <button
-    type="button"
-    onClick={onClick}
-    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-[12.5px] font-semibold text-ink transition-colors hover:border-line-strong hover:bg-surface-2"
-  >
-    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" /> {label}
-  </button>
+  <Button size="sm" variant="secondary" icon={RotateCcw} onClick={onClick}>{label}</Button>
 );
 
 const ERROR_TITLES = {
@@ -382,7 +378,7 @@ const ERROR_TITLES = {
 
 const errorTitle = (status) => ERROR_TITLES[status] || 'This answer could not be completed';
 
-const SMALL_BUTTON = 'inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-line bg-surface px-1.5 text-[11.5px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink';
+const SMALL_BUTTON = 'inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-line bg-surface px-1.5 pointer-coarse:h-9 pointer-coarse:px-2.5 text-[11.5px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink';
 const ISSUE_CODE = 'max-w-full truncate rounded border border-warning/30 bg-surface px-1.5 py-px font-mono text-[11px] text-ink-2';
 
 /** One row per reference or code name that needs a second look, saying what is actually wrong. */
@@ -415,6 +411,7 @@ const answerIssues = (references, identifiers) => {
  * (one click searches for it).
  */
 const AnswerCheck = ({ references, identifiers, truncated, onOpen, onSearch }) => {
+  const [showAll, setShowAll] = useState(false);
   const summary = summariseReferences(references);
   const issues = answerIssues(references, identifiers);
   if (!summary && !issues.length) return null;
@@ -444,7 +441,7 @@ const AnswerCheck = ({ references, identifiers, truncated, onOpen, onSearch }) =
             {issues.length === 1 ? ' needs' : ' need'} a second look
           </p>
           <ul className="mt-1.5 space-y-1.5 pl-5">
-            {issues.slice(0, 8).map(({ kind, key, item, label }) => (
+            {(showAll ? issues : issues.slice(0, 8)).map(({ kind, key, item, label }) => (
               <li key={key} className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
                 {kind === 'reference' && item.file_path && item.reason === 'range_outside_evidence' ? (
                   <button type="button" onClick={() => onOpen({ path: item.file_path, start: item.start_line, end: item.end_line })} className={`${ISSUE_CODE} hover:border-accent/50 hover:text-accent-strong`}>
@@ -477,6 +474,13 @@ const AnswerCheck = ({ references, identifiers, truncated, onOpen, onSearch }) =
                 )}
               </li>
             ))}
+            {issues.length > 8 && !showAll && (
+              <li>
+                <button type="button" onClick={() => setShowAll(true)} className={SMALL_BUTTON}>
+                  Show {issues.length - 8} more
+                </button>
+              </li>
+            )}
           </ul>
         </div>
       )}
@@ -591,14 +595,7 @@ const SectionHeading = ({ level, node, children, getSection, ...props }) => {
 };
 
 const SmallActionButton = ({ onClick, icon: Icon, children, primary = false, disabled = false }) => (
-  <button
-    type="button"
-    onClick={onClick}
-    disabled={disabled}
-    className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${primary ? 'border-ink bg-ink text-canvas hover:opacity-90' : 'border-line bg-surface text-ink hover:border-line-strong hover:bg-surface-2'}`}
-  >
-    {Icon && <Icon className="h-3.5 w-3.5" aria-hidden="true" />} {children}
-  </button>
+  <Button size="sm" variant={primary ? 'dark' : 'secondary'} icon={Icon} disabled={disabled} onClick={onClick}>{children}</Button>
 );
 
 // --------------------------------------------------------------- follow-ups
@@ -922,6 +919,7 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
       <div className="min-w-0 flex-1">
         {message.mode === 'retrieval_fallback' && !message.streaming && (
           <Notice
+            className="mb-3"
             tone="warning"
             title={failure?.message || 'The model was unavailable'}
             action={(retryWithFast || canRetry) ? (
@@ -936,13 +934,14 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
         )}
 
         {message.answer_notice?.message && settled && message.mode !== 'retrieval_fallback' && (
-          <Notice tone="neutral" icon={Info} title={`Written by the ${PROFILE_NAMES[message.answer_notice.model_profile] || 'other'} model`}>
+          <Notice className="mb-3" tone="neutral" icon={Info} title={`Written by the ${PROFILE_NAMES[message.answer_notice.model_profile] || 'other'} model`}>
             {message.answer_notice.message}
           </Notice>
         )}
 
         {invented.length > 0 && (
           <Notice
+            className="mb-3"
             tone={presentedMissing.length ? 'warning' : 'neutral'}
             icon={presentedMissing.length ? undefined : Info}
             title={invented.length === 1 ? 'This answer names a file that is not in the indexed code' : `This answer names ${invented.length} files that are not in the indexed code`}

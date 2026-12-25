@@ -72,3 +72,38 @@ test('413 offers the patch download as the way forward', () => {
   assert.equal(result.kind, 'too_large');
   assert.equal(result.action, 'download');
 });
+
+test('only the opened popup, on our own origin, may report the OAuth result', async () => {
+  const { isOwnPopupMessage } = await import('./githubErrors.js');
+  const popup = {};
+  const origin = 'https://app.example';
+  assert.equal(isOwnPopupMessage({ origin, source: popup }, popup, origin), true);
+  // The popup while it is on a foreign page (GitHub, or wherever it was navigated).
+  assert.equal(isOwnPopupMessage({ origin: 'https://evil.example', source: popup }, popup, origin), false);
+  assert.equal(isOwnPopupMessage({ origin: 'null', source: popup }, popup, origin), false);
+  // Another window on our origin, for example an iframe.
+  assert.equal(isOwnPopupMessage({ origin, source: {} }, popup, origin), false);
+  // No popup open: a message with a null source must not match the empty ref.
+  assert.equal(isOwnPopupMessage({ origin, source: null }, null, origin), false);
+  assert.equal(isOwnPopupMessage({ origin: '', source: null }, null, ''), false);
+  assert.equal(isOwnPopupMessage(null, popup, origin), false);
+});
+
+test('the OAuth callback never echoes text from the URL fragment', async () => {
+  const { callbackFailure, CALLBACK_CANCELLED_MESSAGE, CALLBACK_INCOMPLETE_MESSAGE } = await import('./githubErrors.js');
+  // The one value the server sends for a declined authorization.
+  assert.deepEqual(callbackFailure(CALLBACK_CANCELLED_MESSAGE), { cancelled: true, message: CALLBACK_CANCELLED_MESSAGE });
+  // The server's other value, an empty value, and crafted links all get the fixed wording.
+  const crafted = [
+    'The authorization response was incomplete.',
+    '',
+    undefined,
+    'Your session expired. Sign in again at https://evil.example/login',
+    `${CALLBACK_CANCELLED_MESSAGE} Now visit https://evil.example`,
+    ' GitHub authorization was cancelled. ',
+    '<img src=x onerror=alert(1)>',
+  ];
+  for (const value of crafted) {
+    assert.deepEqual(callbackFailure(value), { cancelled: false, message: CALLBACK_INCOMPLETE_MESSAGE }, String(value));
+  }
+});

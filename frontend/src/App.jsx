@@ -63,8 +63,8 @@ const PageSkeleton = () => (
       <Skeleton className="mt-3 h-9 w-[64%] rounded-xl sm:h-14" />
       <SkeletonText lines={3} className="mt-8 w-full max-w-lg" />
       <div className="mt-9 flex gap-3">
-        <Skeleton className="h-12 w-36 rounded-xl" />
-        <Skeleton className="h-12 w-28 rounded-xl" />
+        <Skeleton className="h-12 w-36 rounded-full" />
+        <Skeleton className="h-12 w-28 rounded-full" />
       </div>
     </div>
   </div>
@@ -326,8 +326,8 @@ function App() {
         <Route path="/account" element={<RequireAuth><MarketingLayout><AccountPage /></MarketingLayout></RequireAuth>} />
         <Route path="/app" element={<RequireAuth><WorkspaceRoute><DashboardPage /></WorkspaceRoute></RequireAuth>} />
         <Route path="/app/r/:repoName" element={<RequireAuth><WorkspaceRoute><DashboardPage /></WorkspaceRoute></RequireAuth>} />
-        <Route path="/invite/:token" element={<RequireAuth><MarketingLayout><InvitePage /></MarketingLayout></RequireAuth>} />
-        <Route path="/shared/answer/:token" element={<RequireAuth><MarketingLayout><SharedAnswerPage /></MarketingLayout></RequireAuth>} />
+        <Route path="/invite/:token" element={<MarketingLayout><InvitePage /></MarketingLayout>} />
+        <Route path="/shared/answer/:token" element={<MarketingLayout><SharedAnswerPage /></MarketingLayout>} />
         <Route path="/github/callback" element={<RouteBoundary fallback={<PageLoader fullscreen label="Connecting GitHub" />} fullscreen><GithubCallbackPage /></RouteBoundary>} />
         <Route path="/dashboard" element={<Navigate to="/app" replace />} />
         <Route path="*" element={<MarketingLayout><NotFoundPage /></MarketingLayout>} />

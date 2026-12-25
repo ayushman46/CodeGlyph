@@ -110,7 +110,7 @@ const Expander = ({ count, onExpand }) => (
 
 const HunkHeader = ({ header }) => (
   <tr>
-    <td colSpan={4} className="border-y border-code-line bg-[color-mix(in_oklab,var(--color-info)_14%,var(--color-code))] px-4 py-1 font-mono text-[11.5px] text-code-ink/75">{header}</td>
+    <td colSpan={4} className="border-y border-code-line bg-code-2 px-4 py-1 font-mono text-[11.5px] text-code-muted">{header}</td>
   </tr>
 );
 
@@ -189,7 +189,7 @@ const DiffView = ({ before = '', after = '', view = 'unified', className = '' })
           <span className="text-diff-add-ink">+{stats.additions}</span>{' '}
           <span className="text-diff-del-ink">−{stats.deletions}</span>
         </span>
-        {eolChange && <span className="min-w-0 flex-1 truncate text-[#f6c177]" title={eolMessage(eolChange)}>{eolMessage(eolChange)}</span>}
+        {eolChange && <span className="min-w-0 flex-1 truncate text-code-warn" title={eolMessage(eolChange)}>{eolMessage(eolChange)}</span>}
         <button
           type="button"
           onClick={() => setExpanded(anyCollapsed ? new Set(items.map((_, index) => index)) : new Set())}

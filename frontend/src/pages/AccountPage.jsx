@@ -105,6 +105,7 @@ const TeamAccessCard = ({ owned, shared, loaded }) => {
             {shownOwned.length === 0 ? (
               <p className="mt-2 text-[13px] leading-relaxed text-ink-2">Index a repository, then share it from here or from its Share button.</p>
             ) : (
+              <>
               <ul className="mt-2 divide-y divide-line overflow-hidden rounded-2xl border border-line" aria-label="Repositories you can share">
                 {shownOwned.map((repo) => (
                   <li key={repo.id} className="flex items-center gap-3 px-4 py-2.5">
@@ -116,6 +117,12 @@ const TeamAccessCard = ({ owned, shared, loaded }) => {
                   </li>
                 ))}
               </ul>
+              {sharing.length > shownOwned.length && (
+                <p className="mt-3 text-[13px] text-ink-2">
+                  And {sharing.length - shownOwned.length} more. Share those from the Share button inside each repository. <Link to="/app" className="font-medium text-accent-strong hover:underline">Open the workspace</Link>
+                </p>
+              )}
+              </>
             )}
           </section>
           <section aria-labelledby="team-shared-heading" className="min-w-0">

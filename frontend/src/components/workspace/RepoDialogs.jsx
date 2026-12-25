@@ -4,6 +4,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { errorMessage, getChangeImpact, getImpactSuggestions, getRepositoryCoverage } from '../../api/client';
+import { viewerTargetLabel } from '../../lib/citations';
 import { formatBytes, formatCount, shownLabel } from '../../lib/format';
 import {
   MAX_IMPACT_DEPTH, depthLabel, examplePath, groupDependents, groupTestFunctions, impactMarkdown, testMatchLabel,
@@ -113,7 +114,7 @@ const RenameDialog = ({ repo, onClose }) => {
           onChange={(event) => { setName(event.target.value); setError(''); }}
           aria-invalid={shown ? true : undefined}
           aria-describedby="rename-hint"
-          className={`mt-1.5 h-10 w-full rounded-xl border bg-surface px-3 text-sm text-ink outline-none focus:border-accent ${shown ? 'border-danger/60' : 'border-line'}`}
+          className={`mt-1.5 h-10 w-full rounded-xl border bg-surface px-3 text-sm text-ink ${shown ? 'border-danger/60' : 'border-line'}`}
         />
         <p id="rename-hint" className={`mt-2 text-[12.5px] ${shown ? 'text-danger' : 'text-ink-3'}`} role={error ? 'alert' : undefined}>
           {shown || <>Link: <span className="font-mono text-ink-2">/app/r/{encodeURIComponent(name.trim() || repo.repo_name)}</span></>}
@@ -469,6 +470,7 @@ const ImpactDialog = ({ repo, onClose }) => {
               endLine={viewing.end || viewing.start || null}
               githubUrl={result?.github_url || repo.github_url}
               commitSha={result?.commit_sha || repo.commit_sha}
+              targetLabel={viewerTargetLabel({ from: 'impact', start: viewing.start || null, end: viewing.end || null })}
             />
           </div>
         </div>
@@ -478,14 +480,14 @@ const ImpactDialog = ({ repo, onClose }) => {
           <div>
             <label htmlFor="impact-input" className="text-[12.5px] font-medium text-ink-2">File</label>
             <div className="mt-1 flex gap-2">
-              <input id="impact-input" ref={inputRef} value={path} autoComplete="off" spellCheck={false} onChange={(event) => setPath(event.target.value)} placeholder={example} className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-surface px-3 font-mono text-[13px] text-ink outline-none focus:border-accent" />
+              <input id="impact-input" ref={inputRef} value={path} autoComplete="off" spellCheck={false} onChange={(event) => setPath(event.target.value)} placeholder={example} className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-surface px-3 font-mono text-[13px] text-ink" />
               <Button type="submit" variant="primary" loading={state.loading} disabled={!path.trim()}>Analyze</Button>
             </div>
           </div>
           <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
             <div className="min-w-[12rem] flex-1">
               <label htmlFor="impact-symbol" className="text-[12.5px] font-medium text-ink-2">Symbol <span className="font-normal text-ink-3">(optional)</span></label>
-              <input id="impact-symbol" value={symbol} autoComplete="off" spellCheck={false} onChange={(event) => setSymbol(event.target.value)} placeholder="Function or class name, to find the tests that use it" className="mt-1 h-9 w-full rounded-xl border border-line bg-surface px-3 font-mono text-[12.5px] text-ink outline-none placeholder:font-sans focus:border-accent" />
+              <input id="impact-symbol" value={symbol} autoComplete="off" spellCheck={false} onChange={(event) => setSymbol(event.target.value)} placeholder="Function or class name, to find the tests that use it" className="mt-1 h-9 w-full rounded-xl border border-line bg-surface px-3 font-mono text-[12.5px] text-ink placeholder:font-sans" />
             </div>
             <label className="flex h-9 items-center gap-2 text-[13px] text-ink-2">
               <input type="checkbox" checked={indirect} onChange={(event) => setDepth(event.target.checked)} className="h-4 w-4 accent-[var(--color-accent)]" />
@@ -682,7 +684,7 @@ const PathList = ({ paths, renderItem, label }) => {
   return (
     <div className="border-t border-line">
       {paths.length > 12 && (
-        <label className="relative block border-b border-line">
+        <label className="relative block border-b border-line focus-within:shadow-[inset_0_0_0_2px_var(--color-accent)]">
           <span className="sr-only">Filter {label}</span>
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" aria-hidden="true" />
           <input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Filter paths…" className="h-9 w-full bg-transparent pl-9 pr-3 font-mono text-[12px] text-ink outline-none placeholder:font-sans placeholder:text-ink-3" />

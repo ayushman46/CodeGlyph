@@ -49,7 +49,7 @@ const SECTIONS = [
       {
         type: 'steps',
         items: [
-          ['Sign in with Google', 'Your workspace, repositories and conversations are tied to your Google account and visible only to you.'],
+          ['Sign in with Google', 'Your workspace, repositories and conversations are tied to your Google account. Nobody else sees a repository unless you share it.'],
           ['Add a repository', 'Paste a public GitHub URL or the short `owner/repo` form. Both of these add the same repository. A name GitHub does not have is reported right away and nothing is added:', ['https://github.com/calcom/cal.com', 'calcom/cal.com']],
           ['Watch it index', 'Keyword search is ready within moments. The semantic index builds in the background, with live progress, and you can start asking as soon as the repository is searchable. If other repositories are waiting for an indexing worker, you see how many are ahead of yours and an estimated start.'],
           ['Start here', 'Open Overview for the entry file, the core folder, the install, test and run commands and a short reading path. Each one opens the file at the line it came from.'],

@@ -17,7 +17,10 @@ export const incompleteness = (proposal) => {
 
 // ------------------------------------------------------------ PR form defaults
 
-export const BRANCH_PREFIX = 'codebase-intel/';
+export const BRANCH_PREFIX = 'codeglyph/';
+// Branches named before the rename stay valid so open proposals still push.
+const LEGACY_BRANCH_PREFIXES = ['codebase-intel/'];
+const acceptedPrefixOf = (value) => [BRANCH_PREFIX, ...LEGACY_BRANCH_PREFIXES].find((prefix) => value.startsWith(prefix)) || '';
 
 /**
  * Default branch for a proposal: the title as a slug cut at a word boundary
@@ -36,9 +39,10 @@ export const branchNameFor = (title, suffix) => {
 /** Why a branch name would be refused, or '' when it is valid. */
 export const branchProblem = (branch) => {
   const value = String(branch ?? '').trim();
-  if (!value.startsWith(BRANCH_PREFIX)) return `Branch names must start with ${BRANCH_PREFIX}`;
-  const rest = value.slice(BRANCH_PREFIX.length);
-  if (!rest) return `Add a name after ${BRANCH_PREFIX}`;
+  const prefix = acceptedPrefixOf(value);
+  if (!prefix) return `Branch names must start with ${BRANCH_PREFIX}`;
+  const rest = value.slice(prefix.length);
+  if (!rest) return `Add a name after ${prefix}`;
   if (!/^[A-Za-z0-9._\-/]+$/.test(rest)) return 'Use only letters, numbers, dots, dashes and slashes — no spaces.';
   if (value.includes('..') || value.includes('//') || /\/\./.test(value) || value.endsWith('/') || value.endsWith('.') || /\.lock(\/|$)/.test(value)) {
     return 'Branch names cannot contain "..", "//" or "/.", or end with "/", "." or ".lock".';

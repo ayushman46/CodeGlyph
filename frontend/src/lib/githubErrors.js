@@ -107,3 +107,26 @@ export const classifyGithubError = (error, { now = Date.now() } = {}) => {
   }
   return { ...base, kind: 'failed', message: detail || 'GitHub could not create the pull request.' };
 };
+
+/**
+ * True when a `message` event is the OAuth popup reporting back: it comes from
+ * the window this page opened and from this page's own origin. While the popup
+ * is on another site, any document loaded in it can post to the opener, so the
+ * source check alone is not enough; with no popup open nothing is accepted.
+ */
+export const isOwnPopupMessage = (event, popup, origin) => (
+  Boolean(popup) && Boolean(origin) && Boolean(event) && event.origin === origin && event.source === popup
+);
+
+export const CALLBACK_CANCELLED_MESSAGE = 'GitHub authorization was cancelled.';
+export const CALLBACK_INCOMPLETE_MESSAGE = 'The GitHub authorization response was incomplete.';
+
+/**
+ * What the OAuth callback page shows when the authorization did not complete.
+ * `error` comes from the URL fragment, which anyone can put in a link, so it
+ * only selects between two fixed messages and is never returned itself.
+ */
+export const callbackFailure = (error) => {
+  const cancelled = error === CALLBACK_CANCELLED_MESSAGE;
+  return { cancelled, message: cancelled ? CALLBACK_CANCELLED_MESSAGE : CALLBACK_INCOMPLETE_MESSAGE };
+};

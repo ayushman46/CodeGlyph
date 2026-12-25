@@ -1,6 +1,7 @@
 const STORAGE_KEY = 'ci-theme';
-// Must match --color-canvas in index.css (also used by public/theme-init.js).
-const CANVAS = { light: '#faf7f2', dark: '#0e0d0b' };
+// Must match --color-canvas in index.css, the theme-color metas in index.html
+// and public/theme-init.js; src/lib/theme.test.mjs fails if any of them drift.
+const CANVAS = { light: '#eeece8', dark: '#121211' };
 
 export const getThemePreference = () => {
   try {

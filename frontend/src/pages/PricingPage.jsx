@@ -26,7 +26,7 @@ const PLANS = [
       'Streaming answers with path:line citations checked against the index',
       'Code search, repository overview and impact analysis',
       'Multi-file diffs you review and edit, opened as GitHub pull requests',
-      'Private workspace scoped to your Google account',
+      'Workspace scoped to your Google account; share a repository by invite link',
     ],
   },
   {
@@ -34,8 +34,8 @@ const PLANS = [
     name: 'Team',
     tagline: '4× the indexed source: room for larger repositories, or several at once.',
     priceAmount: '₹300',
-    pricePeriod: '/ month',
-    priceNote: ['One-time payment', '30 days of Team', 'no auto-renewal'],
+    pricePeriod: 'for 30 days',
+    priceNote: ['One-time payment', 'no auto-renewal'],
     storage: '800 MB',
     storageSteps: 8,
     recommended: true,
@@ -96,8 +96,8 @@ const FAQ = [
   },
   {
     id: 'privacy',
-    question: 'Is my code private?',
-    answer: 'Your workspace is scoped to your account: the repositories you add, your conversations and your usage are visible only to you. If you connect GitHub to open pull requests, the token is encrypted at rest, and nothing is pushed without your review.',
+    question: 'Who can see my workspace?',
+    answer: 'Your workspace is scoped to your account. Other people see a repository only if you share it with them by invite link, and an answer only if you share that answer; your conversations stay private either way. If you connect GitHub to open pull requests, the token is encrypted at rest, and nothing is pushed without your review.',
   },
   {
     id: 'private-repositories',

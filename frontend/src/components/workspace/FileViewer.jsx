@@ -7,6 +7,7 @@ import { highlightLines } from '../../lib/prism';
 import { basename, dirname, githubBlobUrl } from '../../lib/citations';
 import { isMarkdownPath } from '../../lib/codeNav';
 import { shortSha } from '../../lib/format';
+import { safeGithubUrl } from '../../lib/proposal';
 import useStore from '../../store/useStore';
 import { ArtifactPanel } from '../ai/ArtifactPanel';
 import Badge from '../ui/Badge';
@@ -61,7 +62,7 @@ const IconButton = ({ label, onClick, children }) => (
   <button
     type="button"
     onClick={onClick}
-    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
+    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink pointer-coarse:h-10 pointer-coarse:w-10"
     aria-label={label}
     title={label}
   >
@@ -221,8 +222,10 @@ const FileViewer = ({
   const target = selection || active;
   const linkStart = target?.start || null;
   const linkEnd = target?.end || null;
-  const link = data?.github_url
-    ? `${data.github_url}${anchorFor(linkStart, linkEnd)}`
+  // The server's link is used only when it is an https GitHub URL.
+  const serverUrl = safeGithubUrl(data?.github_url);
+  const link = serverUrl
+    ? `${serverUrl}${anchorFor(linkStart, linkEnd)}`
     : githubBlobUrl(githubUrl, commitSha, path, linkStart, linkEnd);
 
   const flash = (kind) => {
@@ -335,11 +338,11 @@ const FileViewer = ({
             ) : null}
             {allRanges.length > 1 && (
               <span className="inline-flex items-center rounded-full border border-line bg-surface-2">
-                <button type="button" onClick={() => step(-1)} className="rounded-l-full p-1 text-ink-3 hover:text-ink" aria-label="Previous cited range">
+                <button type="button" onClick={() => step(-1)} className="rounded-l-full p-1 text-ink-3 hover:text-ink pointer-coarse:p-2.5" aria-label="Previous cited range">
                   <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
                 <span className="px-0.5 text-[11px] font-medium tabular-nums text-ink-2">{activeIndex + 1}/{allRanges.length}</span>
-                <button type="button" onClick={() => step(1)} className="rounded-r-full p-1 text-ink-3 hover:text-ink" aria-label="Next cited range">
+                <button type="button" onClick={() => step(1)} className="rounded-r-full p-1 text-ink-3 hover:text-ink pointer-coarse:p-2.5" aria-label="Next cited range">
                   <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </span>
@@ -347,7 +350,7 @@ const FileViewer = ({
             {selection && (
               <span className="inline-flex items-center gap-0.5 rounded-full bg-info-soft py-0.5 pl-2 pr-0.5 text-[11px] font-medium text-info">
                 Selected {rangeText(selection.start, selection.end)}
-                <button type="button" onClick={() => setSelection(null)} className="rounded-full p-0.5 hover:bg-info/15" aria-label="Clear line selection">
+                <button type="button" onClick={() => setSelection(null)} className="rounded-full p-0.5 hover:bg-info/15 pointer-coarse:p-2" aria-label="Clear line selection">
                   <X className="h-3 w-3" aria-hidden="true" />
                 </button>
               </span>
@@ -390,7 +393,7 @@ const FileViewer = ({
                 onClick={() => setOutlineOpen((value) => !value)}
                 aria-expanded={outlineOpen}
                 aria-controls={outlineOpen ? outlineId : undefined}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-surface-2 hover:text-ink ${outlineOpen ? 'bg-surface-2 text-ink' : 'text-ink-3'}`}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-surface-2 hover:text-ink pointer-coarse:h-10 pointer-coarse:w-10 ${outlineOpen ? 'bg-surface-2 text-ink' : 'text-ink-3'}`}
                 aria-label="Outline"
                 title={`Outline: ${outline.length} ${markdown ? 'headings' : 'declarations'}`}
               >
@@ -435,25 +438,17 @@ const FileViewer = ({
         </div>
       )}
       {entry?.loading && (
-        <div className="space-y-2 p-4" role="status" aria-label={`Loading ${basename(path)}`}>
-          {Array.from({ length: 12 }, (_, index) => <div key={index} className="h-3 rounded bg-code-line/70" style={{ width: `${40 + ((index * 37) % 50)}%` }} />)}
+        <div className="animate-pulse space-y-2 p-4" role="status" aria-label={`Loading ${basename(path)}`}>
+          {Array.from({ length: 12 }, (_, index) => <div key={index} className="h-3 rounded bg-code-line" style={{ width: `${40 + ((index * 37) % 50)}%` }} />)}
         </div>
       )}
       {entry?.error && (
         <div className="m-4 rounded-xl border border-danger/30 bg-danger-soft p-3 text-sm text-danger" role="alert">
           <p className="flex items-start gap-2"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /> {entry.error}</p>
           <div className="mt-3 flex flex-wrap gap-2 pl-6">
-            <button
-              type="button"
-              onClick={() => void loadFile(repoName, path)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-[12.5px] font-semibold text-ink hover:bg-surface-2"
-            >
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" /> Try again
-            </button>
+            <Button size="sm" variant="secondary" icon={RotateCcw} onClick={() => void loadFile(repoName, path)}>Try again</Button>
             {link && (
-              <a href={link} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12.5px] font-medium text-ink-2 hover:bg-surface hover:text-ink">
-                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /> View on GitHub
-              </a>
+              <Button size="sm" variant="ghost" icon={ExternalLink} href={link} target="_blank" rel="noreferrer">View on GitHub</Button>
             )}
           </div>
         </div>

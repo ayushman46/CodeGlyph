@@ -39,8 +39,8 @@ const WORKFLOW_COMMANDS = WORKFLOWS.map(({ value, label, command, icon: Icon }) 
 
 /** The answer models, as Prompt Bar models (ids are the API's model_profile). */
 const MODELS = [
-  { id: 'fast', label: 'Fast', description: 'Super 120B', icon: <Zap /> },
-  { id: 'detailed', label: 'Detailed', description: 'Ultra 550B', icon: <Sparkles /> },
+  { id: 'fast', label: 'Fast', description: 'Quicker answers', icon: <Zap /> },
+  { id: 'detailed', label: 'Detailed', description: 'Longer, slower answers', icon: <Sparkles /> },
 ];
 
 // The API rejects longer questions; count down before that happens.

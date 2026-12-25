@@ -6,27 +6,13 @@ const ORDER = ['light', 'dark', 'system'];
 const ICONS = { light: Sun, dark: Moon, system: Monitor };
 const LABELS = { light: 'Light theme', dark: 'Dark theme', system: 'System theme' };
 
-/* Matches --color-canvas in each theme (and the theme-color metas in
- * index.html), so the mobile browser chrome follows the in-app choice rather
- * than only the operating-system setting. */
-const CANVAS = { light: '#faf7f2', dark: '#0e0d0b' };
-
-const syncThemeColor = () => {
-  const color = document.documentElement.classList.contains('dark') ? CANVAS.dark : CANVAS.light;
-  document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => meta.setAttribute('content', color));
-};
-
 const ThemeToggle = ({ className = '' }) => {
   const [preference, setPreference] = useState(getThemePreference);
   const [announcement, setAnnouncement] = useState('');
 
-  useEffect(() => {
-    syncThemeColor();
-    return watchSystemTheme(() => {
-      setPreference(getThemePreference());
-      syncThemeColor();
-    });
-  }, []);
+  // lib/theme keeps the browser theme-color in step with the theme: both
+  // setThemePreference and watchSystemTheme go through applyTheme.
+  useEffect(() => watchSystemTheme(() => setPreference(getThemePreference())), []);
 
   const Icon = ICONS[preference];
   const next = ORDER[(ORDER.indexOf(preference) + 1) % ORDER.length];
@@ -34,7 +20,6 @@ const ThemeToggle = ({ className = '' }) => {
   const cycle = () => {
     setThemePreference(next);
     setPreference(next);
-    syncThemeColor();
     setAnnouncement(`${LABELS[next]} on`);
   };
 

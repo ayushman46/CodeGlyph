@@ -59,10 +59,10 @@ const glyphText = () => {
 
 /* Real lines 98-111 of express lib/response.js at 43fca52 (first four shown). */
 const CODE = [
-  [98, <><span className="text-[#7a4fa0]">res</span>.links = <span className="text-[#7a4fa0]">function</span>(links) {'{'}</>],
-  [99, <>{'  '}<span className="text-[#7a4fa0]">var</span> link = <span className="text-[#7a4fa0]">this</span>.get(<span className="text-success">{"'Link'"}</span>) || <span className="text-success">{"''"}</span>;</>],
-  [100, <>{'  '}<span className="text-[#7a4fa0]">if</span> (link) link += <span className="text-success">{"', '"}</span>;</>],
-  [101, <>{'  '}<span className="text-[#7a4fa0]">return this</span>.set(<span className="text-success">{"'Link'"}</span>, link + …</>],
+  [98, <><span className="font-medium text-ink">res</span>.links = <span className="font-medium text-ink">function</span>(links) {'{'}</>],
+  [99, <>{'  '}<span className="font-medium text-ink">var</span> link = <span className="font-medium text-ink">this</span>.get(<span className="text-success">{"'Link'"}</span>) || <span className="text-success">{"''"}</span>;</>],
+  [100, <>{'  '}<span className="font-medium text-ink">if</span> (link) link += <span className="text-success">{"', '"}</span>;</>],
+  [101, <>{'  '}<span className="font-medium text-ink">return this</span>.set(<span className="text-success">{"'Link'"}</span>, link + …</>],
 ];
 
 const Float = ({ className = '', children }) => (

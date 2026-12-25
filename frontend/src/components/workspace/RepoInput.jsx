@@ -111,9 +111,10 @@ const RepoInput = ({ size = 'lg', showExamples = true, autoFocus = false, initia
         className={`flex items-center gap-2 border bg-surface shadow-[var(--shadow-soft)] transition-colors focus-within:border-accent/60 ${message ? 'border-danger/50' : 'border-line'} ${large ? 'rounded-2xl p-1.5' : 'rounded-xl p-1'}`}
       >
         <Github className={`shrink-0 text-ink-3 ${large ? 'ml-2.5 h-5 w-5' : 'ml-2 h-4 w-4'}`} aria-hidden="true" />
-        <label htmlFor={`repo-input-${size}`} className="sr-only">GitHub repository URL or owner/repo</label>
+        <label htmlFor={`${id}-input`} className="sr-only">GitHub repository URL or owner/repo</label>
         <input
-          id={`repo-input-${size}`}
+          id={`${id}-input`}
+          data-repo-input={size}
           ref={inputRef}
           value={value}
           autoFocus={autoFocus}

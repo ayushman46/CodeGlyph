@@ -283,6 +283,11 @@ test('a manifest line opened from a package reference is labelled as the manifes
   assert.equal(viewerTargetLabel({ path: 'lib/view.js', start: 52, end: 52, from: 'search' }), 'Line 52');
   assert.equal(viewerTargetLabel({ path: 'lib/view.js', start: 52, end: 60, from: 'link' }), 'Lines 52–60');
   assert.equal(viewerTargetLabel(null), 'Cited lines');
+  // The change-impact dialog opens import lines, test functions and definitions: none were cited by an answer.
+  assert.equal(viewerTargetLabel({ from: 'impact', start: 12, end: null }), 'Line 12');
+  assert.equal(viewerTargetLabel({ from: 'impact', start: 12, end: 12 }), 'Line 12');
+  assert.equal(viewerTargetLabel({ from: 'impact', start: 12, end: 30 }), 'Lines 12–30');
+  assert.doesNotMatch(viewerTargetLabel({ from: 'impact', start: null, end: null }), /null/);
   assert.equal(retrievalMethodLabel('imported_definition'), 'Imported definition');
   assert.equal(retrievalMethodLabel('external_package'), 'External package');
   assert.equal(retrievalMethodLabel('something_new'), 'something_new');

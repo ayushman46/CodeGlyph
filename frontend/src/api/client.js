@@ -22,6 +22,20 @@ api.interceptors.request.use(async (config) => {
   return config;
 });
 
+/**
+ * Tell the API to forget the cached sessions of a user who just signed out.
+ * The token is passed in because the stored session is already gone by then;
+ * plain fetch keeps the request away from the interceptor above.
+ */
+export const notifySignedOut = async (accessToken) => {
+  if (!accessToken) return;
+  await fetch(`${API_BASE}/auth/signout`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}` },
+    keepalive: true,
+  });
+};
+
 export class ApiError extends Error {
   constructor(message, status = 0) {
     super(message);

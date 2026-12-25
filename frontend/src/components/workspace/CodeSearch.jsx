@@ -137,7 +137,7 @@ const CodeSearch = ({ repoName, onOpenFile }) => {
           placeholder="Search code: names, strings, “exact phrases”…"
           autoComplete="off"
           spellCheck={false}
-          className="h-10 w-full rounded-xl border border-line bg-surface pl-9 pr-9 text-[13.5px] text-ink outline-none transition-colors placeholder:text-ink-3 focus:border-accent [&::-webkit-search-cancel-button]:hidden"
+          className="h-10 w-full rounded-xl border border-line bg-surface pl-9 pr-9 text-[13.5px] text-ink outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent transition-colors placeholder:text-ink-3 [&::-webkit-search-cancel-button]:hidden"
         />
         {state.loading ? (
           <Spinner className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-3" />

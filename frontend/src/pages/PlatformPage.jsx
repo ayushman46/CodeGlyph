@@ -281,7 +281,7 @@ const DiffMockup = () => (
       </span>
       <span className="ml-auto flex items-center gap-2">
         <span className="whitespace-nowrap rounded-md border border-code-line px-2 py-1 text-[11px] text-code-ink">Download .patch</span>
-        <span className="flex items-center gap-1 whitespace-nowrap rounded-md bg-accent px-2 py-1 text-[11px] font-medium text-accent-ink">
+        <span className="flex items-center gap-1 whitespace-nowrap rounded-md bg-code-ink px-2 py-1 text-[11px] font-medium text-code">
           <GitBranch className="h-3 w-3" /> Open pull request
         </span>
       </span>
@@ -308,9 +308,7 @@ const PlatformPage = () => {
         <div className="mx-auto max-w-3xl text-center">
           <p className="eyebrow animate-fade-in">Platform</p>
           <h1 id="platform-title" className="display-title mt-4 animate-rise text-balance text-[2.5rem] text-ink sm:text-6xl">
-            {/* An accent-to-accent-strong gradient keeps large-text contrast above 3:1 in both themes. */}
-            How CodeGlyph{' '}
-            <span className="bg-linear-to-r from-accent to-accent-strong bg-clip-text text-transparent">works</span>.
+            How CodeGlyph <em>works</em>.
           </h1>
           <p className="mx-auto mt-5 max-w-2xl animate-rise text-base leading-relaxed text-ink-2 sm:text-lg">
             How a public repository becomes a searchable index, how each answer is tied to file:line citations
@@ -404,15 +402,16 @@ const PlatformPage = () => {
         {/* grid-cols-1 is minmax(0, 1fr): without it the mobile column grows to the code lines' width. */}
         <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-2 lg:gap-16">
           <div className="min-w-0">
-            <SectionHeading id="answers-title" eyebrow="Answers and citations" title="Every answer shows its sources.">
-              Answers stream in real time and cite code as a path and line range, so each claim can be checked
-              against the exact lines it came from.
+            <SectionHeading id="answers-title" eyebrow="Answers and citations" title="Answers cite the lines they come from.">
+              Answers stream in real time and cite the files and line ranges they come from. Each answer's file
+              and line references are checked against the indexed code.
             </SectionHeading>
             <ul className="mt-8 space-y-4">
               {[
                 ['Exact citations', <>Code is cited as <code className="whitespace-nowrap font-mono text-[0.9em] text-ink">path:L12-L40</code>.</>],
                 ['Built-in file viewer', 'Every citation opens the exact lines, with a link to GitHub at the indexed commit.'],
                 ['Sources by folder', 'See at a glance which parts of the repository an answer relied on.'],
+                ['Reference check', "File paths that aren't in the indexed code get flagged. Code names the index can't find anywhere get flagged. It checks where the answer points — not whether it's right."],
                 ['Follow-ups in context', 'Recent messages stay in context, and conversations are saved per repository.'],
               ].map(([title, text]) => (
                 <li key={title} className="flex gap-3">

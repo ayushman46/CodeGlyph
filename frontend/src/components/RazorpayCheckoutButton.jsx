@@ -8,8 +8,10 @@ import Spinner from './ui/Spinner';
 
 let razorpayScriptPromise;
 const PENDING_CHECKOUT_KEY = 'codebase-intel.pending-team-checkout';
-// Razorpay's hosted modal cannot read CSS variables, so pass the brand accent.
-const RAZORPAY_THEME_COLOR = '#e4561b';
+// Razorpay's hosted modal cannot read CSS variables, so pass the brand accent
+// as a literal. Keep it equal to the light-theme --color-accent in index.css:
+// the modal is always light, so the dark-theme accent would be unreadable.
+const RAZORPAY_THEME_COLOR = '#2e2d2b';
 
 const loadRazorpayScript = () => {
   if (typeof window === 'undefined') return Promise.reject(new Error('Checkout is only available in a browser.'));
