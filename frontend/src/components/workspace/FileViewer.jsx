@@ -4,7 +4,8 @@ import {
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { revealHidden } from '../../lib/hiddenChars';
 import { isBeyondEnd } from '../../lib/lines';
-import { highlightLines } from '../../lib/prism';
+import { shouldHighlight } from '../../lib/highlightLimits';
+import { highlightLines, prismLanguage } from '../../lib/prism';
 import { basename, dirname, githubBlobUrl } from '../../lib/citations';
 import { isMarkdownPath } from '../../lib/codeNav';
 import { shortSha } from '../../lib/format';
@@ -130,6 +131,12 @@ const FileViewer = ({
 
   const data = entry?.data;
   const lines = useMemo(() => (data ? highlightLines(data.content || '', data.language) : []), [data]);
+
+  // A file in a language we can colour that is too costly to colour.
+  const uncoloured = useMemo(() => {
+    const language = prismLanguage(data?.language);
+    return Boolean(data) && language !== 'plain' && !shouldHighlight(String(data.content ?? ''), language);
+  }, [data]);
 
   const virtual = lines.length > VIRTUALIZE_ABOVE;
   const [viewport, setViewport] = useState({ top: 0, height: 800 });
@@ -437,6 +444,9 @@ const FileViewer = ({
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
           <span>The cited lines are past the end of this file, which has {totalLines.toLocaleString()} line{totalLines === 1 ? '' : 's'}. The reference may be out of date.</span>
         </div>
+      )}
+      {uncoloured && !rendered && (
+        <p className="sticky left-0 border-b border-line bg-surface px-3 py-1.5 text-[12px] text-ink-3">Shown without colours to keep the page fast.</p>
       )}
       {entry?.loading && (
         <div className="animate-pulse space-y-2 p-4" role="status" aria-label={`Loading ${basename(path)}`}>

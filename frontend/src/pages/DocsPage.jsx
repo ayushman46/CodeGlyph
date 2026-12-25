@@ -57,6 +57,7 @@ const SECTIONS = [
         ],
       },
       { type: 'callout', title: 'Public repositories only', text: 'Only public GitHub repositories can be indexed today, up to 30 per account. Your plan limit counts the indexed source across all of your repositories: 200 MB on Explorer, 800 MB on Team.' },
+      { type: 'callout', title: 'Daily limits', text: 'Each account can ask 500 questions a day on Explorer or 2,000 on Team, and add or re-index 50 or 200 repositories. An Edit & PR request counts as 5 questions. The counts reset at midnight UTC.' },
     ],
   },
   {

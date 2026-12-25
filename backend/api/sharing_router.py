@@ -86,10 +86,11 @@ def hash_token(token: str) -> str:
 # Invite and answer links carry their token in the URL path, both the API's
 # and the web app's. Request logs show the start of the token's stored hash
 # instead (enough to find its row), so logs never hold a working link.
-_TOKEN_IN_PATH = re.compile(r"^(/api/invites/|/api/shared-answers/|/invite/|/shared/answer/)([^/?#]+)")
+# Case is ignored: a link typed as /Invite/... still carries its token.
+_TOKEN_IN_PATH = re.compile(r"^(/api/invites/|/api/shared-answers/|/invite/|/shared/answer/)([^/?#]+)", re.IGNORECASE)
 # GitHub returns its authorization code and our state in the callback's query
 # string; both are credentials until used, so the whole query is dropped.
-_OAUTH_CALLBACK_QUERY = re.compile(r"^(/api/github/callback/?)\?.*$", re.DOTALL)
+_OAUTH_CALLBACK_QUERY = re.compile(r"^(/api/github/callback/?)\?.*$", re.DOTALL | re.IGNORECASE)
 
 
 def redact_link_tokens(path: str) -> str:

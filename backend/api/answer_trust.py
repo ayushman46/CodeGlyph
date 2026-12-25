@@ -741,7 +741,9 @@ def _failure_sentence(error: Exception | None, model: str) -> str:
             return f"NVIDIA stopped the {model} model's answer partway through (HTTP {status})"
         return f"the {model} model's answer stream was interrupted"
     if reason == "not_configured":
-        return "no NVIDIA API key is configured on this server"
+        # Server setup is the operator's concern: named in the log, not in the chat.
+        logger.error("The %s model was not called: no NVIDIA API key is configured on this server", model)
+        return f"the {model} model is not available on this server right now"
     return f"the {model} model returned a reply that could not be used"
 
 

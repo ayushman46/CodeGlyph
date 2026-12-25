@@ -141,10 +141,15 @@ async def _verify_large_body_caller(scope) -> tuple[JSONResponse | None, str | N
             get_current_user, HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
         )
     except HTTPException as error:
+        headers = {"Connection": "close"}
+        # A sign-in outage (503) says when to try again; keep that answer.
+        retry_after = (error.headers or {}).get("Retry-After")
+        if retry_after:
+            headers["Retry-After"] = retry_after
         return JSONResponse(
             status_code=error.status_code,
             content={"detail": error.detail},
-            headers={"Connection": "close"},
+            headers=headers,
         ), None
     return None, user.id
 

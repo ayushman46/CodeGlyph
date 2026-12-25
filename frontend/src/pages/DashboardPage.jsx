@@ -79,7 +79,7 @@ const Returning = ({ repos, prefill, autoFocus }) => (
     <h1 className="display-title mt-2 text-[2rem] text-ink sm:text-[2.6rem]">Your repositories</h1>
     <p className="mt-2 text-sm leading-relaxed text-ink-3">Open one to ask questions and browse its code, or index another.</p>
     <div className="mt-6"><RepoInput autoFocus={autoFocus || Boolean(prefill)} initialValue={prefill} showExamples={false} /></div>
-    <ul className="mt-8 grid gap-3 sm:grid-cols-2" aria-label="Your repositories">
+    <ul className="mt-8 grid grid-cols-1 gap-3 sm:grid-cols-2" aria-label="Your repositories">
       {repos.map((repo) => <RepoCard key={repo.id} repo={repo} />)}
     </ul>
     <p className="mt-6 hidden items-center gap-1.5 text-[12px] text-ink-3 lg:flex">
@@ -124,7 +124,7 @@ const NotFound = ({ name }) => (
       <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-surface-2 text-ink-3"><SearchX className="h-5 w-5" aria-hidden="true" /></div>
       <h1 className="mt-4 text-base font-semibold text-ink">Repository not found</h1>
       <p className="mt-1.5 text-sm leading-relaxed text-ink-3">
-        There is no repository named <span className="font-mono text-ink-2">{name}</span> in your workspace. It may have been renamed or deleted.
+        There is no repository named <span className="break-words font-mono text-ink-2">{name}</span> in your workspace. It may have been renamed or deleted.
       </p>
       <Button className="mt-5" variant="primary" size="sm" icon={FolderGit2} to="/app">Go to your repositories</Button>
     </div>

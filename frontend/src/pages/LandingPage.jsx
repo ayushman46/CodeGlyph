@@ -240,21 +240,21 @@ const LandingPage = () => {
             </h2>
             <div className="mt-12 grid gap-6 md:grid-cols-2 md:gap-8">
               <article className="relative overflow-hidden rounded-2xl border border-line bg-surface-2 p-6 sm:p-8">
-                <span className="mb-4 inline-block rotate-3 sm:absolute sm:right-5 sm:top-5 sm:mb-0 rounded-full border-[1.5px] border-danger px-3 py-1 font-mono text-[11px] font-medium tracking-wider text-danger">✗ NOT IN THE CODE</span>
+                <span className="mb-4 inline-block rotate-3 sm:absolute sm:right-5 sm:top-5 sm:mb-0 rounded-full border-[1.5px] border-danger px-3 py-1 font-mono text-[11px] font-medium tracking-wider text-danger"><span aria-hidden="true">✗ </span>NOT IN THE CODE</span>
                 <p className="font-mono text-[11px] tracking-[0.14em] text-ink-3">AI CHAT, WITHOUT THE REPOSITORY</p>
                 <blockquote className="font-display mt-4 pr-6 text-[1.7rem] leading-[1.15] text-ink sm:text-[2rem]">
                   &ldquo;The error message code for res.links() is in lib/response.js, line 841.&rdquo;
                 </blockquote>
-                <pre className="mt-5 overflow-x-auto rounded-xl bg-surface-3/70 px-4 py-3 font-mono text-[12.5px] leading-[1.7] text-ink-2">{`line 841 → inside res.redirect
+                <pre className="mt-5 whitespace-pre-wrap break-words rounded-xl bg-surface-3/70 px-4 py-3 font-mono text-[12.5px] leading-[1.7] text-ink-2">{`line 841 → inside res.redirect
 "links() requires a link object" → no such check exists`}</pre>
               </article>
               <article className="relative overflow-hidden rounded-2xl border border-line bg-surface p-6 sm:p-8">
-                <span className="mb-4 inline-block sm:absolute sm:right-5 sm:top-5 sm:mb-0 rounded-full border-[1.5px] border-success px-3 py-1 font-mono text-[11px] font-medium tracking-wider text-success">✓ FOUND IN THE CODE</span>
+                <span className="mb-4 inline-block sm:absolute sm:right-5 sm:top-5 sm:mb-0 rounded-full border-[1.5px] border-success px-3 py-1 font-mono text-[11px] font-medium tracking-wider text-success"><span aria-hidden="true">✓ </span>FOUND IN THE CODE</span>
                 <p className="font-mono text-[11px] tracking-[0.14em] text-ink-3">CODEGLYPH, READING THE REPOSITORY</p>
                 <blockquote className="font-display mt-4 pr-6 text-[1.7rem] leading-[1.15] text-ink sm:text-[2rem]">
                   &ldquo;res.links() is defined in <span className="whitespace-nowrap">lib/response.js:98–111</span>. &hellip; It does not validate its input.&rdquo;
                 </blockquote>
-                <pre className="mt-5 overflow-x-auto rounded-xl bg-surface-2 px-4 py-3 font-mono text-[12.5px] leading-[1.7] text-ink-2">{`lib/response.js:98–111 → exists at commit 43fca52
+                <pre className="mt-5 whitespace-pre-wrap break-words rounded-xl bg-surface-2 px-4 py-3 font-mono text-[12.5px] leading-[1.7] text-ink-2">{`lib/response.js:98–111 → exists at commit 43fca52
 no input check → matches the code`}</pre>
               </article>
             </div>

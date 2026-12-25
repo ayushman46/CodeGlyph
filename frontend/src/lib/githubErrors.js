@@ -110,9 +110,13 @@ export const classifyGithubError = (error, { now = Date.now() } = {}) => {
     };
   }
   if (status === 503) {
+    // Some server details already end with "try again in a minute".
+    const next = /\b(?:try again|retry)\b/i.test(detail)
+      ? 'The pull request resumes where it stopped.'
+      : 'Try again in a minute; the pull request resumes where it stopped.';
     return {
       ...base, kind: 'unavailable',
-      message: `${withPeriod(detail) || 'GitHub is not ready yet.'} Try again in a minute; the pull request resumes where it stopped.`,
+      message: `${withPeriod(detail) || 'GitHub is not ready yet.'} ${next}`,
     };
   }
   return { ...base, kind: 'failed', message: detail || 'GitHub could not create the pull request.' };

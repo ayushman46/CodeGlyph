@@ -412,6 +412,11 @@ const answerIssues = (references, identifiers) => {
  */
 const AnswerCheck = ({ references, identifiers, truncated, onOpen, onSearch }) => {
   const [showAll, setShowAll] = useState(false);
+  // "Show more" unmounts as it is pressed: keep focus at the first new row.
+  const firstRevealed = useRef(null);
+  useEffect(() => {
+    if (showAll) firstRevealed.current?.focus();
+  }, [showAll]);
   const summary = summariseReferences(references);
   const issues = answerIssues(references, identifiers);
   if (!summary && !issues.length) return null;
@@ -441,8 +446,8 @@ const AnswerCheck = ({ references, identifiers, truncated, onOpen, onSearch }) =
             {issues.length === 1 ? ' needs' : ' need'} a second look
           </p>
           <ul className="mt-1.5 space-y-1.5 pl-5">
-            {(showAll ? issues : issues.slice(0, 8)).map(({ kind, key, item, label }) => (
-              <li key={key} className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+            {(showAll ? issues : issues.slice(0, 8)).map(({ kind, key, item, label }, index) => (
+              <li key={key} ref={index === 8 ? firstRevealed : undefined} tabIndex={index === 8 ? -1 : undefined} className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
                 {kind === 'reference' && item.file_path && item.reason === 'range_outside_evidence' ? (
                   <button type="button" onClick={() => onOpen({ path: item.file_path, start: item.start_line, end: item.end_line })} className={`${ISSUE_CODE} hover:border-accent/50 hover:text-accent-strong`}>
                     {item.text}

@@ -234,6 +234,8 @@ const ShareDialog = ({ repo, open, onClose }) => {
           </SectionTitle>
           {!data && loading ? (
             <div className="mt-3 space-y-2" aria-hidden="true"><div className="skeleton h-10" /><div className="skeleton h-10" /></div>
+          ) : !data ? (
+            <p className="mt-2 text-[13px] text-ink-3">Active links are not loaded. Use Refresh to load them.</p>
           ) : invites.length === 0 ? (
             <p className="mt-2 text-[13px] text-ink-3">No active links. Links stop working when they expire or you revoke them.</p>
           ) : (
@@ -255,7 +257,7 @@ const ShareDialog = ({ repo, open, onClose }) => {
                   </Button>
                   {/* Anyone signed in can use a link, so say who did. */}
                   {invite.joined_by?.length > 0 && (
-                    <p className="basis-full text-[12px] text-ink-3">
+                    <p className="min-w-0 basis-full text-[12px] text-ink-3 [overflow-wrap:anywhere]">
                       Joined with this link: {invite.joined_by.map((person) => person.label).join(', ')}
                     </p>
                   )}
@@ -307,7 +309,7 @@ const ShareDialog = ({ repo, open, onClose }) => {
                 </div>
                 {confirmRemove === member.user_id && (
                   <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg bg-danger-soft px-3 py-2 text-[12.5px] text-danger" role="group" aria-label={`Confirm removing ${member.label}`}>
-                    <span className="mr-auto min-w-0">{removeConfirmText(member.label, inviteJoinedWith(invites, member.user_id))}</span>
+                    <span className="mr-auto min-w-0 [overflow-wrap:anywhere]">{removeConfirmText(member.label, inviteJoinedWith(invites, member.user_id))}</span>
                     <Button size="xs" variant="ghost" onClick={() => setConfirmRemove('')}>Cancel</Button>
                     <Button size="xs" variant="danger" loading={pending === `member:${member.user_id}`} onClick={() => remove(member)}>Remove</Button>
                   </div>

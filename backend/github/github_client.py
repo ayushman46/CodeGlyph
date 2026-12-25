@@ -252,7 +252,7 @@ def _raise_for_api(response: httpx.Response, action: str) -> None:
         if "oauth app access restrictions" in lowered or "organization has enabled" in lowered or "saml" in lowered:
             raise GitHubPermissionError(
                 f"The repository's organization blocks this app (GitHub could not {action}). "
-                "An organization owner must approve the Codebase Intel OAuth app, or SAML SSO must be authorized for your token."
+                "An organization owner must approve the CodeGlyph OAuth app, or SAML SSO must be authorized for your token."
             )
         raise GitHubPermissionError(
             f"Your GitHub account does not have permission to {action}."
@@ -1051,7 +1051,7 @@ async def create_branch_and_commit(
 
 async def open_pull_request(access_token: str, base_owner: str, base_repo: str, head: str, base_branch: str, title: str, body: str) -> dict[str, Any]:
     headers = _github_headers(access_token)
-    payload = {"title": title.strip() or "Codebase Intelligence: Proposed Changes", "head": head.strip(), "base": base_branch.strip(), "body": body.strip() or "Automated pull request created via Codebase Intelligence."}
+    payload = {"title": title.strip() or "CodeGlyph: Proposed Changes", "head": head.strip(), "base": base_branch.strip(), "body": body.strip() or "Automated pull request created via CodeGlyph."}
     async with httpx.AsyncClient(timeout=20.0) as client:
         response = await client.post(f"{GITHUB_API_BASE}/repos/{_api_path(base_owner, base_repo)}/pulls", headers=headers, json=payload)
         if response.status_code == 422:

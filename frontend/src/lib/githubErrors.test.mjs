@@ -57,6 +57,13 @@ test('429, 503 and 400 keep the idempotency key; 429 reports the wait', () => {
   assert.equal(classifyGithubError(failure(400, 'GitHub could not create the pull request (HTTP 502).')).keepKey, true);
 });
 
+test('503 does not repeat retry advice the server detail already gives', () => {
+  const told = classifyGithubError(failure(503, 'Your fork is not ready yet. Try again in a minute.'));
+  assert.equal(told.message, 'Your fork is not ready yet. Try again in a minute. The pull request resumes where it stopped.');
+  const silent = classifyGithubError(failure(503, null));
+  assert.equal(silent.message, 'GitHub is not ready yet. Try again in a minute; the pull request resumes where it stopped.');
+});
+
 test('404 and 413 show the server detail', () => {
   assert.equal(classifyGithubError(failure(404, null)).kind, 'not_found');
   assert.match(classifyGithubError(failure(404, null)).message, /not visible/);

@@ -467,7 +467,7 @@ async def _load_token(store, user_id: str) -> tuple[str, str]:
             encrypted = encrypt_token(token, _token_key(), user_id=user_id)
             await store.execute("UPDATE user_github_tokens SET access_token = ?, updated_at = ? WHERE user_id = ?", [encrypted, _timestamp(), user_id])
         except TokenCryptoError:
-            raise HTTPException(status_code=503, detail="GitHub token storage is not configured on the server.") from error
+            raise _token_storage_unavailable(GITHUB_UNAVAILABLE) from error
     else:
         if needs_rewrite:
             await _rewrite_stored_token(store, user_id, value, token)
@@ -637,10 +637,15 @@ async def _claim_state_for_user(store, state: str, user_id: str) -> dict[str, An
     return row
 
 
-def _token_storage_unavailable() -> HTTPException:
-    """Log which variable to fix; users only learn that connecting is unavailable."""
+GITHUB_UNAVAILABLE = "The GitHub connection is unavailable right now. Please try again later."
+
+
+def _token_storage_unavailable(
+    detail: str = "Connecting GitHub is not available right now. Please try again later.",
+) -> HTTPException:
+    """Log which variable to fix; users only learn that GitHub is unavailable."""
     logger.error("GitHub tokens cannot be encrypted: GITHUB_TOKEN_ENCRYPTION_KEY is missing or too short")
-    return HTTPException(status_code=503, detail="Connecting GitHub is not available right now. Please try again later.")
+    return HTTPException(status_code=503, detail=detail)
 
 
 @router.post("/github/complete")
@@ -1043,7 +1048,7 @@ async def push_pr(payload: PushPRRequest, current_user=Depends(get_current_user)
         raise _github_http_error(error) from error
     except TokenCryptoError as error:
         await _mark_push_failed(store, operation_id, claimed_at)
-        raise HTTPException(status_code=503, detail="GitHub token storage is not configured on the server.") from error
+        raise _token_storage_unavailable(GITHUB_UNAVAILABLE) from error
     except Exception as error:
         await _mark_push_failed(store, operation_id, claimed_at)
         logger.exception("GitHub branch or PR creation failed")
@@ -1079,7 +1084,7 @@ async def pull_request_status(
         logger.warning("GitHub pull request status failed: %s", error)
         raise HTTPException(status_code=502, detail=f"{error} Try again in a moment.") from error
     except TokenCryptoError as error:
-        raise HTTPException(status_code=503, detail="GitHub token storage is not configured on the server.") from error
+        raise _token_storage_unavailable(GITHUB_UNAVAILABLE) from error
     except DatabaseConfigurationError as error:
         detail = storage_error_detail(error, "read the pull request status", logger)
         raise HTTPException(status_code=503, detail=detail) from error

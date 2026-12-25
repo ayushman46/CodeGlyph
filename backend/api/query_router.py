@@ -2313,19 +2313,12 @@ async def answer_events(store, repo: dict, req, user_id: str, *, stream: bool,
     }
 
 
-async def continue_answer_events(store, repo: dict, req, user_id: str, *, stream: bool) -> AsyncIterator[tuple[str, dict]]:
-    """Write the rest of a stored answer that stopped at the output limit.
+async def _continuable_answer(store, repo: dict, req, user_id: str) -> tuple[dict, list[dict]]:
+    """The stored answer to continue and its evidence, or the reason it cannot be.
 
-    The model gets the original question, the evidence stored with the answer
-    (its citations hold exactly the lines the model was shown) and the answer
-    so far, cut back to its last complete sentence. The joined answer is
-    checked like a new one and replaces the stored message, which stays
-    marked "truncated" only if the continuation reached the limit too.
-    Events: stage, ``continue`` (the kept text, which the client shows in
-    place of the cut-off answer), token, done; a failure leaves the stored
-    answer unchanged.
+    The endpoints also run this before charging the daily allowance, so a
+    refused Continue costs nothing.
     """
-    started = time.time()
     message_id = str(getattr(req, "continue_from") or "")
     model_profile = getattr(req, "model_profile", "fast") or "fast"
     workflow = getattr(req, "workflow", "general") or "general"
@@ -2347,6 +2340,27 @@ async def continue_answer_events(store, repo: dict, req, user_id: str, *, stream
     ]
     if not evidence:
         raise HTTPException(status_code=409, detail="The evidence for that answer is no longer stored. Ask the question again.")
+    return row, evidence
+
+
+async def continue_answer_events(store, repo: dict, req, user_id: str, *, stream: bool) -> AsyncIterator[tuple[str, dict]]:
+    """Write the rest of a stored answer that stopped at the output limit.
+
+    The model gets the original question, the evidence stored with the answer
+    (its citations hold exactly the lines the model was shown) and the answer
+    so far, cut back to its last complete sentence. The joined answer is
+    checked like a new one and replaces the stored message, which stays
+    marked "truncated" only if the continuation reached the limit too.
+    Events: stage, ``continue`` (the kept text, which the client shows in
+    place of the cut-off answer), token, done; a failure leaves the stored
+    answer unchanged.
+    """
+    started = time.time()
+    message_id = str(getattr(req, "continue_from") or "")
+    model_profile = getattr(req, "model_profile", "fast") or "fast"
+    workflow = getattr(req, "workflow", "general") or "general"
+    row, evidence = await _continuable_answer(store, repo, req, user_id)
+    stored_citations = [item for item in row.get("citations") or [] if isinstance(item, dict)]
     # Only this answer's conversation: a question saved from another tab at the
     # same moment must not become the question being continued.
     question_row = await store.fetch_one(
@@ -2576,6 +2590,8 @@ async def query_repo(req: QueryRequest, current_user=Depends(get_current_user)):
         repo = await get_owned_repo(store, req.repo_name, current_user.id, "edit" if getattr(req, "workflow", "") == "editing" else "view")
         _check_answerable(repo, req)
         conversation = await resolve_conversation(store, repo, req, current_user.id)
+        if getattr(req, "continue_from", None):
+            await _continuable_answer(store, repo, req, current_user.id)
         await _reserve_question(store, req, current_user.id)
         result: dict | None = None
         async for event, data in answer_events(store, repo, req, current_user.id, stream=False, conversation=conversation):
@@ -2643,7 +2659,15 @@ async def query_repo_stream(req: QueryRequest, current_user=Depends(get_current_
         _check_answerable(repo, req)
         # A deleted or unknown conversation is a plain 404, like the checks above.
         conversation = await resolve_conversation(store, repo, req, current_user.id)
-        await _reserve_question(store, req, current_user.id)
+        # A refused Continue is not charged; the stream reports it as an error event.
+        refusal: HTTPException | None = None
+        if getattr(req, "continue_from", None):
+            try:
+                await _continuable_answer(store, repo, req, current_user.id)
+            except HTTPException as error:
+                refusal = error
+        if refusal is None:
+            await _reserve_question(store, req, current_user.id)
     except BaseException as error:
         # BaseException: a cancelled request (shutdown, timeout) must not keep
         # one of the user's few concurrent slots until the process restarts.
@@ -2658,6 +2682,8 @@ async def query_repo_stream(req: QueryRequest, current_user=Depends(get_current_
         async def produce():
             progress = StreamProgress()
             try:
+                if refusal is not None:
+                    raise refusal
                 async for event, data in answer_events(store, repo, req, current_user.id, stream=True, conversation=conversation):
                     progress.see(event, data)
                     await queue.put((event, data))

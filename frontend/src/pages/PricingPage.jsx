@@ -42,6 +42,7 @@ const PLANS = [
     features: [
       'Everything in Explorer',
       '800 MB of indexed source across all of your repositories',
+      'Higher daily limits: 2,000 questions and 200 indexing runs',
       '30 days of Team per payment, counted from the day you pay',
       'Paid once through Razorpay; nothing renews or charges again',
     ],
@@ -55,6 +56,8 @@ const COMPARISON = [
   { label: 'Indexed source, whole workspace', explorer: '200 MB', team: '800 MB', strong: true },
   { label: 'Budget per repository', explorer: '10,000 files · 100 MB · 15,000 sections', team: 'Same' },
   { label: 'Repositories per account', explorer: 'Up to 30, public GitHub only', team: 'Same' },
+  { label: 'Questions per day (an Edit & PR request counts as 5)', explorer: '500', team: '2,000' },
+  { label: 'Repositories added or re-indexed per day', explorer: '50', team: '200' },
   { label: 'Cited answers, code search, overview, impact', explorer: true, team: true },
   { label: 'Proposed changes and pull requests', explorer: 'Up to 8 files per change', team: 'Same' },
   { label: 'Renewal', explorer: null, team: 'None. Buy again when the 30 days end.' },
@@ -81,8 +84,8 @@ const FAQ = [
   },
   {
     id: 'limit',
-    question: 'What happens when I reach my limit?',
-    answer: 'Nothing you already indexed is removed, and questions keep working. A repository added with little space left gets its most important files indexed up to the space remaining; the rest are listed in its coverage report. When no space is left, new indexing stops with a message. Delete a repository or move to Team to make room.',
+    question: 'What happens when I reach my storage limit?',
+    answer: 'Nothing you already indexed is removed, and you can keep asking questions within your daily limit. A repository added with little space left gets its most important files indexed up to the space remaining; the rest are listed in its coverage report. When no space is left, new indexing stops with a message. Delete a repository or move to Team to make room.',
   },
   {
     id: 'large-repositories',
@@ -229,7 +232,7 @@ const Comparison = () => (
     <div className="mx-auto max-w-5xl">
       <h2 id="compare-title" className="section-title text-2xl text-ink sm:text-3xl">Compare the limits</h2>
       <p className="mt-2 max-w-2xl text-[15px] leading-relaxed text-ink-2">
-        The plans differ in one number: how much indexed source your workspace holds. Every other limit is the same.
+        The plans differ in how much indexed source your workspace holds and in the daily limits, which reset at midnight UTC. Every other limit is the same.
       </p>
       {/* A three-column table from sm up; labelled rows on phones, where
           three columns would squeeze each value into a sliver. Only one of
@@ -374,7 +377,7 @@ const PricingPage = () => {
             <p className="eyebrow">Every plan</p>
             <h2 id="included-title" className="section-title mt-3 text-balance text-3xl text-ink sm:text-4xl">The whole product, on both plans.</h2>
             <p className="mt-4 text-base leading-relaxed text-ink-2">
-              No feature is held back for Team. You pay only for more indexed source.
+              No feature is held back for Team. You pay only for more indexed source and higher daily limits.
             </p>
           </div>
           <ul className="mt-10 grid gap-px overflow-hidden rounded-3xl border border-line bg-line sm:grid-cols-2 lg:grid-cols-3">

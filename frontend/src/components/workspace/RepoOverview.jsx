@@ -131,6 +131,13 @@ const RepoOverview = ({ repo, onAsk, compact = false, onOpenCoverage, onShowOver
         </div>
       )}
 
+      {!compact && overview?.error && !data && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface px-4 py-3 text-[12.5px] text-ink-2">
+          <span className="min-w-0 [overflow-wrap:anywhere]">{overview.error}</span>
+          <Button size="xs" variant="secondary" onClick={() => void loadOverview(repo.repo_name)}>Reload overview</Button>
+        </div>
+      )}
+
       {!compact && <StartHere data={data?.start_here} loading={overview?.loading && !data} />}
 
       {!compact && repo.queryable && (
@@ -151,7 +158,7 @@ const RepoOverview = ({ repo, onAsk, compact = false, onOpenCoverage, onShowOver
                 onClick={() => onAsk(question)}
                 className="group flex items-start justify-between gap-2 rounded-xl border border-line bg-surface px-3.5 py-2.5 text-left text-[13px] leading-snug text-ink-2 transition-colors hover:border-accent/40 hover:bg-accent-soft hover:text-ink"
               >
-                <span>{question}</span>
+                <span className="min-w-0 [overflow-wrap:anywhere]">{question}</span>
                 <ArrowRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-3 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden="true" />
               </button>
             )) : Array.from({ length: 4 }, (_, index) => <div key={index} className="skeleton h-11 rounded-xl" aria-hidden="true" />)}

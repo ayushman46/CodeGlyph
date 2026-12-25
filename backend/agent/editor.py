@@ -618,7 +618,7 @@ async def _conversation_proposals(store: Any, repo_id: str, user_id: str, histor
     if not replies:
         return
     rows = await store.fetch_all(
-        "SELECT content, tool_calls, created_at FROM chat_messages WHERE repo_id = ? AND user_id = ? AND role = 'assistant' "
+        "SELECT content, tool_calls, created_at, conversation_id FROM chat_messages WHERE repo_id = ? AND user_id = ? AND role = 'assistant' "
         "AND tool_calls LIKE '%code_edit%' ORDER BY created_at DESC, id DESC LIMIT ?",
         [repo_id, user_id, limit],
     )
@@ -635,10 +635,14 @@ async def _conversation_proposals(store: Any, repo_id: str, user_id: str, histor
                             if isinstance(call, dict) and call.get("tool") == "code_edit"), "")
         if not proposal_id:
             continue
-        yield row.get("created_at"), await _stored_proposal(store, repo_id, user_id, proposal_id, row.get("created_at"))
+        yield row.get("created_at"), await _stored_proposal(
+            store, repo_id, user_id, proposal_id, row.get("created_at"), row.get("conversation_id"),
+        )
 
 
-async def _stored_proposal(store: Any, repo_id: str, user_id: str, proposal_id: str, created_at: Any) -> dict | None:
+async def _stored_proposal(
+    store: Any, repo_id: str, user_id: str, proposal_id: str, created_at: Any, conversation_id: Any,
+) -> dict | None:
     stored = await store.fetch_one(
         "SELECT payload_json FROM edit_proposals WHERE id = ? AND user_id = ? AND repo_id = ?",
         [proposal_id, user_id, repo_id],
@@ -649,10 +653,12 @@ async def _stored_proposal(store: Any, repo_id: str, user_id: str, proposal_id: 
         proposal = json.loads(stored["payload_json"])
     except (TypeError, ValueError):
         return None
+    # Only the reply's own conversation: the nearest earlier question by time
+    # may belong to another one. `IS` also matches rows without a conversation.
     asked = await store.fetch_one(
-        "SELECT content FROM chat_messages WHERE repo_id = ? AND user_id = ? AND role = 'user' AND created_at <= ? "
-        "ORDER BY created_at DESC, id DESC LIMIT 1",
-        [repo_id, user_id, created_at],
+        "SELECT content FROM chat_messages WHERE repo_id = ? AND user_id = ? AND conversation_id IS ? "
+        "AND role = 'user' AND created_at <= ? ORDER BY created_at DESC, id DESC LIMIT 1",
+        [repo_id, user_id, conversation_id, created_at],
     )
     files = [item for item in proposal.get("files") or [] if isinstance(item, dict) and item.get("file_path")]
     if not files:
