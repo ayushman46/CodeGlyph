@@ -993,16 +993,21 @@ def _cached_raw_file(key: tuple[str, str, str, str]) -> str | None:
     return text
 
 
+def _raw_file_bytes(text: str) -> int:
+    """Memory a cached text can hold: one emoji makes every character 4 bytes."""
+    return len(text) * (1 if text.isascii() else 4)
+
+
 def _cache_raw_file(key: tuple[str, str, str, str], text: str) -> None:
     global _raw_file_cache_bytes
-    size = len(text)
+    size = _raw_file_bytes(text)
     if size > _RAW_FILE_CACHE_MAX_BYTES // 4 or key in _RAW_FILE_CACHE:
         return
     _RAW_FILE_CACHE[key] = text
     _raw_file_cache_bytes += size
     while _raw_file_cache_bytes > _RAW_FILE_CACHE_MAX_BYTES and _RAW_FILE_CACHE:
         _old_key, old_text = _RAW_FILE_CACHE.popitem(last=False)
-        _raw_file_cache_bytes -= len(old_text)
+        _raw_file_cache_bytes -= _raw_file_bytes(old_text)
 
 
 @router.get("/repos/{repo_name}/file")

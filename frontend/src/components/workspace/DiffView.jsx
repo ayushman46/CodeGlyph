@@ -206,7 +206,7 @@ const DiffView = ({ before = '', after = '', view = 'unified', className = '' })
           <span className="text-diff-add-ink">+{stats.additions}</span>{' '}
           <span className="text-diff-del-ink">−{stats.deletions}</span>
         </span>
-        {eolChange && <span className="min-w-0 flex-1 truncate text-code-warn" title={eolMessage(eolChange)}>{eolMessage(eolChange)}</span>}
+        {eolChange && <span className="min-w-0 flex-1 break-words text-code-warn" title={eolMessage(eolChange)}>{eolMessage(eolChange)}</span>}
         <button
           type="button"
           onClick={() => setExpanded(anyCollapsed ? new Set(items.map((_, index) => index)) : new Set())}

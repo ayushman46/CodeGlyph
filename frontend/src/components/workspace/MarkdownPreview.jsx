@@ -32,7 +32,12 @@ const MarkdownPreview = ({ content, path, onOpenPath }) => {
       // repository, and repository links with nowhere to open: plain text.
       return <span>{children}</span>;
     },
-    img: ({ src, alt }) => (src ? <a href={src} target="_blank" rel="noreferrer">{alt || 'image'}</a> : null),
+    img: ({ src, alt }) => {
+      if (!src) return null;
+      return WEB_LINK.test(src)
+        ? <a href={src} target="_blank" rel="noreferrer">{alt || 'image'}</a>
+        : <span>{alt || 'image'}</span>;
+    },
     pre: ({ children }) => <pre className="my-3 overflow-x-auto rounded-lg bg-code p-3 font-mono text-[12.5px] leading-5 text-code-ink [&>code]:rounded-none [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[length:inherit]">{children}</pre>,
     code: ({ className, children }) => (className
       ? <code className={className}>{children}</code>

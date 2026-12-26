@@ -20,12 +20,13 @@ const CitationRow = ({ citation, onOpen, active, muted }) => {
     if (active) ref.current?.scrollIntoView({ block: 'center' });
   }, [active]);
   const range = formatLines(citation.start_line, citation.end_line);
+  const partial = Boolean(partialDeclaration(citation));
   return (
     <button
       ref={ref}
       type="button"
       onClick={onOpen}
-      aria-label={`Open ${citation.file_path}${range ? ` at ${range}` : ''}`}
+      aria-label={`Open ${citation.file_path}${range ? ` at ${range}` : ''}${partial ? ', partial definition' : ''}`}
       className={`group flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-surface-2 ${active ? 'bg-accent-soft/60 ring-1 ring-accent/30' : ''}`}
     >
       <FileCode2 className={`mt-0.5 h-4 w-4 shrink-0 group-hover:text-accent ${muted ? 'text-ink-3/70' : 'text-ink-3'}`} aria-hidden="true" />
@@ -34,9 +35,9 @@ const CitationRow = ({ citation, onOpen, active, muted }) => {
           <span className={`truncate font-mono text-[12.5px] font-medium ${muted ? 'text-ink-2' : 'text-ink'}`} title={citation.file_path}>{basename(citation.file_path)}</span>
           {range && <span className="shrink-0 font-mono text-[11px] text-ink-3">{range}</span>}
         </div>
-        {(citation.retrieval_methods || []).length > 0 && (
+        {(partial || (citation.retrieval_methods || []).length > 0) && (
           <div className="mt-1 flex flex-wrap gap-1">
-            {partialDeclaration(citation) && (
+            {partial && (
               <Badge tone="warning" data-slot="source-partial" title="Shows only part of a longer definition">Partial</Badge>
             )}
             {(citation.retrieval_methods || []).slice(0, 3).map((method) => (

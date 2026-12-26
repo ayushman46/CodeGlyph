@@ -843,9 +843,12 @@ def symbol_match_tier(name: str, query: str) -> int | None:
     position = low.find(needle)
     if position < 0:
         return None
+    # Some letters lower to two characters (``İ``): map offsets back to ``name``.
+    origins = [index for index, character in enumerate(name) for _ in character.lower()]
     while position >= 0:
-        before = name[position - 1]
-        if before in "_$" or (name[position].isupper() and before.islower()):
+        origin = origins[position]
+        before = name[origin - 1] if origin else ""
+        if (before and before in "_$") or (name[origin].isupper() and before.islower()):
             return 3
         position = low.find(needle, position + 1)
     return 4

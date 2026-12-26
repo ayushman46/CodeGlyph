@@ -64,7 +64,11 @@ _TEST_HELPER_DIRS = frozenset({
 _PY_TEST_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(test\w*)\s*\(")
 _PY_TEST_CLASS = re.compile(r"^\s*class\s+(Test\w*)\b")
 _JS_TEST_CALL = re.compile(
-    r"^\s*(it|test|specify|describe|suite|context)(?:\.(?:only|skip|concurrent|serial|failing|todo|each\s*\(.*?\)))*"
+    r"^\s*(it|test|specify|describe|suite|context)(?:\.(?:only|skip|concurrent|serial|failing|todo))*"
+    # One ``.each(...)`` group, never repeated: its ``.*?`` already spans a
+    # second one, and a repeated group backtracks exponentially on a line of
+    # chained ``.each()`` calls (indexed text is untrusted).
+    r"(?:\.each\s*\(.*?\)(?:\.(?:only|skip|concurrent|serial|failing|todo))*)?"
     r"\s*\(\s*(['\"`])(.+?)\2"
 )
 # Words too common in names to say that a test is about a symbol.

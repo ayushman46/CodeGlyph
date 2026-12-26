@@ -1639,7 +1639,9 @@ async def _run_ingestion_for_repo(
             manifest.pop(relative_path, None)
         if partial_path:
             # Keep the partial rows searchable, but force a full retry later.
-            manifest.pop(partial_path, None)
+            # The file stays in the manifest (with a hash nothing matches), so
+            # its rows are still removed if it disappears from the repository.
+            manifest[partial_path] = {**manifest[partial_path], "content_hash": ""}
         removed_paths |= set(chunk_budget_paths) & set(previous_manifest)
 
         chunking_failed_paths = sorted((changed_paths - chunked_paths) - set(chunk_budget_paths))
@@ -1677,6 +1679,15 @@ async def _run_ingestion_for_repo(
             )
             staged_run = False
             replacement_swapped = True
+        if embeddings_disabled:
+            # Files left without vectors must not look unchanged to the next
+            # refresh, or re-indexing could never add semantic search.
+            for row in await store.fetch_all(
+                "SELECT DISTINCT file_path FROM chunks WHERE repo_id = ? AND embedding IS NULL", [repo_id],
+            ):
+                metadata = manifest.get(row["file_path"])
+                if metadata is not None:
+                    manifest[row["file_path"]] = {**metadata, "content_hash": ""}
         await persist_file_manifest(store, repo_id, manifest)
         await persist_dependency_manifest(store, repo_id, dependencies)
         indexed_count = await store.fetch_one(

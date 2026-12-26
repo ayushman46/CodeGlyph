@@ -342,6 +342,8 @@ const ImpactDialog = ({ repo, onClose }) => {
   const bodyRef = useRef(null);
   const returnRow = useRef('');
   const requestId = useRef(0);
+  const requestedPath = useRef('');
+  const depthRef = useRef(null);
   const result = state.result;
 
   useEffect(() => {
@@ -392,6 +394,7 @@ const ImpactDialog = ({ repo, onClose }) => {
     const deep = options.indirect ?? indirect;
     const name = (options.symbol ?? symbol).trim();
     const request = ++requestId.current;
+    requestedPath.current = filePath;
     setCopy({ status: '', text: '' });
     setState((current) => ({ ...current, loading: true, error: '' }));
     try {
@@ -410,11 +413,20 @@ const ImpactDialog = ({ repo, onClose }) => {
   };
   const choose = (filePath) => {
     setPath(filePath);
+    // The chosen button leaves the page with its list; keep focus in the form.
+    inputRef.current?.focus();
     void run(filePath);
   };
   const setDepth = (deep) => {
     setIndirect(deep);
-    if (result?.target_file) void run(result.target_file, { indirect: deep });
+    // An analysis still running is the one to redo, not the report it replaces.
+    const target = state.loading ? requestedPath.current : result?.target_file;
+    if (target) void run(target, { indirect: deep });
+  };
+  // The "Include…" buttons disappear once the deeper report arrives.
+  const includeIndirect = () => {
+    depthRef.current?.focus();
+    setDepth(true);
   };
   const open = (file) => {
     returnRow.current = file.key;
@@ -490,7 +502,7 @@ const ImpactDialog = ({ repo, onClose }) => {
               <input id="impact-symbol" value={symbol} autoComplete="off" spellCheck={false} onChange={(event) => setSymbol(event.target.value)} placeholder="Function or class name, to find the tests that use it" className="mt-1 h-9 w-full rounded-xl border border-line bg-surface px-3 font-mono text-[12.5px] text-ink placeholder:font-sans" />
             </div>
             <label className="flex h-9 items-center gap-2 text-[13px] text-ink-2">
-              <input type="checkbox" checked={indirect} onChange={(event) => setDepth(event.target.checked)} className="h-4 w-4 accent-[var(--color-accent)]" />
+              <input ref={depthRef} type="checkbox" checked={indirect} onChange={(event) => setDepth(event.target.checked)} className="h-4 w-4 accent-[var(--color-accent)]" />
               Include indirect (up to {MAX_IMPACT_DEPTH} levels)
             </label>
           </div>
@@ -578,7 +590,7 @@ const ImpactDialog = ({ repo, onClose }) => {
                 <DependentGroup key={group.depth} group={group} showDepth={result.depth > 1} onOpen={open} />
               )) : <p className="px-2 text-[13px] text-ink-3">No indexed file imports it.</p>}
               {result.depth === 1 && result.indirect_beyond_depth > 0 && (
-                <button type="button" onClick={() => setDepth(true)} className="mt-1 px-2 text-[12.5px] font-medium text-accent-strong hover:underline">
+                <button type="button" onClick={includeIndirect} className="mt-1 px-2 text-[12.5px] font-medium text-accent-strong hover:underline">
                   Include {formatCount(result.indirect_beyond_depth)} indirect {result.indirect_beyond_depth === 1 ? 'dependent' : 'dependents'}
                 </button>
               )}
@@ -645,7 +657,7 @@ const ImpactDialog = ({ repo, onClose }) => {
               )}
               {tests?.truncated && <p className="px-2 pt-1 text-[12px] text-ink-3">Showing {formatCount(tests.files.length)} of {formatCount(tests.count)}.</p>}
               {moreTests > 0 && (
-                <button type="button" onClick={() => setDepth(true)} className="mt-1 px-2 text-left text-[12.5px] font-medium text-accent-strong hover:underline">
+                <button type="button" onClick={includeIndirect} className="mt-1 px-2 text-left text-[12.5px] font-medium text-accent-strong hover:underline">
                   Include the {formatCount(moreTests)} test {moreTests === 1 ? 'file' : 'files'} that import it through other files{requestedSymbol ? ` and search them for ${requestedSymbol}` : ''}
                 </button>
               )}

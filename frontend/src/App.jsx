@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useState } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useState } from 'react';
 import { Link, matchPath, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowRight, Compass } from 'lucide-react';
 import { supabase } from './api/supabase';
@@ -13,6 +13,7 @@ import Spinner from './components/ui/Spinner';
 import Toaster from './components/ui/Toast';
 import { formatTitle } from './hooks/useDocumentTitle';
 import { useRouteFocus, useScrollRestoration } from './hooks/useRouteChange';
+import lazyPage from './lib/lazyPage';
 import { applyTheme } from './lib/theme';
 import useStore, { POST_LOGIN_KEY } from './store/useStore';
 
@@ -25,12 +26,6 @@ if (bootRepo) {
     .then(({ data }) => { if (data?.session) useStore.getState().prefetchRepo(decodeURIComponent(bootRepo)); })
     .catch(() => {});
 }
-
-// A failed chunk download (flaky mobile network) gets one quiet retry before
-// the error boundary takes over (which reloads once for a stale deploy).
-const lazyPage = (load) => lazy(() => load().catch(() => new Promise((resolve) => {
-  window.setTimeout(resolve, 800);
-}).then(load)));
 
 const AccountPage = lazyPage(() => import('./pages/AccountPage'));
 const DashboardPage = lazyPage(() => import('./pages/DashboardPage'));
@@ -175,7 +170,7 @@ const NotFoundPage = () => {
       {suggestion && (
         <p className="mt-5 text-[15px] text-ink-2">
           Did you mean{' '}
-          <Link to={suggestion} className="font-medium text-accent-strong underline decoration-accent/40 underline-offset-4 hover:decoration-accent">{suggestion}</Link>?
+          <Link to={suggestion} className="font-medium [overflow-wrap:anywhere] text-accent-strong underline decoration-accent/40 underline-offset-4 hover:decoration-accent">{suggestion}</Link>?
         </p>
       )}
       <div className="mt-8 flex w-full flex-col justify-center gap-3 sm:w-auto sm:flex-row">

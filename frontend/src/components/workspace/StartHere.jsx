@@ -11,11 +11,12 @@ const Cite = ({ source, onOpen }) => {
     <button
       type="button"
       onClick={() => onOpen(source)}
-      className="shrink-0 rounded-md border border-line bg-surface-2/60 px-1.5 py-px font-mono text-[11px] text-ink-3 transition-colors hover:border-accent/40 hover:text-accent-strong"
+      className="inline-flex min-w-0 max-w-full rounded-md border border-line bg-surface-2/60 px-1.5 py-px font-mono text-[11px] text-ink-3 transition-colors hover:border-accent/40 hover:text-accent-strong"
       aria-label={`Open ${source.path} at line ${source.line}`}
       title={`Open ${source.path} at line ${source.line}`}
     >
-      {source.path}:L{source.line}
+      {/* A long path shortens; the line number always shows. */}
+      <span className="truncate">{source.path}</span><span className="shrink-0">:L{source.line}</span>
     </button>
   );
 };

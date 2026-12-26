@@ -413,7 +413,12 @@ async def complete(
                         break
                     if not _can_try_fallback(error) or attempt == attempts - 1:
                         break
-                    await asyncio.sleep(retry_delay(error, attempt))
+                    delay = retry_delay(error, attempt)
+                    # No attempt could start after this wait: spend the time
+                    # left on a fallback model instead of sleeping past it.
+                    if deadline is not None and deadline - time.monotonic() - delay < 5:
+                        break
+                    await asyncio.sleep(delay)
             # A fallback is useful only after the primary has exhausted its
             # retries. Never fall back after auth, validation, or content errors.
             if model_index < len(model_names) - 1 and not _can_try_fallback(last_error or Exception()):

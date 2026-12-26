@@ -682,6 +682,8 @@ const useStore = create((set, get) => ({
     } = get();
     if (!repoName || !historyHasMore || !historyCursor || isLoadingOlder || isHistoryLoading) return;
     const conversationId = conversation?.id || null;
+    // Moves when another conversation, a new chat or another repository opens.
+    const epoch = get().queryEpoch;
     set({ isLoadingOlder: true });
     try {
       const response = await getConversation(repoName, {
@@ -704,9 +706,9 @@ const useStore = create((set, get) => ({
       if (!current()) return;
       set({ historyHasMore: Boolean(response.data.has_more), historyCursor: response.data.next_before || null });
     } catch (error) {
-      if (get().selectedRepo === repoName) set({ historyError: errorMessage(error, 'Earlier messages could not be loaded.') });
+      if (get().selectedRepo === repoName && get().queryEpoch === epoch) set({ historyError: errorMessage(error, 'Earlier messages could not be loaded.') });
     } finally {
-      if (get().selectedRepo === repoName) set({ isLoadingOlder: false });
+      if (get().queryEpoch === epoch) set({ isLoadingOlder: false });
     }
   },
 
@@ -1028,7 +1030,7 @@ const useStore = create((set, get) => ({
           : item)),
       }));
     } catch (error) {
-      set((state) => ({ review: state.review ? { ...state.review, loading: false, error: errorMessage(error, 'This proposal could not be loaded.') } : null }));
+      set((state) => ({ review: state.review?.messageId === messageId ? { ...state.review, loading: false, error: errorMessage(error, 'This proposal could not be loaded.') } : state.review }));
     }
   },
 

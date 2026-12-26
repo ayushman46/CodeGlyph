@@ -69,6 +69,11 @@ const RazorpayCheckoutButton = ({
   // The reason Razorpay gave for the last failed attempt, kept so it is still
   // visible after the modal closes.
   const failureRef = useRef('');
+  // Retry and Dismiss unmount with their panel, so focus moves to something
+  // that stays: the status line while confirming, the main button on dismiss.
+  const triggerRef = useRef(null);
+  const statusRef = useRef(null);
+  const focusTriggerRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -76,6 +81,13 @@ const RazorpayCheckoutButton = ({
       mountedRef.current = false;
     };
   }, []);
+
+  // The main button is disabled until the dismissal has rendered.
+  useEffect(() => {
+    if (state !== 'idle' || !focusTriggerRef.current) return;
+    focusTriggerRef.current = false;
+    triggerRef.current?.focus();
+  }, [state]);
 
   const update = (nextState, nextMessage = '') => {
     if (mountedRef.current) {
@@ -258,6 +270,7 @@ const RazorpayCheckoutButton = ({
   return (
     <div>
       <button
+        ref={triggerRef}
         type="button"
         onClick={handleCheckout}
         disabled={disabled}
@@ -277,9 +290,11 @@ const RazorpayCheckoutButton = ({
       </p>
       {/* A persistent live region announces progress; errors use an alert. */}
       <p
+        ref={statusRef}
+        tabIndex={-1}
         role="status"
         aria-live="polite"
-        className={liveMessage ? `mt-3 text-center text-sm leading-relaxed ${MESSAGE_TONE[state] || 'text-ink-2'}` : 'sr-only'}
+        className={liveMessage ? `mt-3 outline-none text-center text-sm leading-relaxed ${MESSAGE_TONE[state] || 'text-ink-2'}` : 'sr-only'}
       >
         {liveMessage}
       </p>
@@ -306,7 +321,11 @@ const RazorpayCheckoutButton = ({
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => payment && confirmPayment(payment)}
+              onClick={() => {
+                if (!payment) return;
+                statusRef.current?.focus();
+                void confirmPayment(payment);
+              }}
               className={buttonClass('secondary', 'sm')}
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -314,7 +333,7 @@ const RazorpayCheckoutButton = ({
             </button>
             <button
               type="button"
-              onClick={() => { setPayment(null); update('idle'); }}
+              onClick={() => { focusTriggerRef.current = true; setPayment(null); update('idle'); }}
               className={buttonClass('ghost', 'sm')}
             >
               Dismiss

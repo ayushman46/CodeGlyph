@@ -738,7 +738,8 @@ async def find_skipped_files(store, repo_id: str, requested_paths: list[str]) ->
     (excluded paths and reasons) and the snapshot's
     ``budget_omitted_sample`` (path, category, reason).
     """
-    wanted = [str(path).strip().lstrip("./") for path in requested_paths if str(path).strip()]
+    # Only leading "./", "../" and "/" go: the dot of ".github/..." is part of the name.
+    wanted = [path for path in (re.sub(r"^(?:\.{0,2}/)+", "", str(item).strip()) for item in requested_paths) if path]
     if not wanted:
         return []
     entries: dict[str, dict] = {}
@@ -1858,6 +1859,9 @@ class StreamProgress:
             self.citations = list(data.get("citations") or [])
         elif event == "token":
             self.parts.append(str(data.get("text") or ""))
+        elif event == "reset":
+            # The text so far was model reasoning, withdrawn from the reader.
+            self.parts.clear()
         elif event in {"continue", "done", "error"}:
             # Continue updates a stored message; done and error end the
             # exchange themselves (done after it was saved).

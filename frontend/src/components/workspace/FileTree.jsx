@@ -16,6 +16,11 @@ const indent = (depth) => ({ paddingLeft: `${depth * 16 + 6}px` });
  */
 const FolderContents = ({ dir, depth, folders, expanded, onToggle, onRetry, onOpenFile }) => {
   const [all, setAll] = useState(false);
+  // "Show all" removes itself: focus moves to the first file it revealed.
+  const firstRevealed = useRef(null);
+  useEffect(() => {
+    if (all) firstRevealed.current?.focus();
+  }, [all]);
   const entry = folders[dir];
   if (!entry || entry.loading) {
     return (
@@ -61,11 +66,12 @@ const FolderContents = ({ dir, depth, folders, expanded, onToggle, onRetry, onOp
           </li>
         );
       })}
-      {files.map((file) => {
+      {files.map((file, index) => {
         const Icon = DOCUMENT_FILE.test(file.name) ? FileText : FileCode2;
         return (
           <li key={file.path}>
             <button
+              ref={index === FILES_SHOWN ? firstRevealed : undefined}
               type="button"
               onClick={() => onOpenFile(file.path)}
               className="flex w-full items-center gap-1.5 rounded-lg py-1 pr-2 text-left transition-colors hover:bg-surface-2 hover:text-ink"

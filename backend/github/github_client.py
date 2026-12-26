@@ -1055,11 +1055,19 @@ async def open_pull_request(access_token: str, base_owner: str, base_repo: str, 
     async with httpx.AsyncClient(timeout=20.0) as client:
         response = await client.post(f"{GITHUB_API_BASE}/repos/{_api_path(base_owner, base_repo)}/pulls", headers=headers, json=payload)
         if response.status_code == 422:
-            data = response.json()
-            if any("already exists" in str(error.get("message", "")).lower() for error in data.get("errors", [])):
+            # GitHub sends ``errors`` as objects or as plain strings. The branch
+            # is already pushed here, so no body may escape as an HTTP 500.
+            try:
+                data = response.json()
+            except ValueError:
+                data = None
+            errors = data.get("errors") if isinstance(data, dict) else None
+            messages = [str(error.get("message") or "") if isinstance(error, dict) else str(error)
+                        for error in (errors if isinstance(errors, list) else [errors or ""])]
+            if any("already exists" in message.lower() for message in messages):
                 # GitHub filters by head only in "owner:branch" form.
                 head_filter = head.strip() if ":" in head else f"{base_owner}:{head.strip()}"
-                list_res = await client.get(f"{GITHUB_API_BASE}/repos/{_api_path(base_owner, base_repo)}/pulls", params={"head": head_filter, "state": "open"}, headers=headers)
+                list_res = await client.get(f"{GITHUB_API_BASE}/repos/{_api_path(base_owner, base_repo)}/pulls", params={"head": head_filter, "base": payload["base"], "state": "open"}, headers=headers)
                 if list_res.status_code == 200 and list_res.json():
                     existing = list_res.json()[0]
                     return {"pr_url": existing["html_url"], "pr_number": existing["number"], "title": existing["title"], "already_existed": True}

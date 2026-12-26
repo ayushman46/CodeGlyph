@@ -49,8 +49,8 @@ const ToastItem = ({ item }) => {
         {Icon ? <Icon className="h-4 w-4" /> : <Spinner className="h-4 w-4" />}
       </span>
       <div className="min-w-0 flex-1 py-px">
-        <p className="text-[13.5px] font-medium leading-snug text-ink">{item.title}</p>
-        {item.description && <p className="mt-0.5 text-[12.5px] leading-relaxed text-ink-3">{item.description}</p>}
+        <p className="break-words text-[13.5px] font-medium leading-snug text-ink">{item.title}</p>
+        {item.description && <p className="mt-0.5 break-words text-[12.5px] leading-relaxed text-ink-3">{item.description}</p>}
         {item.action && (
           <Button size="xs" variant="secondary" className="mt-2 pointer-coarse:min-h-9" onClick={() => { item.action.onClick?.(); dismissToast(item.id); }}>
             {item.action.label}

@@ -138,7 +138,7 @@ const InvitePage = () => {
     <Shell>
       <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent-soft text-accent-strong"><Users className="h-5 w-5" aria-hidden="true" /></span>
       <p className="eyebrow mt-5">Invitation</p>
-      <h1 className="section-title mt-2 text-[1.75rem] text-ink">
+      <h1 className="section-title mt-2 text-[1.75rem] text-ink [overflow-wrap:anywhere]">
         {hasAccess ? `You already have ${invite.repository}` : `Join ${invite.repository}`}
       </h1>
       <dl className="mt-4 space-y-2 text-[13.5px]">

@@ -226,11 +226,14 @@ SYMBOL_REGEX = re.compile(
 # ends the line qualifies, so calls (``  foo(() => {``) and control flow
 # (``  if (x) {``, rejected by name below) do not. A private ``#name`` is
 # recorded without its ``#``, the way questions and code search write it.
+# Runs of spaces are possessive (``++``, ``*+``): each is followed by something
+# that is not a space, and letting neighbouring runs share the same spaces
+# took quadratic time on a padded line of an untrusted file.
 CLASS_METHOD_REGEX = re.compile(
-    r"^[ \t]+(?:(?:static|async|get|set|public|private|protected|readonly|override|abstract|declare)[ \t]+){0,4}"
-    r"\*?[ \t]*#?([A-Za-z_$][\w$]*)[ \t]*\??(?:<[^<>\n]{0,100}>)?[ \t]*"
+    r"^[ \t]++(?:(?:static|async|get|set|public|private|protected|readonly|override|abstract|declare)[ \t]++){0,4}"
+    r"\*?[ \t]*+#?([A-Za-z_$][\w$]*+)[ \t]*+\??(?:<[^<>\n]{0,100}>)?[ \t]*+"
     r"\((?:[^()\n]|\((?:[^()\n]|\([^()\n]{0,100}\)){0,200}\)){0,300}\)"
-    r"(?:[ \t]*:[^{}=;\n]{1,200}(?:\{[^{}\n]{0,200}\}[^{}=;\n]{0,100})?)?[ \t]*\{[ \t]*$",
+    r"(?:[ \t]*+:[^{}=;\n]{1,200}(?:\{[^{}\n]{0,200}\}[^{}=;\n]{0,100})?)?[ \t]*+\{[ \t]*+$",
     re.MULTILINE,
 )
 _JS_LIKE_LANGUAGES = frozenset({"js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts", "vue", "svelte", "astro"})

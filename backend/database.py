@@ -531,6 +531,27 @@ class TursoStore(_StoreHelpers):
     async def execute_idempotent(self, sql: str, args: list[Any] | tuple[Any, ...] | None = None):
         return await self._execute_with_retry(sql, args, retry_idempotent_write=True)
 
+    @staticmethod
+    async def _run_in_thread(function, *args):
+        """Run ``function`` in a thread and return only once it has ended.
+
+        Cancelling ``asyncio.to_thread`` does not stop its thread. Returning
+        early would release the lock while the connection is still in use, and
+        another request's commit could then persist half of a batch.
+        """
+        work = asyncio.ensure_future(asyncio.to_thread(function, *args))
+        cancelled: asyncio.CancelledError | None = None
+        while not work.done():
+            try:
+                await asyncio.wait([work])
+            except asyncio.CancelledError as error:
+                cancelled = error
+        if cancelled is not None:
+            if not work.cancelled():
+                work.exception()  # Mark a failure as seen; the caller has gone.
+            raise cancelled
+        return work.result()
+
     async def _execute_with_retry(
         self,
         sql: str,
@@ -543,7 +564,7 @@ class TursoStore(_StoreHelpers):
         for attempt in range(attempts):
             try:
                 async with self._lock:
-                    return await asyncio.to_thread(self._execute_sync, sql, arguments)
+                    return await self._run_in_thread(self._execute_sync, sql, arguments)
             except Exception as error:
                 if not self._is_transient_error(error):
                     raise
@@ -594,7 +615,7 @@ class TursoStore(_StoreHelpers):
         for attempt in range(3):
             try:
                 async with self._lock:
-                    await asyncio.to_thread(self._batch_sync, grouped)
+                    await self._run_in_thread(self._batch_sync, grouped)
                 return
             except Exception as error:
                 if not self._is_transient_error(error):

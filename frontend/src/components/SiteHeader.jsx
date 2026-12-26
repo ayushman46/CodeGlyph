@@ -88,6 +88,15 @@ const SiteHeader = ({ variant = 'marketing', onToggleSidebar, onOpenPalette }) =
     };
   }, [mobileOpen]);
 
+  // Tapping the link of the page already open changes no pathname, so the
+  // effect above never runs: close here, and keep focus on the toggle.
+  const closeIfCurrent = (event, to) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (location.pathname !== to) return;
+    setMobileOpen(false);
+    toggleRef.current?.focus();
+  };
+
   return (
     <>
       <header ref={headerRef} className="sticky top-0 z-40 border-b border-line/80 bg-canvas/85 backdrop-blur-md supports-[backdrop-filter]:bg-canvas/70">
@@ -189,7 +198,7 @@ const SiteHeader = ({ variant = 'marketing', onToggleSidebar, onOpenPalette }) =
         {!isApp && mobileOpen && (
           <div id={panelId} className="absolute inset-x-0 top-full animate-fade-in border-b border-line bg-canvas shadow-[var(--shadow-lift)] md:hidden">
             <div className="content-shell flex flex-col gap-0.5 py-3">
-              {NAV.map((item) => <NavLink key={item.to} to={item.to} className={mobileNavClass}>{item.label}</NavLink>)}
+              {NAV.map((item) => <NavLink key={item.to} to={item.to} onClick={(event) => closeIfCurrent(event, item.to)} className={mobileNavClass}>{item.label}</NavLink>)}
               <div className="mt-2 border-t border-line pt-3">
                 {user ? (
                   <NavLink to="/app" className="flex h-12 w-full items-center justify-center rounded-xl bg-ink text-[15px] font-medium text-canvas transition-opacity hover:opacity-90">

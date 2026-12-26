@@ -26,6 +26,8 @@ const RenameRow = ({ item, onDone }) => {
   const errorId = useId();
 
   useEffect(() => {
+    // select() alone does not move focus in every browser.
+    inputRef.current?.focus();
     inputRef.current?.select();
   }, []);
 
@@ -186,6 +188,10 @@ const ConversationList = ({ repoName, onNewChat, onOpen }) => {
   const restoreConversation = useStore((state) => state.restoreConversation);
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const editingIdRef = useRef(null);
+  editingIdRef.current = editingId;
+  // The row whose Rename button takes focus back when its editor closes.
+  const refocusId = useRef(null);
   const [pendingDelete, setPendingDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
@@ -196,8 +202,22 @@ const ConversationList = ({ repoName, onNewChat, onOpen }) => {
   const onOpenChange = (next) => {
     setOpen(next);
     setEditingId(null);
+    refocusId.current = null;
     // Refreshed on every open: answers and other tabs change the list.
     if (next) void loadConversations();
+  };
+
+  const finishRename = (id) => {
+    // A save can finish after another row's editor was opened: leave that one alone.
+    if (editingIdRef.current !== id) return;
+    refocusId.current = id;
+    setEditingId(null);
+  };
+
+  const refocusRename = (id) => (node) => {
+    if (!node || refocusId.current !== id) return;
+    refocusId.current = null;
+    node.focus();
   };
 
   const choose = (id) => {
@@ -268,7 +288,7 @@ const ConversationList = ({ repoName, onNewChat, onOpen }) => {
         {items.map((item) => {
           const active = item.id === conversation?.id;
           if (editingId === item.id) {
-            return <li key={item.id}><RenameRow item={item} onDone={() => setEditingId(null)} /></li>;
+            return <li key={item.id}><RenameRow item={item} onDone={() => finishRename(item.id)} /></li>;
           }
           return (
             <li key={item.id} className="group relative">
@@ -290,7 +310,7 @@ const ConversationList = ({ repoName, onNewChat, onOpen }) => {
                 </span>
               </button>
               <div className="absolute right-1 top-1.5 flex gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100">
-                <Button variant="link" size="icon-sm" aria-label={`Rename “${item.title}”`} title="Rename" onClick={() => setEditingId(item.id)}>
+                <Button ref={refocusRename(item.id)} variant="link" size="icon-sm" aria-label={`Rename “${item.title}”`} title="Rename" onClick={() => setEditingId(item.id)}>
                   <Pencil className="size-3.5" aria-hidden="true" />
                 </Button>
                 <Button

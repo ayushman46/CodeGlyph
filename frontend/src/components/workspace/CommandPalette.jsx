@@ -19,7 +19,7 @@ import Kbd from '../ui/Kbd';
 // two characters, shortly after typing pauses.
 const CODE_QUERY_MIN = 2;
 const CODE_DELAY_MS = 120;
-const NO_CODE = { query: '', files: [], symbols: [], loading: false };
+const NO_CODE = { query: '', files: [], symbols: [], loading: false, failed: false };
 
 /** Files and declarations matching `query` in `repoName` (a queryable repository), from the API. */
 const useCodeResults = (repoName, query) => {
@@ -44,6 +44,7 @@ const useCodeResults = (repoName, query) => {
         files: files.status === 'fulfilled' ? files.value.data?.files || [] : [],
         symbols: symbols.status === 'fulfilled' ? symbols.value.data?.symbols || [] : [],
         loading: false,
+        failed: files.status === 'rejected' || symbols.status === 'rejected',
       });
     }, CODE_DELAY_MS);
     return () => {
@@ -227,7 +228,9 @@ const CommandPalette = ({ open, onClose, onAddRepository, currentRepo = null, on
             <li role="presentation" className="px-3 py-6 text-center text-[13px] text-ink-3">
               {code.loading
                 ? `Looking for files and symbols named “${query.trim()}”…`
-                : `No matches for “${query.trim()}”. Type owner/repo to add a repository.`}
+                : code.failed
+                  ? 'Files and symbols could not be searched. Try again in a moment.'
+                  : `No matches for “${query.trim()}”. Type owner/repo to add a repository.`}
             </li>
           )}
           {items.map((item, index) => {

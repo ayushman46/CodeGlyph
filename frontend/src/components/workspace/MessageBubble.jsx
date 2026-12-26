@@ -473,7 +473,7 @@ const AnswerCheck = ({ references, identifiers, truncated, onOpen, onSearch }) =
                   </span>
                 )}
                 {kind === 'name' && onSearch && (
-                  <button type="button" onClick={() => onSearch(item.names?.[0] || item.text)} className={SMALL_BUTTON}>
+                  <button type="button" onClick={(event) => onSearch(item.names?.[0] || item.text, event.currentTarget)} className={SMALL_BUTTON}>
                     <Search className="h-3 w-3" aria-hidden="true" /> Search code for {item.names?.[0] || item.text}
                   </button>
                 )}
@@ -544,9 +544,9 @@ const CodeSearchCheck = ({ repoName, term, onOpen, onClose }) => {
               <button
                 type="button"
                 onClick={() => onOpen({ path: match.file_path, start: match.line, end: match.line })}
-                className="flex max-w-full items-baseline gap-2 rounded-md text-left hover:text-accent-strong"
+                className="flex max-w-full flex-wrap items-baseline gap-x-2 rounded-md text-left hover:text-accent-strong sm:flex-nowrap"
               >
-                <span className="shrink-0 font-mono text-[11.5px]">{compactPath(match.file_path, 40)}{match.line ? `:${match.line}` : ''}</span>
+                <span className="max-w-full shrink-0 break-all font-mono text-[11.5px]">{compactPath(match.file_path, 40)}{match.line ? `:${match.line}` : ''}</span>
                 {match.text && <span className="min-w-0 truncate font-mono text-[11px] text-ink-3">{match.text.trim()}</span>}
               </button>
             </li>
@@ -643,6 +643,16 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
   const isQuerying = useStore((state) => state.isQuerying);
   // The code name searched from this answer (a "Search code" check), if any.
   const [searchTerm, setSearchTerm] = useState(null);
+  // Closing the search unmounts its focused Close button: focus goes back to the button that opened it.
+  const searchOpener = useRef(null);
+  const openSearch = (term, opener) => {
+    searchOpener.current = opener;
+    setSearchTerm(term);
+  };
+  const closeSearch = () => {
+    setSearchTerm(null);
+    searchOpener.current?.focus();
+  };
   const isUser = message.role === 'user';
   // Only a question asked now (and its reply) rises in. History renders in
   // place: a page of 30 older messages animating at once is a visible stall.
@@ -1065,7 +1075,7 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
             identifiers={message.unverified_identifiers}
             truncated={truncated || stoppedEarly}
             onOpen={(file) => openFile(file, message.id)}
-            onSearch={repoName ? setSearchTerm : null}
+            onSearch={repoName ? openSearch : null}
           />
         )}
 
@@ -1073,7 +1083,7 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px] text-ink-3">
             <span>Not in the retrieved evidence. Check the whole index:</span>
             {searchTerms.map((term) => (
-              <button key={term} type="button" onClick={() => setSearchTerm(term)} className={SMALL_BUTTON} aria-pressed={searchTerm === term}>
+              <button key={term} type="button" onClick={(event) => openSearch(term, event.currentTarget)} className={SMALL_BUTTON} aria-pressed={searchTerm === term}>
                 <Search className="h-3 w-3" aria-hidden="true" /> Search code for <code className="font-mono">{term}</code>
               </button>
             ))}
@@ -1081,7 +1091,7 @@ const MessageBubble = ({ message, repo, onRegenerate, isLast, onAsk, onRevealCha
         )}
 
         {showCheck && searchTerm && repoName && (
-          <CodeSearchCheck repoName={repoName} term={searchTerm} onOpen={(file) => openFile(file, message.id)} onClose={() => setSearchTerm(null)} />
+          <CodeSearchCheck repoName={repoName} term={searchTerm} onOpen={(file) => openFile(file, message.id)} onClose={closeSearch} />
         )}
         {settled && !isError && !editRun && <ShareAnswerButton message={message} repo={repo} />}
 

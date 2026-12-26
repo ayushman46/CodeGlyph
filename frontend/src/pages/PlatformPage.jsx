@@ -320,7 +320,7 @@ const PlatformPage = () => {
             <a
               key={section.id}
               href={`#${section.id}`}
-              className="rounded-full border border-line bg-surface/80 px-3.5 py-1.5 text-[13px] font-medium text-ink-2 backdrop-blur transition-colors hover:border-line-strong hover:text-ink"
+              className="inline-flex min-h-11 sm:min-h-0 items-center rounded-full border border-line bg-surface/80 px-3.5 py-1.5 text-[13px] font-medium text-ink-2 backdrop-blur transition-colors hover:border-line-strong hover:text-ink"
             >
               {section.label}
             </a>

@@ -151,7 +151,7 @@ const RepoInput = ({ size = 'lg', showExamples = true, autoFocus = false, initia
           </p>
         ) : large && hint ? (
           <p className={`flex items-center gap-1.5 text-[12.5px] ${hint.tone === 'ok' ? 'text-success' : 'text-ink-2'}`}>
-            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> {hint.text}
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> <span className="min-w-0 break-words">{hint.text}</span>
           </p>
         ) : null}
       </div>

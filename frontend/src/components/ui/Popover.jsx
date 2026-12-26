@@ -508,6 +508,9 @@ function PopoverPopupInner({
   const placed = position !== null;
   const focusedRef = useRef(false);
   useEffect(() => {
+    // Reopened while still animating out, the popup is the same instance:
+    // reset on the way out so focus moves in again.
+    if (!isPresent) { focusedRef.current = false; return; }
     if (!placed || focusedRef.current) return;
     focusedRef.current = true;
     const reason = context.reasonRef.current;
@@ -519,7 +522,7 @@ function PopoverPopupInner({
     target.focus({ preventScroll: true });
     // Focus moves once, when the popup appears.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [placed]);
+  }, [placed, isPresent]);
 
   const handleKeyDown = (event) => {
     onKeyDown?.(event);

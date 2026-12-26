@@ -294,17 +294,23 @@ async def rename_repo(repo_name: str, payload: RenameRepositoryRequest, current_
         await assert_turso_schema()
         store = get_turso_store()
         repo = await owned_repo(store, current_user.id, repo_name, "manage")
-        duplicate = await store.fetch_one(
-            "SELECT id FROM repos WHERE user_id = ? AND repo_name = ?", [current_user.id, new_name]
+        # One statement checks the name and takes it, so a name claimed by a
+        # concurrent request is a clear conflict, not a storage error.
+        result = await store.execute(
+            "UPDATE repos SET repo_name = ?, updated_at = ? WHERE id = ? AND user_id = ? "
+            "AND NOT EXISTS (SELECT 1 FROM repos other WHERE other.user_id = ? AND other.repo_name = ?)",
+            [new_name, now(), repo["id"], current_user.id, current_user.id, new_name],
         )
-        if duplicate:
-            raise HTTPException(
-                status_code=409, detail=f"You already have a repository named {new_name}. Choose a different name.",
+        if result.rows_affected == 0:
+            duplicate = await store.fetch_one(
+                "SELECT id FROM repos WHERE user_id = ? AND repo_name = ?", [current_user.id, new_name]
             )
-        await store.execute(
-            "UPDATE repos SET repo_name = ?, updated_at = ? WHERE id = ? AND user_id = ?",
-            [new_name, now(), repo["id"], current_user.id],
-        )
+            if duplicate:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"You already have a repository named {new_name}. Choose a different name.",
+                )
+            raise HTTPException(status_code=404, detail="This repository no longer exists. Refresh the page.")
     except Exception as error:
         _database_errors("rename the repository")(error)
     return {"repo_name": new_name}

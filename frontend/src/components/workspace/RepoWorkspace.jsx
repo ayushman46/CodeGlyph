@@ -681,7 +681,7 @@ const RepoWorkspace = ({ repo, onRequestDialog }) => {
   const historyAlert = historyError ? (
     <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-danger/30 bg-danger-soft px-4 py-3 text-[13px] text-danger" role="alert">
       <span>{historyError}</span>
-      <button type="button" onClick={retryHistory} className="shrink-0 font-semibold underline underline-offset-2">Retry</button>
+      <button type="button" onClick={retryHistory} className="shrink-0 font-semibold underline underline-offset-2 pointer-coarse:-my-2.5 pointer-coarse:-mr-2 pointer-coarse:px-2 pointer-coarse:py-2.5">Retry</button>
     </div>
   ) : null;
 

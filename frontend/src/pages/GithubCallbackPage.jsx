@@ -4,6 +4,7 @@ import { completeGithubConnection, errorMessage } from '../api/client';
 import Button from '../components/ui/Button';
 import { LogoMark } from '../components/ui/Logo';
 import Spinner from '../components/ui/Spinner';
+import useDocumentTitle from '../hooks/useDocumentTitle';
 import { callbackFailure } from '../lib/githubErrors';
 import useStore from '../store/useStore';
 
@@ -117,13 +118,9 @@ const GithubCallbackPage = () => {
   const view = STATES[phase];
   const Icon = view.icon;
 
-  useEffect(() => {
-    const previous = document.title;
-    document.title = `${view.title.replace('…', '')} · CodeGlyph`;
-    return () => {
-      document.title = previous;
-    };
-  }, [view.title]);
+  // Nothing to restore on leaving: App has already set the next page's title
+  // by the time this page's effects are cleaned up.
+  useDocumentTitle(view.title.replace('…', ''));
 
   const closeWindow = () => {
     try {

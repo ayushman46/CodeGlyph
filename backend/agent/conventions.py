@@ -430,7 +430,8 @@ _TEST_RUNNER = re.compile(
     r"(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?test)\b"
 )
 _MAKE_TEST_TARGET = re.compile(r"^test\s*:(?!=)[^\n]*\n((?:[ \t]*\n|\t[^\n]*\n?)*)", re.MULTILINE)
-_INI_SECTION = re.compile(r"^\s*\[([^\]]+)\]\s*$", re.MULTILINE)
+# Within one line: a run of blank lines or unclosed "[" must not be scanned again from each of them.
+_INI_SECTION = re.compile(r"^[^\S\n]*\[([^\]\n]+)\][^\S\n]*$", re.MULTILINE)
 
 
 def _ini_value(text: str, section: str, key: str) -> str:
@@ -547,8 +548,9 @@ async def _has_manifest(store: Any, repo_id: str) -> bool:
 
 
 # A changelog file a PR template or CONTRIBUTING asks contributors to update.
+# The folder part is bounded: a long run of "a." or "a/" is tried from every position in it.
 _CHANGELOG_FILE = re.compile(
-    r"(?<![\w-])((?:[\w.-]+/)*(?:(?i:changes|changelog|change_log|history|news|release[-_]notes|whatsnew)"
+    r"(?<![\w-])((?:[\w.-]{1,100}/){0,12}(?:(?i:changes|changelog|change_log|history|news|release[-_]notes|whatsnew)"
     r"\.(?i:rst|md|txt|markdown|adoc)|(?:CHANGES|CHANGELOG|HISTORY|NEWS)(?![\w.])))"
 )
 _CHANGELOG_WORD = re.compile(r"\bchange\s?log\b|\brelease\s+notes?\b", re.IGNORECASE)

@@ -726,7 +726,7 @@ def _manifest_project_name(path: str, text: str) -> tuple[str, str] | None:
     if name == "package.json":
         try:
             value = json.loads(text).get("name")
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, RecursionError):
             return None
         return ("npm", value) if isinstance(value, str) and value else None
     tables, table = _PROJECT_TABLES.get(name, ()), ""

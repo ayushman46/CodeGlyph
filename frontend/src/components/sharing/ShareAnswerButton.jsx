@@ -53,6 +53,7 @@ const ShareAnswerButton = ({ message, repo }) => {
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(share.url);
+      setError('');
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {

@@ -325,6 +325,10 @@ async def revoke_invite(repo_name: str, invite_id: str, current_user=Depends(get
         _storage_errors("revoke the invite link")(error)
 
 
+def _member_not_found() -> HTTPException:
+    return HTTPException(status_code=404, detail="That person is not a member of this repository. Refresh the list.")
+
+
 async def _active_member(store, repo_id: str, member_id: str) -> dict[str, Any]:
     member = await store.fetch_one(
         "SELECT user_id, role, member_label, joined_at, updated_at FROM repo_members "
@@ -332,7 +336,7 @@ async def _active_member(store, repo_id: str, member_id: str) -> dict[str, Any]:
         [repo_id, member_id],
     )
     if not member:
-        raise HTTPException(status_code=404, detail="That person is not a member of this repository. Refresh the list.")
+        raise _member_not_found()
     return member
 
 
@@ -346,11 +350,14 @@ async def change_member_role(repo_name: str, member_id: str, payload: RoleReques
         updated_at = _iso(_now())
         # role_changed_at outlasts leaving: a link made before this change
         # cannot override the role when the member leaves and joins again.
-        await store.execute(
+        changed = await store.execute(
             "UPDATE repo_members SET role = ?, updated_at = ?, role_changed_at = ? "
             "WHERE repo_id = ? AND user_id = ? AND removed_at IS NULL",
             [payload.role, updated_at, updated_at, access["id"], member_id],
         )
+        # They left in the meantime: nothing was recorded, so don't confirm it.
+        if not changed.rows_affected:
+            raise _member_not_found()
         return {"member": _public_member({**member, "role": payload.role, "updated_at": updated_at})}
     except Exception as error:
         _storage_errors("change the member's role")(error)
@@ -367,11 +374,14 @@ async def remove_member(repo_name: str, member_id: str, current_user=Depends(get
         # The row stays (removed) so the former member is told the repository
         # is no longer shared, rather than that it never existed, and so links
         # made before now cannot bring them back.
-        await store.execute(
+        removed = await store.execute(
             "UPDATE repo_members SET removed_at = ?, owner_removed_at = ?, updated_at = ? "
             "WHERE repo_id = ? AND user_id = ? AND removed_at IS NULL",
             [now, now, now, access["id"], member_id],
         )
+        # They left in the meantime: nothing was recorded, so don't confirm it.
+        if not removed.rows_affected:
+            raise _member_not_found()
         return {"removed": True, "user_id": member_id}
     except Exception as error:
         _storage_errors("remove the member")(error)

@@ -104,7 +104,7 @@ def package_json_facts(text: str) -> dict:
     """Fields of package.json as ``{"value", "line"}`` (1-based line of the key)."""
     try:
         data = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):  # invalid, or nested past the parser's limit
         return {}
     if not isinstance(data, dict):
         return {}
@@ -150,7 +150,9 @@ def package_json_facts(text: str) -> dict:
 def _toml_sections(lines: list[str]) -> dict[str, int]:
     sections: dict[str, int] = {}
     for index, line in enumerate(lines):
-        match = re.match(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$", line)
+        # Padding is stripped below: matching it here backtracks for minutes
+        # on a long run of spaces.
+        match = re.match(r"^\s*\[\[?([^\]]+)\]\]?\s*(?:#.*)?$", line)
         if match:
             sections.setdefault(match.group(1).strip().strip('"'), index + 1)
     return sections
@@ -175,8 +177,8 @@ def pyproject_facts(text: str) -> dict:
     sections = _toml_sections(lines)
     try:
         data = tomllib.loads(text)
-    except (tomllib.TOMLDecodeError, ValueError):
-        data = {}  # a truncated index: section lines still work
+    except (ValueError, RecursionError):
+        data = {}  # a truncated index or hostile nesting: section lines still work
     project = data.get("project") if isinstance(data.get("project"), dict) else {}
     tool = data.get("tool") if isinstance(data.get("tool"), dict) else {}
     poetry = tool.get("poetry") if isinstance(tool.get("poetry"), dict) else {}
@@ -231,6 +233,19 @@ def makefile_targets(text: str) -> dict[str, dict]:
     return targets
 
 
+def _atx_heading(line: str) -> tuple[int, str] | None:
+    """``(level, title)`` of a ``## Title ##`` line, in linear time.
+
+    A single regex for the title and its optional closing hashes backtracks
+    for minutes on a heading with a long run of spaces.
+    """
+    match = re.match(r"^(#{1,6})\s", line)
+    if not match or match.end() == len(line):
+        return None
+    title = line[match.end():].strip()
+    return len(match.group(1)), title.rstrip("#").rstrip() or title[:1]
+
+
 def readme_facts(text: str) -> dict:
     """Headings, the first descriptive line and shell commands, each with its line."""
     lines = text.split("\n")
@@ -254,11 +269,11 @@ def readme_facts(text: str) -> dict:
             shell = stripped[3:].strip().lower() in _SHELL_FENCES
             continue
         following = lines[index + 1].strip() if index + 1 < len(lines) else ""
-        atx = re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", line)
+        atx = _atx_heading(line)
         setext = bool(stripped) and bool(re.fullmatch(r"=+|-+|~+|\^+", following)) and len(following) >= 3
         if atx or setext:
-            heading = re.sub(r"[*_`]", "", atx.group(2) if atx else stripped).strip()
-            level = len(atx.group(1)) if atx else (1 if following.startswith("=") else 2)
+            heading = re.sub(r"[*_`]", "", atx[1] if atx else stripped).strip()
+            level = atx[0] if atx else (1 if following.startswith("=") else 2)
             headings.append({"title": heading, "line": index + 1, "level": level})
             continue
         if stripped.startswith("$ "):

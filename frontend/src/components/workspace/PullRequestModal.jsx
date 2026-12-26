@@ -285,6 +285,7 @@ const PullRequestReview = ({ review }) => {
     if (!targets.length) return;
     setLoadingFiles(true);
     setError('');
+    setErrorAction(null);
     try {
       let activeTicket = await freshTicket();
       const errors = {};
@@ -303,8 +304,9 @@ const PullRequestReview = ({ review }) => {
           }
           if (!aliveRef.current) return;
           const current = response.data;
-          // Index-reconstructed files are always re-applied to the real blob.
-          const unchanged = !approximate.has(file.file_path) && file.base_blob_sha && current.sha === file.base_blob_sha && file.after != null;
+          // Index-reconstructed files are re-applied to the real blob once;
+          // after that a refresh keeps manual edits like any other file.
+          const unchanged = (!approximate.has(file.file_path) || file.refreshed) && file.base_blob_sha && current.sha === file.base_blob_sha && file.after != null;
           if (unchanged) {
             updates[file.file_path] = { before: file.before, after: file.after, base_blob_sha: current.sha };
           } else {
@@ -390,6 +392,7 @@ const PullRequestReview = ({ review }) => {
   const connectGithub = async () => {
     setConnecting(true);
     setError('');
+    setErrorAction(null);
     try {
       const response = await getGithubLoginUrl('/app');
       const url = response.data?.authorization_url;
@@ -454,6 +457,7 @@ const PullRequestReview = ({ review }) => {
       window.setTimeout(() => setCopied(false), 1500);
     } catch {
       setError('Clipboard access was blocked. Use Download instead.');
+      setErrorAction(null);
     }
   };
 

@@ -1,10 +1,8 @@
 import { AlertTriangle, ArrowRight, FolderGit2, RefreshCw, SearchX, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import SiteHeader from '../components/SiteHeader';
 import CommandPalette from '../components/workspace/CommandPalette';
-import PullRequestModal from '../components/workspace/PullRequestModal';
-import RepoDialogs from '../components/workspace/RepoDialogs';
 import RepoInput from '../components/workspace/RepoInput';
 import RepoWorkspace from '../components/workspace/RepoWorkspace';
 import Sidebar from '../components/workspace/Sidebar';
@@ -16,8 +14,15 @@ import ProgressBar from '../components/ui/ProgressBar';
 import useFocusTrap from '../hooks/useFocusTrap';
 import useMediaQuery from '../hooks/useMediaQuery';
 import { formatCount, relativeTime } from '../lib/format';
+import lazyPage from '../lib/lazyPage';
 import { overallProgress, phaseLabel, statusTone } from '../lib/phase';
 import useStore from '../store/useStore';
+
+// Shown only on request, so their code is not part of opening the workspace.
+const loadPullRequestModal = () => import('../components/workspace/PullRequestModal');
+const loadRepoDialogs = () => import('../components/workspace/RepoDialogs');
+const PullRequestModal = lazyPage(loadPullRequestModal);
+const RepoDialogs = lazyPage(loadRepoDialogs);
 
 const repoPath = (name) => `/app/r/${encodeURIComponent(name)}`;
 
@@ -167,6 +172,14 @@ const DashboardPage = () => {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [dialog, setDialog] = useState(null);
+  // Fetched once the workspace has settled, so the first dialog opens at once.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      loadPullRequestModal().catch(() => {});
+      loadRepoDialogs().catch(() => {});
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, []);
   const drawerRef = useRef(null);
   const isLarge = useMediaQuery('(min-width: 1024px)');
   const location = useLocation();
@@ -269,7 +282,7 @@ const DashboardPage = () => {
         )}
         <main className="min-w-0 flex-1">{main}</main>
       </div>
-      <RepoDialogs dialog={dialog} onClose={() => setDialog(null)} />
+      {dialog && <Suspense fallback={null}><RepoDialogs dialog={dialog} onClose={() => setDialog(null)} /></Suspense>}
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
@@ -278,7 +291,7 @@ const DashboardPage = () => {
         onRepoAction={requestDialog}
         onShowTab={showTab}
       />
-      <PullRequestModal />
+      {review && <Suspense fallback={null}><PullRequestModal /></Suspense>}
     </div>
   );
 };

@@ -140,7 +140,7 @@ const SharedAnswerPage = () => {
       {answer.question && (
         <div className="mt-6 flex items-start gap-3 rounded-2xl border border-line bg-surface-2/60 px-4 py-3">
           <MessageSquareText className="mt-0.5 h-4 w-4 shrink-0 text-ink-3" aria-hidden="true" />
-          <h1 className="text-[15px] font-semibold leading-relaxed text-ink">{answer.question}</h1>
+          <h1 className="min-w-0 break-words text-[15px] font-semibold leading-relaxed text-ink">{answer.question}</h1>
         </div>
       )}
       <article className="prose-answer mt-6" aria-label="Answer">

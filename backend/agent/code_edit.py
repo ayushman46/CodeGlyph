@@ -144,7 +144,10 @@ def repair_json_text(text: str) -> str:
 def _tagged_blocks(text: str, tag: str) -> list[str]:
     """Contents of every ``<tag>`` block, last first; an unclosed final block counts."""
     name = re.escape(tag)
-    blocks = [match.group(1) for match in re.finditer(rf"<{name}>\s*(.*?)\s*</{name}>", text, re.IGNORECASE | re.DOTALL)]
+    # Stripped afterwards: optional whitespace around the lazy group made an
+    # unclosed block with a long run of spaces take cubic time.
+    blocks = [match.group(1).strip()
+              for match in re.finditer(rf"<{name}>(.*?)</{name}>", text, re.IGNORECASE | re.DOTALL)]
     openings = list(re.finditer(rf"<{name}>", text, re.IGNORECASE))
     closings = len(re.findall(rf"</{name}>", text, re.IGNORECASE))
     if openings and len(openings) > closings:
@@ -165,6 +168,13 @@ def _first_object_with(text: str, keys: tuple[str, ...], decoder: json.JSONDecod
         except json.JSONDecodeError as error:
             if first_error is None:
                 first_error = error
+        except RecursionError:
+            # Runaway nesting. Every inner "{" would fail the same slow way.
+            return None, first_error or json.JSONDecodeError("Nesting is too deep", text, offset), saw_object
+        except ValueError:
+            # An integer longer than Python's conversion limit.
+            if first_error is None:
+                first_error = json.JSONDecodeError("Number is too long", text, offset)
         else:
             if isinstance(value, dict):
                 saw_object = True

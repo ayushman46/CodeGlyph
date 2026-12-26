@@ -391,10 +391,11 @@ export const QualitySummary = ({ proposal, className = '' }) => {
 /**
  * CI checks and merge readiness of a pull request (GET /github/pr-status).
  * Loads once when `enabled`; with `poll`, refreshes every 20 s while checks
- * are pending, for at most 10 minutes, and stops on unmount.
+ * are pending, for at most 10 minutes, and stops on unmount. `polling` says
+ * whether another automatic refresh is still to come.
  */
 export const usePullRequestStatus = ({ repoName, prNumber, enabled = true, poll = false }) => {
-  const [status, setStatus] = useState({ data: null, error: null, loading: false });
+  const [status, setStatus] = useState({ data: null, error: null, loading: false, polling: false });
   const aliveRef = useRef(true);
   const timerRef = useRef(null);
   const controllerRef = useRef(null);
@@ -429,8 +430,8 @@ export const usePullRequestStatus = ({ repoName, prNumber, enabled = true, poll 
       }
       setStatus((current) => ({ ...current, error: failure, loading: false }));
     }
-    if (!poll) return;
-    const delay = ciPollDelay({ state, startedAt: startedRef.current, retryAfter });
+    const delay = poll ? ciPollDelay({ state, startedAt: startedRef.current, retryAfter }) : null;
+    setStatus((current) => ({ ...current, polling: delay != null }));
     if (delay != null) timerRef.current = window.setTimeout(() => loadRef.current?.(), delay);
   }, [ready, repoName, number, poll]);
   loadRef.current = load;
@@ -454,7 +455,7 @@ export const usePullRequestStatus = ({ repoName, prNumber, enabled = true, poll 
  * and a Refresh button.
  */
 export const PullRequestChecks = ({ repoName, prNumber, poll = true, className = '' }) => {
-  const { data, error, loading, refresh } = usePullRequestStatus({ repoName, prNumber, poll });
+  const { data, error, loading, polling, refresh } = usePullRequestStatus({ repoName, prNumber, poll });
   const checks = Array.isArray(data?.checks) ? data.checks : [];
   const counts = ciCountsText(data?.counts);
   const merge = mergeStateMessage(data?.pr);
@@ -479,7 +480,7 @@ export const PullRequestChecks = ({ repoName, prNumber, poll = true, className =
           {data.state === 'action_required' && (
             <p className="m-0">A maintainer has to approve the workflows before CI runs on a pull request from a fork.</p>
           )}
-          {data.state === 'pending' && poll && <p className="m-0 text-ink-3">Refreshing every 20 seconds while checks run.</p>}
+          {data.state === 'pending' && polling && <p className="m-0 text-ink-3">Refreshing every 20 seconds while checks run.</p>}
           {merge && <p className="m-0" data-slot="ci-merge">{merge}</p>}
           {checks.length > 0 && (
             <ul className="scroll-thin max-h-56 space-y-1 overflow-y-auto pt-1" aria-label="Checks">

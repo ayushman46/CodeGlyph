@@ -198,6 +198,26 @@ export function PromptBar({
     }
   }, [value]);
 
+  // A narrower or wider field (a rotated phone, a side panel opening) wraps
+  // the same text onto a different number of lines: fit the height again, or
+  // the extra lines stay clipped. Only width changes count, not our own height.
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input || typeof ResizeObserver === 'undefined') return undefined;
+    let width = input.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (input.clientWidth === width) return;
+      width = input.clientWidth;
+      if (width === 0) return;
+      input.style.height = '0px';
+      const needed = input.scrollHeight;
+      input.style.height = `${Math.min(needed, MAX_INPUT_HEIGHT)}px`;
+      input.style.overflowY = needed > MAX_INPUT_HEIGHT ? 'auto' : 'hidden';
+    });
+    observer.observe(input);
+    return () => observer.disconnect();
+  }, []);
+
   const changeValue = (next, nextCaret) => {
     setValue(next);
     setCaret(nextCaret);

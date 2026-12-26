@@ -89,6 +89,7 @@ const CodeSearch = ({ repoName, onOpenFile }) => {
   const [query, setQuery] = useState('');
   const [state, setState] = useState({ loading: false, response: null, error: '' });
   const requestRef = useRef(0);
+  const inputRef = useRef(null);
 
   useEffect(() => {
     const value = query.trim();
@@ -121,6 +122,11 @@ const CodeSearch = ({ repoName, onOpenFile }) => {
   const summary = results
     ? results.length === 0 ? `No matches for “${response.query}”.` : searchSummary({ files: results.length, lines, more: Boolean(response.more_files) })
     : '';
+  // The clear button unmounts with the query, so focus goes back to the field.
+  const clear = () => {
+    setQuery('');
+    inputRef.current?.focus();
+  };
   const openLine = (path, line) => onOpenFile({ path, start: line, end: line, from: 'search' });
 
   return (
@@ -129,6 +135,7 @@ const CodeSearch = ({ repoName, onOpenFile }) => {
         <span className="sr-only">Search code</span>
         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-3" aria-hidden="true" />
         <input
+          ref={inputRef}
           id={CODE_SEARCH_INPUT_ID}
           type="search"
           value={query}
@@ -142,7 +149,7 @@ const CodeSearch = ({ repoName, onOpenFile }) => {
         {state.loading ? (
           <Spinner className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-3" />
         ) : query && (
-          <button type="button" onClick={() => setQuery('')} className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label="Clear search">
+          <button type="button" onClick={clear} className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label="Clear search">
             <X className="h-3.5 w-3.5" />
           </button>
         )}

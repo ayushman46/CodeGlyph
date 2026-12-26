@@ -658,7 +658,16 @@ const AccountPage = () => {
                       <Button variant="danger" size="sm" icon={Unplug} loading={disconnecting} onClick={handleDisconnect}>
                         Disconnect GitHub
                       </Button>
-                      <Button variant="ghost" size="sm" onClick={() => setConfirmDisconnect(false)} disabled={disconnecting}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        autoFocus
+                        onClick={() => {
+                          setConfirmDisconnect(false);
+                          window.requestAnimationFrame(() => document.getElementById('github-disconnect')?.focus());
+                        }}
+                        disabled={disconnecting}
+                      >
                         Keep connected
                       </Button>
                     </div>
@@ -677,6 +686,7 @@ const AccountPage = () => {
                       </p>
                     </div>
                     <Button
+                      id="github-disconnect"
                       variant="danger-ghost"
                       size="sm"
                       icon={Unplug}

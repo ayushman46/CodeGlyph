@@ -744,14 +744,20 @@ export const MessageScroller = forwardRef(
 
     useEffect(() => {
       const content = contentRef.current;
-      if (!content || typeof ResizeObserver === 'undefined') return undefined;
-      const observer = new ResizeObserver(() => {
+      const viewport = viewportRef.current;
+      if (!content || !viewport || typeof ResizeObserver === 'undefined') return undefined;
+      const observer = new ResizeObserver((entries) => {
         scheduleRailSync();
         if (!followOutput || !followingRef.current) return;
         const settling = performance.now() - openedAtRef.current < OPENING_SETTLE_MS;
-        scrollToEnd(reduce || !smooth || busyRef.current || settling ? 'auto' : 'smooth');
+        // Only new output glides; a resized viewport stays on the end.
+        const grew = entries.some((entry) => entry.target === content);
+        scrollToEnd(reduce || !smooth || busyRef.current || settling || !grew ? 'auto' : 'smooth');
       });
       observer.observe(content);
+      // A viewport that shrinks (a growing composer, a phone keyboard) hides
+      // the end without a scroll event or a change of the content's size.
+      observer.observe(viewport);
       return () => observer.disconnect();
     }, [followOutput, reduce, scheduleRailSync, scrollToEnd, smooth]);
 

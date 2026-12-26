@@ -257,7 +257,8 @@ const EditProposalCard = ({ message }) => {
           </div>
         )}
       </div>
-      {pullRequest && <PullRequestRow entry={pullRequest} repoName={pullRequest.repo_name || selectedRepo} visible={seen} />}
+      {/* Keyed by its pull request: a second push must not show the first one's CI status. */}
+      {pullRequest && <PullRequestRow key={pullRequest.pr_url} entry={pullRequest} repoName={pullRequest.repo_name || selectedRepo} visible={seen} />}
     </div>
   );
 };

@@ -158,9 +158,11 @@ def answer_code_names(answer: str) -> list[dict]:
 # only by other names and connecting words. "`lru.ts` evicts the oldest entry;
 # there is no TTL" or "`queue.js` drops jobs that don't exist" say nothing
 # about the file being missing.
-_LINK = (r"(?:\s+|,|`[^`\n]*`|\([^()\n]*\)|\b(?:and|or|nor|both|either|also|the|a|an|any|file|files|folder|"
+# Each repetition takes one whitespace character: ``\s+`` inside the repeated
+# group backtracks exponentially on a padded table cell and blocks the server.
+_LINK = (r"(?:\s|,|`[^`\n]*`|\([^()\n]*\)|\b(?:and|or|nor|both|either|also|the|a|an|any|file|files|folder|"
          r"folders|module|modules|path|paths|class|function|method|name|helper|code|itself)\b)*?")
-_OBJECT_LINK = (r"(?:\s+|,|:|`[^`\n]*`|\([^()\n]*\)|\b(?:and|or|nor|both|either|also|the|a|an|any|file|files|folder|"
+_OBJECT_LINK = (r"(?:\s|,|:|`[^`\n]*`|\([^()\n]*\)|\b(?:and|or|nor|both|either|also|the|a|an|any|file|files|folder|"
                 r"folders|module|modules|path|paths|class|function|method|name|helper|code|definition|declaration|"
                 r"implementation|source|of|for|called|named|such|as|like|where|how|whether|what|which|is|are|"
                 r"defined|declared)\b)*?")

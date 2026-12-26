@@ -36,9 +36,11 @@ from collections.abc import Iterable
 
 _PY_FROM = re.compile(r"^\s*from\s+([.A-Za-z_][\w.]*(?:/[^\s]+)?)(?:\s+import\s+.+)?", re.MULTILINE)
 _PY_IMPORT = re.compile(r"^\s*import\s+([A-Za-z_][\w.]*)", re.MULTILINE)
-_JS_IMPORT_FROM = re.compile(r"^\s*import\s+.*?\s*from\s*['\"]([^'\"]+)['\"]", re.MULTILINE)
+# One ``\s`` then ``.*?``: adjacent runs that can all match the same spaces
+# (``\s+.*?\s*``) backtrack in cubic time on a line of padding.
+_JS_IMPORT_FROM = re.compile(r"^\s*import\s.*?from\s*['\"]([^'\"]+)['\"]", re.MULTILINE)
 _JS_SIDE_EFFECT = re.compile(r"^\s*import\s*['\"]([^'\"]+)['\"]", re.MULTILINE)
-_JS_EXPORT_FROM = re.compile(r"^\s*export\s+.*?\bfrom\s*['\"]([^'\"]+)['\"]", re.MULTILINE)
+_JS_EXPORT_FROM = re.compile(r"^\s*export\s.*?\bfrom\s*['\"]([^'\"]+)['\"]", re.MULTILINE)
 # The last line of a multi-line ``import {\n a,\n} from "./x"`` or
 # ``export {\n a,\n} from "./x"`` statement.
 _JS_CLOSING_FROM = re.compile(r"^\s*\}\s*from\s*['\"]([^'\"]+)['\"]", re.MULTILINE)
@@ -343,7 +345,8 @@ def _read_json(path: str, *, lenient: bool = False) -> dict | None:
         with open(path, "r", encoding="utf-8", errors="ignore") as handle:
             text = handle.read()
         data = json.loads(_strip_json_comments(text) if lenient else text)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
+        # RecursionError: a small file can nest deeper than the JSON parser goes.
         return None
     return data if isinstance(data, dict) else None
 
@@ -372,7 +375,7 @@ def build_js_resolver_from_texts(configs: Iterable[tuple[str, str]]) -> _JsResol
             continue
         try:
             data = json.loads(text if name == "package.json" else _strip_json_comments(text))
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(data, dict):
             continue

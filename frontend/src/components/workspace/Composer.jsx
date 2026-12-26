@@ -410,6 +410,17 @@ const Composer = forwardRef(({ onSubmit, onStop, busy, disabled, disabledReason,
   };
 
   const onKeyDown = (event) => {
+    // Sending with the button leaves focus on it (now Stop): Escape stops the
+    // answer from any control here, but not from an open menu (a portal).
+    if (busy && event.key === 'Escape' && !event.defaultPrevented
+      && event.target !== getInput() && rootRef.current?.contains(event.target)) {
+      event.preventDefault();
+      event.stopPropagation();
+      stop?.();
+      // The button turns disabled once stopped, which would drop focus.
+      getInput()?.focus();
+      return;
+    }
     if (event.target !== getInput() || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === 'Escape') {
       // The Prompt Bar closed its suggestions: nothing else (the sources panel) closes.

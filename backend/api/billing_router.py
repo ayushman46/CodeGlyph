@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from api.auth import get_current_user, limit_requests
 from api.repository_state import storage_error_detail
-from config import account_usage_request_limiter, settings
+from config import UserRequestLimiter, account_usage_request_limiter, settings
 from database import (
     DatabaseConfigurationError,
     Statement,
@@ -47,6 +47,11 @@ _usage_reconciled_at: dict[str, float] = {}
 # With automatic capture a payment can still read 'authorized' for a moment
 # after Checkout returns. Re-check briefly before asking the browser to retry.
 _CAPTURE_RECHECK_DELAYS: tuple[float, ...] = (1.0, 2.0)
+# One order request can ask Razorpay about several earlier orders and open a new
+# one, all on the shared server credentials, so each account gets a few a minute.
+# Concurrent requests stay allowed: they wait on the user's lock above.
+_ORDER_REQUESTS_PER_MINUTE = 10
+_order_request_limiter = UserRequestLimiter(_ORDER_REQUESTS_PER_MINUTE, max_concurrent=_ORDER_REQUESTS_PER_MINUTE)
 # Shown for any server-side setup problem; the cause goes to the log only.
 _PAYMENTS_UNAVAILABLE = "Payments are temporarily unavailable. Try again later."
 
@@ -399,7 +404,7 @@ async def account_usage(current_user=Depends(get_current_user)):
         raise HTTPException(status_code=status_code, detail=detail) from error
 
 
-@router.post("/create-order")
+@router.post("/create-order", dependencies=[Depends(limit_requests(_order_request_limiter))])
 async def create_order(payload: CreateOrderRequest, current_user=Depends(get_current_user)):
     """Create (or reuse) the fixed ₹300 Team-plan order on the server.
 

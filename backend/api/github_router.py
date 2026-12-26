@@ -465,7 +465,12 @@ async def _load_token(store, user_id: str) -> tuple[str, str]:
         try:
             token = value
             encrypted = encrypt_token(token, _token_key(), user_id=user_id)
-            await store.execute("UPDATE user_github_tokens SET access_token = ?, updated_at = ? WHERE user_id = ?", [encrypted, _timestamp(), user_id])
+            # Only replace the value that was read: a reconnect may have stored
+            # a newer token in the meantime.
+            await store.execute(
+                "UPDATE user_github_tokens SET access_token = ?, updated_at = ? WHERE user_id = ? AND access_token = ?",
+                [encrypted, _timestamp(), user_id, value],
+            )
         except TokenCryptoError:
             raise _token_storage_unavailable(GITHUB_UNAVAILABLE) from error
     else:

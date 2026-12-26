@@ -463,6 +463,8 @@ def _split_repository_path(path: str) -> tuple[str, str]:
 # ref can never smuggle "../" path segments into the archive URL. A real
 # slash in a branch name arrives as separate segments and is unaffected.
 _UNSAFE_REF_CHARACTERS = set("~^:?*[\\%/") | {chr(code) for code in range(0x20)} | {" ", "\x7f"}
+# Refused in refs but ordinary in file names, so they may follow the ref.
+_PATH_ONLY_CHARACTERS = frozenset(" ~^:?*[")
 _COMMIT_SHA_PATTERN = re.compile(r"[0-9A-Fa-f]{7,40}")
 _REF_ROUTE_KINDS = {"tree": "tree", "blob": "blob", "commit": "commit", "commits": "tree"}
 MAX_REF_SEGMENTS = 12
@@ -510,12 +512,22 @@ def parse_github_ref(value: str) -> RepositoryRef | None:
             raise RepositoryValidationError(_URL_REF_MESSAGE)
         return RepositoryRef("commit", (rest[0],))
     rest = rest[:MAX_REF_SEGMENTS]
-    for segment in rest:
+    ref_length = len(rest)
+    for index, segment in enumerate(rest):
         if (
-            segment in {".", ".."} or segment.endswith(".lock") or segment.startswith("-")
-            or len(segment) > 200 or any(character in _UNSAFE_REF_CHARACTERS for character in segment)
+            segment in {".", ".."} or segment.startswith("-") or len(segment) > 200
+            or any(character in _UNSAFE_REF_CHARACTERS - _PATH_ONLY_CHARACTERS for character in segment)
         ):
             raise RepositoryValidationError(_URL_REF_MESSAGE)
+        if segment.endswith(".lock") or any(character in _PATH_ONLY_CHARACTERS for character in segment):
+            if index == 0:
+                raise RepositoryValidationError(_URL_REF_MESSAGE)
+            ref_length = min(ref_length, index)
+    if ref_length < len(rest):
+        # Files such as main/yarn.lock or main/app/[slug]/page.tsx are real, but
+        # no ref holds such a segment, so the ref ends before it. What is left
+        # no longer ends in a file name, hence "tree" even for a /blob/ link.
+        return RepositoryRef("tree", tuple(rest[:ref_length]))
     return RepositoryRef(kind, tuple(rest))
 
 

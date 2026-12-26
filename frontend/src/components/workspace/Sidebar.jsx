@@ -162,7 +162,8 @@ const Sidebar = ({ onNavigate }) => {
       <nav className="scroll-thin min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-3" aria-label="Repositories" aria-busy={!reposLoaded || undefined}>
         {!reposLoaded && Array.from({ length: 4 }, (_, index) => <div key={index} className="skeleton mx-1 my-2 h-11" aria-hidden="true" />)}
         {reposError && (
-          <div className="m-2 rounded-xl border border-danger/30 bg-danger-soft p-3 text-[12px] leading-relaxed text-danger">
+          // With nothing loaded, the main panel announces this same error.
+          <div role={repos.length ? 'alert' : undefined} className="m-2 rounded-xl border border-danger/30 bg-danger-soft p-3 text-[12px] leading-relaxed text-danger">
             <p className="flex items-start gap-1.5"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" /> <span>{reposError}</span></p>
             <button type="button" onClick={retry} disabled={retrying} className="mt-2 inline-flex items-center gap-1.5 font-semibold underline underline-offset-2 disabled:opacity-60">
               {retrying ? <Spinner className="h-3 w-3" /> : <RefreshCw className="h-3 w-3" aria-hidden="true" />} Retry
