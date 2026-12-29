@@ -25,6 +25,11 @@ os.environ["GITHUB_CLIENT_ID"] = ""
 os.environ["GITHUB_CLIENT_SECRET"] = ""
 os.environ["RAZORPAY_KEY_ID"] = ""
 os.environ["RAZORPAY_KEY_SECRET"] = ""
+# A key for tests only: without it they used the developer's real one from .env
+# and failed wherever that file does not exist, such as CI.
+os.environ["GITHUB_TOKEN_ENCRYPTION_KEY"] = "test-only-github-token-encryption-key"
+os.environ["GITHUB_TOKEN_ENCRYPTION_KEY_PREVIOUS"] = ""
+os.environ["EDITING_TICKET_SECRET"] = ""
 
 
 class EnvironmentIsolationTests(unittest.TestCase):
@@ -33,3 +38,4 @@ class EnvironmentIsolationTests(unittest.TestCase):
 
         self.assertTrue(settings.turso_database_url.startswith("file:"))
         self.assertEqual(settings.nvidia_api_key, "")
+        self.assertTrue(settings.github_token_encryption_key.startswith("test-only-"))
