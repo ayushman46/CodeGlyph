@@ -19,7 +19,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.testclient import TestClient
 
 import httpx
-from supabase_auth.errors import AuthRetryableError
+from supabase_auth.errors import AuthApiError, AuthRetryableError, AuthUnknownError
 
 import api.auth as auth
 from database import DatabaseConfigurationError
@@ -404,6 +404,9 @@ class FailureTests(AuthCacheTestCase):
             httpx.ReadTimeout("upstream-secret-host timed out"),
             httpx.ConnectError("upstream-secret-host refused"),
             AuthRetryableError("upstream-secret-host is down", 503),
+            AuthApiError("Request rate limit reached", 429, "over_request_rate_limit"),
+            AuthApiError("Database error", 500, "unexpected_failure"),
+            AuthUnknownError("<html>error page</html>", ValueError("not JSON")),
         ):
             with self.subTest(outage=type(outage).__name__):
                 auth.clear_auth_cache()
@@ -425,6 +428,15 @@ class FailureTests(AuthCacheTestCase):
 
                 # The same token works again as soon as Supabase answers.
                 self.assertEqual(auth.get_current_user(bearer(token)).id, "user-1")
+
+    def test_a_token_supabase_refuses_is_still_a_401(self):
+        for code in (400, 401, 403, 404):
+            with self.subTest(status=code):
+                self.get_user.side_effect = AuthApiError("invalid JWT", code, "bad_jwt")
+                with self.assertRaises(HTTPException) as raised:
+                    auth.get_current_user(bearer(self.jwt(3600)))
+                self.assertEqual(raised.exception.status_code, 401)
+                self.assertEqual(len(auth._auth_cache), 0)
 
     def test_http_exception_from_supabase_is_propagated_and_not_cached(self):
         token = self.jwt(3600)

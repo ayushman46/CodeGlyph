@@ -1,4 +1,4 @@
--- Supabase is used only for authentication in this version of Codebase Intelligence.
+-- Supabase is used only for authentication in this version of CodeGlyph.
 -- No application tables, RLS policies, pgvector extension, or RPC functions are required here.
 --
 -- Configure Google OAuth in Supabase Authentication instead. Application data

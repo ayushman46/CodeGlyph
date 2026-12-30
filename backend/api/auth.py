@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import httpx
 from fastapi import Depends, Security, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from supabase_auth.errors import AuthRetryableError
+from supabase_auth.errors import AuthApiError, AuthRetryableError, AuthUnknownError
 
 from config import UserRequestLimiter, settings
 from database import supabase, DatabaseConfigurationError
@@ -315,6 +315,18 @@ def _cache_store(key: str, user: AuthenticatedUser, expires_at: float) -> None:
         _auth_cache_keys_by_user.setdefault(user.id, {})[key] = None
 
 
+def _says_nothing_about_the_token(error: Exception) -> bool:
+    """True when Supabase failed to answer, rather than refusing the token.
+
+    Every user's check leaves from this server's one address, so Supabase's
+    rate limit (429) can hit people whose sessions are fine. An unknown error
+    is a reply that was not Supabase's JSON, such as a proxy's error page.
+    """
+    if isinstance(error, (httpx.TransportError, AuthRetryableError, AuthUnknownError)):
+        return True
+    return isinstance(error, AuthApiError) and (error.status == 429 or error.status >= 500)
+
+
 def _verify_with_supabase(token: str) -> AuthenticatedUser:
     try:
         user_res = supabase.auth.get_user(token)
@@ -337,8 +349,12 @@ def _verify_with_supabase(token: str) -> AuthenticatedUser:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Sign-in could not be checked right now. Try again in a few minutes."
         ) from error
-    except (httpx.TransportError, AuthRetryableError) as error:
-        # Supabase was unreachable or down, which says nothing about the token.
+    except Exception as error:
+        if not _says_nothing_about_the_token(error):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication failed. Sign in again and retry."
+            )
         # A 401 here would tell a signed-in person that their session, or their
         # GitHub connection, was lost.
         logger.warning("Supabase could not be asked about a session: %s", type(error).__name__)
@@ -347,11 +363,6 @@ def _verify_with_supabase(token: str) -> AuthenticatedUser:
             detail="Sign-in could not be checked right now. Please try again in a moment.",
             headers={"Retry-After": "5"},
         ) from error
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication failed. Sign in again and retry."
-        )
 
 
 def get_current_user(credentials: HTTPAuthorizationCredentials = Security(security)) -> AuthenticatedUser:
