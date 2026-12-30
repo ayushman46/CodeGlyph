@@ -44,7 +44,12 @@ class GitHubIntegrationTests(unittest.TestCase):
     def test_branch_and_file_validation_blocks_traversal_and_overwrite_names(self):
         from github.github_client import GitHubAPIError, validate_branch_name, validate_file_path
 
+        self.assertEqual(validate_branch_name("codeglyph/fix-auth", require_prefix=True), "codeglyph/fix-auth")
+        # Branches named before the rename stay valid so open proposals still push.
         self.assertEqual(validate_branch_name("codebase-intel/fix-auth", require_prefix=True), "codebase-intel/fix-auth")
+        with self.assertRaises(GitHubAPIError) as refused:
+            validate_branch_name("codeglyphx/fix-auth", require_prefix=True)
+        self.assertIn("codeglyph/", str(refused.exception))
         with self.assertRaises(GitHubAPIError):
             validate_branch_name("main", require_prefix=True)
         with self.assertRaises(GitHubAPIError):
@@ -116,7 +121,13 @@ class GitHubIntegrationTests(unittest.TestCase):
         commit_mock.status_code = 200
         commit_mock.json.return_value = {"tree": {"sha": "base_tree_456"}}
 
-        mock_get.side_effect = [ref_mock, commit_mock]
+        # 2b. Directory listings that resolve the existing file's Git mode.
+        root_tree = MagicMock(status_code=200)
+        root_tree.json.return_value = {"tree": [{"path": "src", "type": "tree", "mode": "040000", "sha": "src_tree"}]}
+        src_tree = MagicMock(status_code=200)
+        src_tree.json.return_value = {"tree": [{"path": "app.py", "type": "blob", "mode": "100644", "sha": "file_sha"}]}
+
+        mock_get.side_effect = [ref_mock, commit_mock, root_tree, src_tree]
         mock_file.return_value = {"sha": "file_sha", "content": "old", "size": 3}
 
         # 3. Create blob
@@ -165,7 +176,16 @@ class GitHubIntegrationTests(unittest.TestCase):
         ref_mock.json.return_value = {"object": {"sha": "base_commit"}}
         commit_mock = MagicMock(status_code=200)
         commit_mock.json.return_value = {"tree": {"sha": "base_tree"}}
-        mock_get.side_effect = [ref_mock, commit_mock]
+        root_tree = MagicMock(status_code=200)
+        root_tree.json.return_value = {"tree": [
+            {"path": "src", "type": "tree", "mode": "040000", "sha": "src_tree"},
+            {"path": "tests", "type": "tree", "mode": "040000", "sha": "tests_tree"},
+        ]}
+        src_tree = MagicMock(status_code=200)
+        src_tree.json.return_value = {"tree": [{"path": "auth.py", "type": "blob", "mode": "100644", "sha": "a"}]}
+        tests_tree = MagicMock(status_code=200)
+        tests_tree.json.return_value = {"tree": [{"path": "test_auth.py", "type": "blob", "mode": "100644", "sha": "b"}]}
+        mock_get.side_effect = [ref_mock, commit_mock, root_tree, src_tree, tests_tree]
 
         blob_one = MagicMock(status_code=201)
         blob_one.json.return_value = {"sha": "blob_one"}
@@ -198,7 +218,7 @@ class GitHubIntegrationTests(unittest.TestCase):
         pr_mock.json.return_value = {
             "html_url": "https://github.com/octocat/hello-world/pull/42",
             "number": 42,
-            "title": "Codebase Intelligence Fix",
+            "title": "CodeGlyph Fix",
         }
         mock_post.return_value = pr_mock
 
@@ -209,7 +229,7 @@ class GitHubIntegrationTests(unittest.TestCase):
                 base_repo="hello-world",
                 head="patch-1",
                 base_branch="main",
-                title="Codebase Intelligence Fix",
+                title="CodeGlyph Fix",
                 body="Automated PR",
             )
         )

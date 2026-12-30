@@ -1,3 +1,14 @@
+# Render runs the API and the durable ingestion worker (a persistent process
+# is required: indexing a large repository takes minutes under NVIDIA's rate
+# limits). It also serves the built frontend, so this single service is a
+# complete deployment. For the fastest page loads, deploy frontend/ to Vercel
+# as well (see frontend/vercel.json), add its origin to CORS_ORIGINS and set
+# GITHUB_FRONTEND_ORIGIN below to it. GITHUB_FRONTEND_ORIGIN is REQUIRED: after
+# GitHub OAuth the API redirects to {GITHUB_FRONTEND_ORIGIN}/github/callback
+# (code in the URL fragment) and the SPA POSTs /api/github/complete. Use the
+# Vercel origin for split deploys, or this service's URL for single-service.
+# The GitHub OAuth app callback (GITHUB_REDIRECT_URI) stays
+# https://<render-service>/api/github/callback.
 services:
   - type: web
     name: codebase-rag
@@ -6,12 +17,24 @@ services:
     buildCommand: npm --prefix frontend ci && npm --prefix frontend run build && pip install -r backend/requirements.txt
     startCommand: uvicorn main:app --app-dir backend --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
+    # Deploy a commit only after its CI checks pass: startup also applies
+    # database migrations, so a failing commit must not get that far.
+    autoDeployTrigger: checksPass
     envVars:
+      # The version the backend is tested on. Releases before 3.12.6 have a slow
+      # tar header parser that an indexed repository can reach. Keep the value
+      # in render.env.example the same.
       - key: PYTHON_VERSION
-        value: 3.12.0
+        value: 3.12.11
       - key: VITE_API_BASE_URL
         value: /api
       - key: LOCAL_INGESTION_WORKER
+        value: "true"
+      # Additive migrations in turso/ are applied at startup.
+      - key: AUTO_MIGRATE
+        value: "true"
+      # Keeps a free instance awake only while an indexing job is running.
+      - key: KEEPALIVE_DURING_INGESTION
         value: "true"
       - key: VITE_SUPABASE_URL
         sync: false
@@ -45,10 +68,15 @@ services:
         sync: false
       - key: GITHUB_REDIRECT_URI
         sync: false
+      # Required: SPA origin (Vercel origin for split deploys, else this service's URL).
       - key: GITHUB_FRONTEND_ORIGIN
         sync: false
       - key: GITHUB_TOKEN_ENCRYPTION_KEY
         sync: false
+      # Optional: old key value(s), comma-separated, only while rotating the key.
+      - key: GITHUB_TOKEN_ENCRYPTION_KEY_PREVIOUS
+        sync: false
+      # Recommended: a random value separate from the encryption key.
       - key: EDITING_TICKET_SECRET
         sync: false
       - key: EDITING_TICKET_TTL_SECONDS
@@ -64,13 +92,13 @@ services:
       - key: NVIDIA_BASE_URL
         value: https://integrate.api.nvidia.com/v1
       - key: NEMOTRON_MODEL
-        value: nvidia/nemotron-3-super-120b-a12b
+        value: nvidia/nemotron-3.5-super-vl-120b-a12b
       - key: DETAILED_NEMOTRON_MODEL
         value: nvidia/nemotron-3-ultra-550b-a55b
       - key: CODE_EDITING_MODEL
-        value: nvidia/nemotron-3-super-120b-a12b
+        value: nvidia/nemotron-3-ultra-550b-a55b
       - key: CODE_EDITING_FALLBACK_MODEL
-        value: nvidia/nemotron-3.5-lightning-30b-a3b
+        value: nvidia/nemotron-3.5-super-vl-120b-a12b
       - key: EMBEDDING_MODEL
         value: nvidia/nemotron-3-embed-1b
       - key: EMBEDDING_DIMENSION
@@ -105,6 +133,8 @@ services:
         value: "450"
       - key: EMBEDDING_CONCURRENCY
         value: "1"
+      - key: MAX_REPOSITORY_FILES
+        value: "10000"
       - key: MAX_REPOSITORY_BYTES
         value: "100000000"
       - key: MAX_FILE_SIZE_BYTES
@@ -116,9 +146,22 @@ services:
       - key: EDITING_RETRIEVAL_TOP_K
         value: "32"
       - key: EDITING_CONTEXT_CHARACTERS
-        value: "120000"
+        value: "240000"
       - key: EDITING_MAX_FILES
-        value: "6"
+        value: "8"
+      - key: CODE_EDITING_ANSWER_MAX_TOKENS
+        value: "16384"
+      # Editing calls only (a ceiling; each call's timeout is sized to its output budget).
+      - key: CODE_EDITING_TIMEOUT_SECONDS
+        value: "300"
+      - key: EDITING_DEADLINE_SECONDS
+        value: "300"
+      - key: EDITING_REVIEW_TIMEOUT_SECONDS
+        value: "45"
+      - key: NVIDIA_TIMEOUT_SECONDS
+        value: "150"
+      - key: INDEX_TRANSLATIONS
+        value: "false"
       - key: EDITING_MAX_CHUNKS_PER_FILE
         value: "256"
       - key: DENSE_CANDIDATE_LIMIT

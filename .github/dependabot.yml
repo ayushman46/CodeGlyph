@@ -1,0 +1,26 @@
+# Dependabot keeps the versions this repository builds with current and
+# visible in review.
+#
+# The workflows under .github/workflows reference actions by major tag
+# (for example actions/checkout@v4). The github-actions entry below makes
+# every change to those references arrive as a pull request, and it keeps
+# full commit SHAs up to date once the references are pinned to them.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: pip
+    directory: /backend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
